@@ -27,6 +27,7 @@ import (
 	"golang.org/x/net/http2"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/codexwire" // sub2api-z: Codex TLS/HTTP 线协议传输层
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyutil"
@@ -166,6 +167,9 @@ type httpUpstreamService struct {
 	clients map[string]*upstreamClientEntry // 客户端缓存池，key 由隔离策略决定
 	// OpenAI 走 HTTP/HTTPS 代理时的 H2->H1 回退状态（key=标准化 proxyKey）
 	openAIHTTP2Fallbacks sync.Map
+	// sub2api-z: Codex HTTP/2 保真客户端池（仅 profile.H2 请求按需懒初始化）
+	codexH2Once sync.Once
+	codexH2Pool *codexwire.H2Pool
 }
 
 // NewHTTPUpstream 创建通用 HTTP 上游服务
@@ -270,6 +274,14 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 
 	if err := s.validateRequestHost(req); err != nil {
 		return nil, err
+	}
+
+	// sub2api-z: Codex CLI 线协议 H2/H1 专用通道
+	if profile.H2 {
+		return s.doCodexH2Uncontrolled(req, proxyURL, accountID, profile)
+	}
+	if profile.H1 {
+		return s.doCodexH1Uncontrolled(req, proxyURL, profile, upstreamProfile)
 	}
 
 	entry, err := s.acquireClientWithTLS(proxyURL, accountID, accountConcurrency, profile, upstreamProfile)

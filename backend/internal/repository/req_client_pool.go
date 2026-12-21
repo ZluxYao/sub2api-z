@@ -97,6 +97,10 @@ func buildReqClientKey(opts reqClientOptions) string {
 // This is exported for use by OpenAIPrivacyService
 // Uses Chrome TLS fingerprint impersonation to bypass Cloudflare checks
 func CreatePrivacyReqClient(proxyURL string) (*req.Client, error) {
+	// sub2api-z: chatgpt.com backend-api (quota/privacy/settings) 统一走 Codex CLI 设备 TLS 通道
+	if !codexDeviceClientDisabled() {
+		return newCodexDeviceReqClient(proxyURL, 30*time.Second)
+	}
 	return getSharedReqClient(reqClientOptions{
 		ProxyURL:    proxyURL,
 		Timeout:     30 * time.Second,

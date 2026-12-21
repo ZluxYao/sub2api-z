@@ -2135,7 +2135,8 @@ func (p *openAIWSConnPool) dialConn(ctx context.Context, req openAIWSAcquireRequ
 			return nil, err
 		}
 	}
-	conn, status, handshakeHeaders, err := p.clientDialer.Dial(ctx, req.WSURL, headers, req.ProxyURL)
+	// sub2api-z: OpenAI Codex OAuth WS 经由 codexwire rustls 通道建连
+	conn, status, handshakeHeaders, err := dialOpenAIWSForAccount(ctx, p.cfg, req, headers, p.clientDialer)
 	if err != nil {
 		var handshakeErr *openAIWSHandshakeError
 		var responseBody []byte

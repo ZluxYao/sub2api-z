@@ -13,6 +13,7 @@
 | **上游仓库 (`upstream`)** | `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推） |
 | **远端仓库 (`origin`)** | `https://github.com/ZluxYao/sub2api-z.git`（当前 Public，未来可随时一键切 Private 转内部） |
 | **当前上游基线版本** | **`v0.2.31`**（commit `eb78a3370`，含进程级蓝绿热重载 PR #9589） |
+| **当前二开版本** | **`v0.2.31-z.1`**（遵循 `v<官方版>-z.<序号>` 标准 SemVer，0 改动兼容官方 Release Actions） |
 | **官方镜像分支** | `main`（严格只快进同步 `upstream/main`，禁止直接提交二开） |
 | **二开主分支** | `main-z`（当前开发分支，基于 `v0.2.31` 切出） |
 | **参考仓库（只读）** | `../sub2api-zuchengchen`（`zuchengchen/sub2api`，仅按需参考不直接合并） |
@@ -39,6 +40,7 @@
 | 编号 | 模块 / 功能 | 状态 | 新增文件 | 触碰的原版文件 |
 |------|-------------|------|----------|----------------|
 | Z-00 | 二开仓库初始化与规范文档体系 | 已完成 | `AGENTS.md`、`docs/z/PROJECT.md`、`docs/z/TASKS.md`、`docs/z/DEVELOPMENT_LOG.md` | `.gitignore`（末尾追加 `!AGENTS.md`、`!docs/z/` 白名单） |
+| Z-01 | Codex 底层 TLS / HTTP / WS 传输指纹与 OAuth/Quota 统一通道（模块 A，移植自 `zuchengchen/sub2api` `41863ade5`） | 已完成 | `backend/internal/pkg/tlsfingerprint/{builtin_profiles,hybrid_keyshare}.go` 及测试、`backend/internal/pkg/codexwire/*`（含黄金测试）、`backend/internal/pkg/openai/codex_client_context.go`、`backend/internal/config/codex_native_tls_test.go`、`backend/internal/repository/{codex_device_transport,codex_quota_transport,codex_h2_response_lifecycle,http_upstream_codex_z}.go` 及测试、`backend/internal/service/{codex_business_http_context,openai_codex_tls_z,openai_ws_client_codexwire}.go` 及测试 | `backend/cmd/server/VERSION`、`backend/internal/config/config.go`、`backend/internal/pkg/tlsfingerprint/dialer.go`、`backend/internal/repository/{http_upstream,openai_oauth_service,req_client_pool}.go`、`backend/internal/service/{tls_fingerprint_profile_service,openai_plugin_transport,openai_ws_pool,openai_ws_v2_passthrough_adapter,openai_codex_models_service}.go` |
 
 ---
 

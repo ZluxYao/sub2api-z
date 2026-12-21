@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/codexwire" // sub2api-z: Codex models 走统一 Codex TLS 通道
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -2128,6 +2129,24 @@ func (s *OpenAIGatewayService) fetchOpenAIModelsUpstream(ctx context.Context, re
 		handled := false
 		if s.pluginManager != nil {
 			resp, handled, err = s.pluginManager.RoundTripOpenAIOAuth(reqCtx, req, request.proxyURL, request.credentialAccount)
+		}
+		if !handled && s.httpUpstream != nil && request.credentialAccount != nil &&
+			request.credentialAccount.IsOpenAI() && request.credentialAccount.UsesOpenAICodexProtocol() &&
+			s.isOpenAIWSExactFidelityEnabled() {
+			// sub2api-z: /codex/models 与 /responses 复用同一 Codex CLI TLS + Header 顺序通道
+			req.Header.Del("Accept")
+			req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
+			profile := s.resolveCodexHTTPSTLSProfile(request.credentialAccount)
+			if isCodexOAuthAccount(request.credentialAccount) {
+				profile, err = codexwire.WithCodexCustomCA(profile)
+			}
+			if err == nil && profile != nil {
+				req = req.Clone(WithCodexBusinessHTTP(req.Context(), codexBusinessHTTPAccount(request.credentialAccount)))
+				resp, err = s.httpUpstream.DoWithTLS(req, request.proxyURL, request.accountID, request.accountConcurrency, profile)
+				handled = true
+			} else if err != nil {
+				handled = true
+			}
 		}
 		if !handled {
 			client, clientErr := httpclient.GetClient(httpclient.Options{

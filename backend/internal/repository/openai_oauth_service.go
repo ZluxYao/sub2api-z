@@ -120,6 +120,10 @@ func (s *openaiOAuthService) refreshTokenWithClientID(ctx context.Context, refre
 }
 
 func createOpenAIReqClient(proxyURL string) (*req.Client, error) {
+	// sub2api-z: auth.openai.com OAuth Token 交换与刷新统一走 Codex CLI 设备 TLS 通道
+	if !codexDeviceClientDisabled() {
+		return newCodexDeviceReqClientWithAuthCA(proxyURL, 120*time.Second, true)
+	}
 	return getSharedReqClient(reqClientOptions{
 		ProxyURL: proxyURL,
 		Timeout:  120 * time.Second,

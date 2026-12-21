@@ -1418,6 +1418,10 @@ type GatewayOpenAIWSConfig struct {
 	StoreDisabledForceNewConn bool `mapstructure:"store_disabled_force_new_conn"`
 	// PrewarmGenerateEnabled: 是否启用 WSv2 generate=false 预热（默认 false）
 	PrewarmGenerateEnabled bool `mapstructure:"prewarm_generate_enabled"`
+	// sub2api-z: Codex 底层 TLS / HTTP / WS 线协议指纹保真开关（默认 true）
+	ExactFidelityEnabled bool `mapstructure:"exact_fidelity_enabled"`
+	// sub2api-z: Codex OAuth HTTP 出站模拟自定义 CA 的 rustls-h2 多路复用（默认 false，走官方 Linux OpenSSL 3.6 + HTTP/1.1）
+	CodexHTTPH2Enabled bool `mapstructure:"codex_http_h2_enabled"`
 	// ClientReadLimitBytes: 入站客户端 WS 单帧读取上限。
 	ClientReadLimitBytes int64 `mapstructure:"client_read_limit_bytes"`
 	// HTTPBridgeEnabled: 首包过大时，保持客户端 WS，改用 HTTP Responses 上游。
@@ -2616,6 +2620,9 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_ws.store_disabled_conn_mode", "strict")
 	viper.SetDefault("gateway.openai_ws.store_disabled_force_new_conn", true)
 	viper.SetDefault("gateway.openai_ws.prewarm_generate_enabled", false)
+	// sub2api-z: Codex 底层 TLS / HTTP / WS 传输指纹保真默认值
+	viper.SetDefault("gateway.openai_ws.exact_fidelity_enabled", true)
+	viper.SetDefault("gateway.openai_ws.codex_http_h2_enabled", false)
 	viper.SetDefault("gateway.openai_ws.client_read_limit_bytes", 64*1024*1024)
 	viper.SetDefault("gateway.openai_ws.http_bridge_enabled", true)
 	viper.SetDefault("gateway.openai_ws.http_bridge_threshold_bytes", 0)
@@ -2882,6 +2889,12 @@ func setEnvReachableDefaults() {
 }
 
 func (c *Config) Validate() error {
+	// sub2api-z: 校验 Codex 原生 TLS 指纹预设环境变量
+	switch strings.TrimSpace(os.Getenv("SUB2API_CODEX_NATIVE_TLS_PROFILE")) {
+	case "", "openssl36", "openssl35-gnu":
+	default:
+		return fmt.Errorf("SUB2API_CODEX_NATIVE_TLS_PROFILE must be empty, openssl36 or openssl35-gnu")
+	}
 	if c.Gateway.MinOutputTokens < 16 {
 		return fmt.Errorf("gateway.min_output_tokens must be at least 16")
 	}

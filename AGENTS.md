@@ -60,6 +60,10 @@
 - **前端约束**：
   - 包管理器统一使用 `pnpm`，依赖变更必须同步提交 `frontend/pnpm-lock.yaml`；
   - 提交前须通过 `pnpm run check:i18n` 与 `vue-tsc -b`（或完整 `pnpm run build`）。
+- **版本号与发版规范**：
+  - 统一采用标准 SemVer 格式 `v<官方三段版本>-z.<二开序号>`（如 `v0.2.31-z.1`、`v0.2.31-z.2`），0 改动兼容官方 `.github/workflows/release.yml` 与 GoReleaser；
+  - 同步官方新版（如 `v0.2.32`）并合入 `main-z` 后，二开序号归 1（`v0.2.32-z.1`）；
+  - 每次发版前先更新 `backend/cmd/server/VERSION`（不带 `v` 前缀，如 `0.2.31-z.1`）并提交，再在对应 commit 上打 annotated tag `v0.2.31-z.1` 推送至 `origin`。
 - **构建与交付**：
   - 本地开发推荐「Docker 仅跑 PostgreSQL + Redis，宿主机直跑 `go run ./cmd/server` + `pnpm dev` 热重载」；
   - 线上发版按目标平台构建（如 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags embed` 或 Docker 镜像），区分交叉编译与目标平台实跑，不覆盖已交付的旧版本产物；
