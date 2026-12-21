@@ -246,13 +246,54 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		if err := json.Unmarshal(responsesBody, &reqBody); err != nil {
 			return nil, fmt.Errorf("unmarshal for codex transform: %w", err)
 		}
+		// sub2api-z: Messages 桥接接入 Codex wire profile 与非原生请求合成
+		var synthResult *codexSynthResult
+		var wireProfile codexWireProfile
+		var wireProfilePtr *codexWireProfile
+		if isCodexOAuthAccount(account) {
+			wireProfile, _ = s.codexWireProfileForRequest(c, account, body)
+			wireProfilePtr = &wireProfile
+		}
+		if isCodexOAuthAccount(account) && s.codexFullSynthesisEnabled() {
+			deviceProfile, _ := codexDeviceProfileForRequest(account)
+			synthOptions := codexSynthOptions{
+				WireProfile: wireProfile,
+				WireVersion: s.codexSessionClientVersion(c, account, body),
+				Device:      deviceProfile,
+				Now:         time.Now(),
+				Strict:      s.cfg != nil && s.cfg.Gateway.CodexWire.Strict,
+			}
+			result, synthErr := synthesizeCodexOAuthRequest(reqBody, account, upstreamModel, synthOptions)
+			if synthErr != nil {
+				message := synthErr.Error()
+				if errors.Is(synthErr, ErrCodexSynthContextWindowExceeded) {
+					message = "prompt is too long: " + codexSynthContextLengthMessage
+				}
+				writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", message)
+				return nil, synthErr
+			}
+			if result.Modified {
+				synthResult = &result
+				markCodexSynthesized(c)
+			}
+		}
 		codexResult := applyCodexOAuthTransformWithOptions(reqBody, codexOAuthTransformOptions{
 			SkipDefaultInstructions: true,
 			PreserveToolCallIDs:     true,
+			WireProfile:             wireProfilePtr,
 		})
 		if codexResult.Error != nil {
 			writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", codexResult.Error.Error())
 			return nil, codexResult.Error
+		}
+		if synthResult != nil && len(synthResult.ToolNameReverse) > 0 {
+			if codexResult.ToolNameReverse == nil {
+				codexResult.ToolNameReverse = synthResult.ToolNameReverse
+			} else {
+				for k, v := range synthResult.ToolNameReverse {
+					codexResult.ToolNameReverse[k] = v
+				}
+			}
 		}
 		setCodexToolNameReverse(c, codexResult.ToolNameReverse)
 		forcedTemplateText := ""
@@ -276,9 +317,15 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		}); err != nil {
 			return nil, err
 		}
-		ensureCodexOAuthInstructionsField(reqBody)
+		synthesized := synthResult != nil && synthResult.Modified
+		if !synthesized {
+			ensureCodexOAuthInstructionsField(reqBody)
+		}
 		if shouldAutoInjectPromptCacheKeyForCompat(upstreamModel) {
 			appendOpenAICompatClaudeCodeTodoGuardToRequestBody(reqBody)
+		}
+		if synthesized {
+			ensureCodexBaseInstructionsFirstInBody(reqBody)
 		}
 		if codexResult.NormalizedModel != "" {
 			upstreamModel = codexResult.NormalizedModel

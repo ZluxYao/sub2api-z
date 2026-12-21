@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -106,6 +107,8 @@ type codexOAuthTransformOptions struct {
 	OmitPromotedSystemMessagesFromInput bool
 	// ResponsesLite selects where an injected hosted tool is declared.
 	ResponsesLite bool
+	// sub2api-z: WireProfile applies version-specific 0.164+ rules. Nil keeps legacy 0.163 behavior.
+	WireProfile *codexWireProfile
 }
 
 const (
@@ -188,7 +191,8 @@ func applyCodexOAuthTransform(reqBody map[string]any, isCodexCLI bool, isCompact
 
 func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuthTransformOptions) codexTransformResult {
 	result := codexTransformResult{}
-	if normalizeOpenAIOAuthResponsesCompatibilityFields(reqBody) {
+	keepContentMetadata := opts.ResponsesLite || (opts.WireProfile != nil && !opts.WireProfile.ClearContentItemMetadata)
+	if normalizeOpenAIOAuthResponsesCompatibilityFieldsWithMetadata(reqBody, opts.WireProfile != nil && !opts.IsCompact, keepContentMetadata) {
 		result.Modified = true
 	}
 	// 工具续链需求会影响存储策略与 input 过滤逻辑。
@@ -382,7 +386,85 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
 		result.Modified = true
 	}
 
+	// sub2api-z: 0.164+ wire profile 输入规范化（去重相邻 configuration_update、非 lite 清理 content_item_metadata）
+	if opts.WireProfile != nil && applyCodexWireProfileInputRules(reqBody, *opts.WireProfile, opts.ResponsesLite) {
+		result.Modified = true
+	}
+
 	return result
+}
+
+func applyCodexWireProfileInputRules(reqBody map[string]any, profile codexWireProfile, responsesLite bool) bool {
+	if reqBody == nil {
+		return false
+	}
+	modified := false
+	if profile.PromptCacheKeyPolicy == codexPromptCacheKeyOmit {
+		if _, ok := reqBody["prompt_cache_key"]; ok {
+			delete(reqBody, "prompt_cache_key")
+			modified = true
+		}
+	}
+	if !profile.ClearContentItemMetadata && !profile.DedupeConfigurationUpdates {
+		return modified
+	}
+	input, ok := reqBody["input"].([]any)
+	if !ok || len(input) == 0 {
+		return modified
+	}
+	next := make([]any, 0, len(input))
+	previousConfigurationUpdate := -1
+	for _, raw := range input {
+		item, isMap := raw.(map[string]any)
+		itemType := ""
+		if isMap {
+			itemType, _ = item["type"].(string)
+		} else if rawMessage, ok := raw.(json.RawMessage); ok {
+			itemType = gjson.GetBytes(rawMessage, "type").String()
+		}
+		if profile.DedupeConfigurationUpdates && itemType == "configuration_update" {
+			if previousConfigurationUpdate >= 0 {
+				next = append(next[:previousConfigurationUpdate], next[previousConfigurationUpdate+1:]...)
+				modified = true
+			}
+			previousConfigurationUpdate = len(next)
+			next = append(next, raw)
+			continue
+		}
+		previousConfigurationUpdate = -1
+		if profile.ClearContentItemMetadata && !responsesLite {
+			switch v := raw.(type) {
+			case map[string]any:
+				if meta, ok := v["internal_chat_message_metadata_passthrough"].(map[string]any); ok {
+					if _, exists := meta["content_item_metadata"]; exists {
+						delete(meta, "content_item_metadata")
+						modified = true
+					}
+					if len(meta) == 0 {
+						delete(v, "internal_chat_message_metadata_passthrough")
+						modified = true
+					}
+				}
+			case json.RawMessage:
+				path := "internal_chat_message_metadata_passthrough.content_item_metadata"
+				meta := gjson.GetBytes(v, "internal_chat_message_metadata_passthrough")
+				fields := meta.Map()
+				if meta.IsObject() && (len(fields) == 0 || (len(fields) == 1 && meta.Get("content_item_metadata").Exists())) {
+					path = "internal_chat_message_metadata_passthrough"
+				}
+				if updated, err := sjson.DeleteBytes(v, path); err == nil && !bytes.Equal(updated, v) {
+					next = append(next, json.RawMessage(updated))
+					modified = true
+					continue
+				}
+			}
+		}
+		next = append(next, raw)
+	}
+	if modified {
+		reqBody["input"] = next
+	}
+	return modified
 }
 
 func normalizeCodexToolChoice(reqBody map[string]any) bool {

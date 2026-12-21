@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -461,7 +462,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 	}
 	// Remember the decision across patch flushes and the subsequent OAuth transform.
-	synthesize := requestView.InstructionsEmpty && account.UsesOpenAICodexProtocol() && !compatMessagesBridge && !nativeCNResponses
+	// sub2api-z: 开启 codex_full_synthesis 的 OAuth 非 compact 请求由 synthesizeCodexOAuthRequest 接管 base instructions 注入（不预先写顶层 instructions）
+	synthesize := requestView.InstructionsEmpty && account.UsesOpenAICodexProtocol() && !compatMessagesBridge && !nativeCNResponses &&
+		!(isCodexOAuthAccount(account) && s.codexFullSynthesisEnabled() && !isCompactRequest)
 	cacheableDefault := synthesize && !isCompactRequest && usesCacheableCodexDeveloperPrefix(upstreamModel)
 	if synthesize && !cacheableDefault {
 		markPatchSet("instructions", defaultCodexSynthInstructions(upstreamModel))
@@ -585,6 +588,83 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if decodeErr != nil {
 			return nil, decodeErr
 		}
+		// sub2api-z: Codex OAuth 非原生请求合成与版本 wire profile 规则
+		var synthResult *codexSynthResult
+		var preResolvedFPIDs *codexFingerprintIDs
+		fingerprintPreResolved := false
+		var requestWireProfile codexWireProfile
+		var wireProfilePtr *codexWireProfile
+		if isCodexOAuthAccount(account) {
+			requestWireProfile, _ = s.codexWireProfileForRequest(c, account, body)
+			wireProfilePtr = &requestWireProfile
+		}
+		if isCodexOAuthAccount(account) && s.codexFullSynthesisEnabled() && !isCompactRequest {
+			var clientHeaders http.Header
+			if c != nil && c.Request != nil {
+				clientHeaders = c.Request.Header
+			}
+			if !compatMessagesBridge {
+				preResolvedFPIDs = resolveCodexFingerprintIDsForDecodedBody(c, account, clientHeaders, decoded)
+				fingerprintPreResolved = true
+			}
+			deviceProfile, _ := codexDeviceProfileForRequest(account)
+			synthOptions := codexSynthOptions{
+				ResponsesLite:  responsesLite,
+				IsCompact:      isCompactRequest,
+				WireProfile:    requestWireProfile,
+				WireVersion:    s.codexSessionClientVersion(c, account, body),
+				Device:         deviceProfile,
+				Now:            time.Now(),
+				Strict:         s.cfg != nil && s.cfg.Gateway.CodexWire.Strict,
+				OfficialClient: openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator")),
+			}
+			if preResolvedFPIDs != nil {
+				synthOptions.TurnID = preResolvedFPIDs.turnID
+				synthOptions.TurnStartedMs = preResolvedFPIDs.turnStartedAtUnixMs
+			}
+			result, synthErr := synthesizeCodexOAuthRequest(decoded, account, upstreamModel, synthOptions)
+			if synthErr != nil {
+				setOpsUpstreamError(c, http.StatusBadRequest, synthErr.Error(), "")
+				MarkResponseCommitted(c)
+				if errors.Is(synthErr, ErrCodexSynthContextWindowExceeded) {
+					if reqStream {
+						payload, _ := json.Marshal(gin.H{
+							"type": "response.failed",
+							"response": gin.H{
+								"status": "failed",
+								"error": gin.H{
+									"type":    "invalid_request_error",
+									"code":    "context_length_exceeded",
+									"message": codexSynthContextLengthMessage,
+									"param":   "input",
+								},
+							},
+						})
+						c.Writer.Header().Set("Content-Type", "text/event-stream")
+						c.Writer.Header().Set("Cache-Control", "no-cache")
+						c.Writer.WriteHeader(http.StatusOK)
+						_, _ = c.Writer.Write([]byte("event: response.failed\ndata: " + string(payload) + "\n\n"))
+						c.Writer.Flush()
+					} else {
+						c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{
+							"type": "invalid_request_error", "code": "context_length_exceeded",
+							"message": codexSynthContextLengthMessage, "param": "input",
+						}})
+					}
+					return nil, synthErr
+				}
+				c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{
+					"type": "invalid_request_error", "message": synthErr.Error(), "param": "input",
+				}})
+				return nil, synthErr
+			}
+			if result.Modified {
+				synthResult = &result
+				markDecodedModified()
+				markCodexSynthesized(c)
+			}
+		}
+		synthesized := synthResult != nil && synthResult.Modified
 		// Responses OAuth 与 Chat 兼容入口保持一致：纯文本 system 可以无损提升后删除，
 		// JSON object 模式仍需在 input 中保留 JSON 指令供上游兼容校验。
 		omitPromotedSystemMessages := !strings.EqualFold(requestView.TextFormatType, "json_object")
@@ -597,21 +677,34 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				PreserveToolCallIDs:                 true,
 				OmitPromotedSystemMessagesFromInput: omitPromotedSystemMessages,
 				ResponsesLite:                       responsesLite,
+				WireProfile:                         wireProfilePtr,
 			})
-			ensureCodexOAuthInstructionsField(decoded)
+			if !synthesized {
+				ensureCodexOAuthInstructionsField(decoded)
+			}
 			markDecodedModified()
 		} else {
 			codexResult = applyCodexOAuthTransformWithOptions(decoded, codexOAuthTransformOptions{
 				IsCodexCLI:                          isCodexCLI,
 				IsCompact:                           isCompactRequest,
-				SkipDefaultInstructions:             cacheableDefault,
+				SkipDefaultInstructions:             cacheableDefault || synthesized,
 				OmitPromotedSystemMessagesFromInput: omitPromotedSystemMessages,
 				ResponsesLite:                       responsesLite,
+				WireProfile:                         wireProfilePtr,
 			})
 		}
 		if codexResult.Error != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": codexResult.Error.Error()}})
 			return nil, codexResult.Error
+		}
+		if synthResult != nil && len(synthResult.ToolNameReverse) > 0 {
+			if codexResult.ToolNameReverse == nil {
+				codexResult.ToolNameReverse = synthResult.ToolNameReverse
+			} else {
+				for k, v := range synthResult.ToolNameReverse {
+					codexResult.ToolNameReverse[k] = v
+				}
+			}
 		}
 		setCodexToolNameReverse(c, codexResult.ToolNameReverse)
 		if codexResult.Modified {
@@ -633,9 +726,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			clientPromptCacheKey = currentClientPromptCacheKey
 		}
 		// sub2api-z: 在账号命名空间改写前解析收敛 ID，确保 fork 保留父会话 prompt_cache_key
-		var preResolvedFPIDs *codexFingerprintIDs
-		if isCodexOAuthAccount(account) && !isCompactRequest {
+		if isCodexOAuthAccount(account) && !isCompactRequest && !fingerprintPreResolved {
 			preResolvedFPIDs = resolveCodexFingerprintIDsForDecodedBody(c, account, nil, decoded)
+			fingerprintPreResolved = true
 		}
 		// Account namespace is orthogonal to fingerprint convergence: preserve
 		// each client's identity cardinality, but never reuse it across OAuth
@@ -836,10 +929,15 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			if decodeErr != nil {
 				return nil, decodeErr
 			}
+			previousBody := body
 			var marshalErr error
 			body, marshalErr = marshalOpenAIUpstreamJSON(decoded)
 			if marshalErr != nil {
 				return nil, fmt.Errorf("serialize request body: %w", marshalErr)
+			}
+			// sub2api-z: 全 map 重编码会按字母序重排顶层键；还原原始顶层顺序，新增字段按官方 serde 声明序落位
+			if account.UsesOpenAICodexProtocol() {
+				body = restoreOpenAIUpstreamJSONTopLevelOrder(previousBody, body)
 			}
 			requestView = newOpenAIRequestView(body)
 		}
@@ -1269,9 +1367,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				}
 				invalidDigests := collectOpenAIEncryptedContentDigestsRaw(lineageEntryBody)
 				if trimOpenAIEncryptedReasoningItems(decoded) {
+					previousBody := body
 					body, err = marshalOpenAIUpstreamJSON(decoded)
 					if err != nil {
 						return nil, fmt.Errorf("serialize invalid_encrypted_content retry body: %w", err)
+					}
+					if account.UsesOpenAICodexProtocol() {
+						body = restoreOpenAIUpstreamJSONTopLevelOrder(previousBody, body)
 					}
 					requestView = newOpenAIRequestView(body)
 					if len(invalidDigests) > 0 {
@@ -1631,7 +1733,8 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 	// Whitelist passthrough headers
 	for key, values := range c.Request.Header {
 		lowerKey := strings.ToLower(key)
-		if openaiAllowedHeaders[lowerKey] {
+		// sub2api-z: OAuth Codex 通道额外放行官方 CLI HTTP 扩展头（session-id/thread-id/subagent 等）
+		if allowOpenAIClientHeader(lowerKey, openaiAllowedHeaders, account) {
 			for _, v := range values {
 				req.Header.Add(key, v)
 			}
@@ -1735,6 +1838,33 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 		body, err = applyCodexHTTPWireMetadata(req, body, account)
 		if err != nil {
 			return nil, err
+		}
+	}
+	// sub2api-z: HTTP 顶层字段按 Rust serde 声明序重排，client_metadata 按请求级 seed 模拟 Rust HashMap 键序抖动
+	if isCodexOAuthAccount(account) && !legacyCompactRequest && codexRequestSynthesized(c) {
+		if reordered, changed := reorderCodexRequestTopLevelJSON(body); changed {
+			body = reordered
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			req.ContentLength = int64(len(body))
+			req.GetBody = func() (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(body)), nil
+			}
+		}
+	}
+	if isCodexOAuthAccount(account) && s.codexMapOrderJitterEnabled() && !legacyCompactRequest {
+		if reordered, changed := reorderCodexClientMetadataJSON(body); changed {
+			body = reordered
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			req.ContentLength = int64(len(body))
+			req.GetBody = func() (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(body)), nil
+			}
 		}
 	}
 	if account.UsesOpenAICodexProtocol() &&

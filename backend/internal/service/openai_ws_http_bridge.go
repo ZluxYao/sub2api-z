@@ -253,7 +253,15 @@ func prepareOpenAIWSHTTPBridgeBody(account *Account, payload []byte) ([]byte, er
 	delete(body, "previous_response_id")
 	deleteOpenAIResponsesNoneReasoningEffortFromObject(account, body)
 	body["stream"] = true
-	return json.Marshal(body)
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	// sub2api-z: WS→HTTP 桥接输出按官方 ResponsesApiRequest serde 顶层键序重排
+	if isCodexOAuthAccount(account) {
+		encoded, _ = reorderCodexRequestTopLevelJSON(encoded)
+	}
+	return encoded, nil
 }
 
 type openAIWSToolCallReplayCollector struct {

@@ -76,9 +76,17 @@ func (s *OpenAIGatewayService) performOpenAIWSGeneratePrewarm(
 		prewarmPayload[k] = v
 	}
 	prewarmPayload["generate"] = false
+	// sub2api-z: Codex prewarm 帧按官方 prewarm 画像与 Rust serde 序输出
+	var prewarmOutgoing any = prewarmPayload
+	if account != nil && account.UsesOpenAICodexProtocol() && s.isOpenAIWSExactFidelityEnabled() {
+		applyCodexWireMetadata(prewarmPayload, nil, account, "prewarm", false)
+		if encoded, marshalErr := marshalCodexWSCreateFrame(nil, prewarmPayload, s.codexMapOrderJitterEnabled()); marshalErr == nil {
+			prewarmOutgoing = json.RawMessage(encoded)
+		}
+	}
 	prewarmPayloadJSON := payloadAsJSONBytes(prewarmPayload)
 
-	if err := lease.WriteJSONWithContextTimeout(ctx, prewarmPayload, s.openAIWSWriteTimeout()); err != nil {
+	if err := lease.WriteJSONWithContextTimeout(ctx, prewarmOutgoing, s.openAIWSWriteTimeout()); err != nil {
 		lease.MarkBroken()
 		logOpenAIWSModeInfo(
 			"prewarm_write_fail account_id=%d conn_id=%s cause=%s",

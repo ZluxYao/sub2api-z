@@ -1801,6 +1801,11 @@ func stripOpenAIInputFieldsAndContentBreakpoints(body []byte, itemKeys ...string
 }
 
 func normalizeOpenAIOAuthResponsesCompatibilityFields(reqBody map[string]any) bool {
+	return normalizeOpenAIOAuthResponsesCompatibilityFieldsWithMetadata(reqBody, false, false)
+}
+
+// sub2api-z: 支持按 wire profile 保留/清理 internal_chat_message_metadata_passthrough
+func normalizeOpenAIOAuthResponsesCompatibilityFieldsWithMetadata(reqBody map[string]any, preserveMetadata, keepContentMetadata bool) bool {
 	if reqBody == nil {
 		return false
 	}
@@ -1824,14 +1829,26 @@ func normalizeOpenAIOAuthResponsesCompatibilityFields(reqBody map[string]any) bo
 		changed = true
 	}
 	// Codex can attach internal message metadata when a custom provider is
-	// named OpenAI. ChatGPT rejects this field on input items (#7066).
+	// named OpenAI. ChatGPT rejects this field on legacy paths (#7066), while
+	// 0.164+ wire profiles retain content_item_kinds and strip content_item_metadata for non-lite.
 	input, _ := reqBody["input"].([]any)
 	for _, value := range input {
 		item, ok := value.(map[string]any)
 		if !ok {
 			continue
 		}
-		if _, exists := item["internal_chat_message_metadata_passthrough"]; exists {
+		if preserveMetadata {
+			if meta, ok := item["internal_chat_message_metadata_passthrough"].(map[string]any); ok && !keepContentMetadata {
+				if _, exists := meta["content_item_metadata"]; exists {
+					delete(meta, "content_item_metadata")
+					changed = true
+				}
+				if len(meta) == 0 {
+					delete(item, "internal_chat_message_metadata_passthrough")
+					changed = true
+				}
+			}
+		} else if _, exists := item["internal_chat_message_metadata_passthrough"]; exists {
 			delete(item, "internal_chat_message_metadata_passthrough")
 			changed = true
 		}

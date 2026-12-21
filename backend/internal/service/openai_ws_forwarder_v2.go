@@ -344,7 +344,15 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		return nil, err
 	}
 
-	if err := lease.WriteJSONWithContextTimeout(ctx, payload, s.openAIWSWriteTimeout()); err != nil {
+	// sub2api-z: Codex lane 按官方 ResponseCreateWsRequest Rust serde 序与 client_metadata 抖动输出帧字节
+	var outgoingValue any = payload
+	if account.UsesOpenAICodexProtocol() && s.isOpenAIWSExactFidelityEnabled() {
+		if encoded, marshalErr := marshalCodexWSCreateFrame(nil, payload, s.codexMapOrderJitterEnabled()); marshalErr == nil {
+			outgoingValue = json.RawMessage(encoded)
+		}
+	}
+
+	if err := lease.WriteJSONWithContextTimeout(ctx, outgoingValue, s.openAIWSWriteTimeout()); err != nil {
 		lease.MarkBroken()
 		logOpenAIWSModeInfo(
 			"write_request_fail account_id=%d conn_id=%s cause=%s payload_bytes=%d",

@@ -310,16 +310,61 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 			return nil, fmt.Errorf("unmarshal for codex transform: %w", err)
 		}
 		isJSONObjectFormat := strings.EqualFold(strings.TrimSpace(gjson.GetBytes(responsesBody, "text.format.type").String()), "json_object")
+		// sub2api-z: Chat Completions 桥接接入 Codex wire profile 与非原生请求合成
+		var synthResult *codexSynthResult
+		var wireProfile codexWireProfile
+		var wireProfilePtr *codexWireProfile
+		if isCodexOAuthAccount(account) {
+			wireProfile, _ = s.codexWireProfileForRequest(c, account, body)
+			wireProfilePtr = &wireProfile
+		}
+		if isCodexOAuthAccount(account) && s.codexFullSynthesisEnabled() {
+			deviceProfile, _ := codexDeviceProfileForRequest(account)
+			synthOptions := codexSynthOptions{
+				WireProfile: wireProfile,
+				WireVersion: s.codexSessionClientVersion(c, account, body),
+				Device:      deviceProfile,
+				Now:         time.Now(),
+				Strict:      s.cfg != nil && s.cfg.Gateway.CodexWire.Strict,
+			}
+			result, synthErr := synthesizeCodexOAuthRequest(reqBody, account, upstreamModel, synthOptions)
+			if synthErr != nil {
+				if errors.Is(synthErr, ErrCodexSynthContextWindowExceeded) {
+					c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{
+						"type": "invalid_request_error", "code": "context_length_exceeded",
+						"message": codexSynthContextLengthMessage, "param": "messages",
+					}})
+					return nil, synthErr
+				}
+				c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": synthErr.Error()}})
+				return nil, synthErr
+			}
+			if result.Modified {
+				synthResult = &result
+				markCodexSynthesized(c)
+			}
+		}
+		synthesized := synthResult != nil && synthResult.Modified
 		codexResult := applyCodexOAuthTransformWithOptions(reqBody, codexOAuthTransformOptions{
-			SkipDefaultInstructions:             !isResponsesShape,
+			SkipDefaultInstructions:             !isResponsesShape || synthesized,
 			OmitPromotedSystemMessagesFromInput: !isResponsesShape && !isJSONObjectFormat,
+			WireProfile:                         wireProfilePtr,
 		})
 		if codexResult.Error != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": codexResult.Error.Error()}})
 			return nil, codexResult.Error
 		}
+		if synthResult != nil && len(synthResult.ToolNameReverse) > 0 {
+			if codexResult.ToolNameReverse == nil {
+				codexResult.ToolNameReverse = synthResult.ToolNameReverse
+			} else {
+				for k, v := range synthResult.ToolNameReverse {
+					codexResult.ToolNameReverse[k] = v
+				}
+			}
+		}
 		setCodexToolNameReverse(c, codexResult.ToolNameReverse)
-		if !isResponsesShape {
+		if !isResponsesShape && !synthesized {
 			ensureCodexOAuthInstructionsField(reqBody)
 		}
 		if codexResult.NormalizedModel != "" {

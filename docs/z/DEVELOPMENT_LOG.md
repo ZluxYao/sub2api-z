@@ -4,6 +4,49 @@
 
 ---
 
+## 2026-12-21 · v0.2.31-z.2 完成 Codex 全链路指纹移植（Z-02 / 模块 B1–B4）
+
+- **需求**：在 `v0.2.31-z.1`（模块 A 底层传输）基础上，将 `zuchengchen/sub2api` (`41863ade5`) 的 Codex 应用层与会话全链路指纹（B1 账号设备画像与深度身份收敛、B2 Turn 元数据/State 归属与响应排除头、B3 非原生请求合成与 Rust serde 键序/抖动、B4 辅助端点契约闭环）分两批完整移植至 `sub2api-z` 的 `main-z` 分支；版本策略完全按大佬白名单锁定在已验证的 `0.166.0`（官方 Linux Codex CLI 口径），并登记后续在 Ubuntu 装真 CLI 抓包升级新版本的维护要求。
+- **具体改动与涉及文件**：
+  - **第一批提交（commit `9785eddab`，B1 + B2 + B4）**：
+    - **默认身份与版本白名单**：`backend/internal/pkg/openai/request.go`（`CodexDefaultOriginator = CodexTUIOriginator`）、`backend/internal/service/openai_gateway_service.go`（`codexCLIUserAgentSuffix = " (Ubuntu 26.4.0; x86_64) xterm-256color"`、尾段 `(codex-tui; 0.166.0)`、`codexCLIVersion = "0.166.0"`）、`backend/internal/service/codex_wire_profile.go`、`openai_codex_version_sync_service.go`、`setting_gateway_runtime.go`（自动同步仅放行 `verifiedCodexWireProfile` 白名单 `0.163.0`/`0.164.0`/`0.166.0`）。
+    - **Linux CLI 设备画像与默认 `full` 收敛**：新增 `backend/migrations/254_backfill_codex_fingerprint_default_full.sql`、`backend/internal/config/codex_wire_z.go`、`backend/internal/service/{codex_device_profile,codex_session_identity,codex_source_build_identity,openai_codex_fingerprint_convergence,openai_codex_http_identity,openai_oauth_owner}.go`；升级 `openai_codex_fingerprint.go`、`openai_codex_identity.go`、`openai_codex_account_identity.go`（默认 `full`、UUIDv7 保形、`<thread_id>:<window_number>` 保形、24h 同会话锁定、HTTP 补齐 `session-id`/`thread-id`/`x-codex-parent-thread-id`/`x-openai-subagent` 并剥离非官方 `x-codex-installation-id` 与下划线 `session_id` 头）。
+    - **Turn 元数据 / State 归属与响应排除头**：新增 `backend/internal/service/{openai_codex_turn_identity,openai_codex_turn_state_commit,openai_codex_wire_metadata,openai_codex_response_exclusions}.go`，升级 `openai_codex_turn_metadata.go`（复刻 `CodexTurnMetadataPayload` Rust serde 键序）与 `openai_codex_turn_state.go`（SHA-256 `(seed, state)` + `openAIOAuthOwner` 归属校验 + WS `response.metadata.headers` 交付登记），并在 `openai_ws_pool.go` 将 `x-codex-exclude*` 纳入连接池兼容分桶。
+    - **OAuth / Quota / Models 辅助端点闭环**：`backend/internal/repository/openai_oauth_service.go`（换票改走 `createOpenAICodeExchangeClient` 无 UA/Originator + WHATWG 字段序；刷新改为 JSON 契约带 `refresh_reason` 无 `scope` + `CodexAuthIdentityForContext`）、`backend/internal/service/openai_oauth_service.go`、`openai_quota_service.go`（移除 `Codex Desktop` 与 `Sec-Fetch-*` 浏览器伪装头，统一使用 Codex CLI 设备画像 UA）、`openai_codex_models_service.go`。
+    - **网关与 WS 挂载点**：最小侵入接入 `openai_gateway_{forward,passthrough,messages,chat_completions}.go`、`openai_ws_{forwarder_v2,forwarder_payload,forwarder_ingress,v2_passthrough_adapter,http_bridge}.go`，清理 `openai_codex_tls_z.go` 中的重复声明。
+  - **第二批提交（B3 + 版本 `0.2.31-z.2` + 文档）**：
+    - **官方目录与 0.163 稳定基线**：新增 `backend/internal/pkg/openai/{codex_catalog.go,codex_catalog_models.json,codex_catalog_test.go,codex_instructions_z.go,instructions_gpt5_5_0_163.txt}`。
+    - **非原生请求合成与 `WireProfile` 规则**：新增 `backend/internal/service/{codex_request_synth.go,codex_official_tools_0_163.json,codex_synth_helpers_z.go,image_token_estimate.go}` 及配套单测；扩展 `openai_gateway_request_body.go`（保留 `v0.2.31` 的 `prompt_cache_breakpoint` 清理并支持按 wire profile 处理 `internal_chat_message_metadata_passthrough`）与 `openai_codex_transform.go`（`WireProfile` 去重相邻 `configuration_update` 与清理非 lite `content_item_metadata`）；接入 `openai_gateway_{forward,messages,chat_completions}.go`（含 OAuth 扩展头白名单 `allowOpenAIClientHeader`、流式上下文超限返回 200 SSE `response.failed`、Messages 桥接 `ensureCodexBaseInstructionsFirstInBody`）。
+    - **Rust serde 顶层 / WS 帧键序与 `client_metadata` 抖动**：新增 `backend/internal/service/openai_codex_frame.go` 及测试；HTTP 合成体接入 `reorderCodexRequestTopLevelJSON` + `reorderCodexClientMetadataJSON`，原生改造体接入 `restoreOpenAIUpstreamJSONTopLevelOrder`，WS `response.create` 与 prewarm 帧接入 `marshalCodexWSCreateFrame`，WS→HTTP 桥接接入顶层键序重排。
+    - **版本与交接文档**：`backend/cmd/server/VERSION` 递增至 `0.2.31-z.2`；同步更新 `docs/z/{PROJECT,TASKS,DEVELOPMENT_LOG}.md`。
+- **验证方法与结果**（本机沙箱内自动化测试与编译，零新增第三方依赖）：
+  - `go build -o /dev/null ./cmd/server`：**通过**；
+  - `go test -count=1 ./internal/pkg/openai/... ./internal/config/...`：**全部通过**（含 `TestCodexCatalogPinnedHash` 等全部包内单测）；
+  - `go test -count=1 -run "TestIsCodexOAuthAccountScope|TestCodexFullSynthesis|TestCodexSynth|TestCodexFrame|TestCodexBodyKeyOrder|TestMarshalCodexWSCreateFrame|TestReorderCodex|TestCodexCatalog|TestCodexWireProfile|TestOpenAICodexVersionSync|TestCodexSessionIdentity|TestCodexSourceBuildAuthIdentity|TestCodexFingerprint|TestCodexAccountIdentity|TestCodexTurnIdentity|TestCodexTurnMetadata|TestCodexTurnState|TestCodexResponseExclusions|TestCodexWireMetadata|TestCodexForkKeepsParentPromptCacheKeyUpstream|TestOpenAIGatewayService_CodexFingerprint|TestOpenAIGatewayService_BuildOpenAIWSHeadersDeviceMode|TestOpenAIGatewayService_Forward_WSv2_CodexFingerprint|TestProxyOpenAIWSHTTPBridgeTurn_StagesCodexFingerprint|TestOpenAISetupTokenMessagesUsesCodexBridgeAndTurnState|TestUpdateExtraCodex|TestApplyCodexOAuthTransform" ./internal/service/... ./internal/repository/... ./internal/pkg/openai/... ./internal/config/...`：**全部通过**（`service` 2.91s、`repository` 2.58s、`pkg/openai` 1.39s、`config` 1.39s）；
+  - `go vet ./internal/pkg/openai/... ./internal/config/... ./internal/repository/... ./internal/service/...`：**通过（0 警告）**。
+- **已知限制与未验证项**：
+  - 本机命令沙箱禁止 `127.0.0.1` 回环 TCP 连接，因此依赖本地 `httptest.NewServer` / 本地 TLS socket 的用例（`codexwire`/`tlsfingerprint` 黄金测试、`repository/openai_oauth_service_test.go`、`codex_source_build_identity_test.go`、`openai_quota_spark_window_test.go` 回环部分）未在本次沙箱内重跑（其中模块 A 底层 `codexwire`/`tlsfingerprint` 已在 `v0.2.31-z.1` 验证通过且本次未改动其代码）；
+  - 未改动前端 UI 与 Wire 注入，未运行前端构建或浏览器测试；未在真实 PostgreSQL 实例执行迁移 `254_backfill_codex_fingerprint_default_full.sql` 或真实线上 OpenAI 账号抓包验证；
+  - 后续若需升级 Codex CLI 版本超过 `0.166.0`，需在 Ubuntu 环境安装目标版本真 CLI 抓包并更新 `verifiedCodexWireProfile` 白名单。
+- **版本与交付物**：
+  - `main-z` 分支已完成 `0.2.31-z.2` 两批本地提交，待确认推送 `origin` 与打 `v0.2.31-z.2` 标签发版。
+
+---
+
+## 2026-12-21 · 四方对比咨询：官方 `sub2api` / `sub2api-z` / `zuchengchen/sub2api` / 插件宿主 `sub2api` + `account-monitor`
+
+- **需求**：梳理并对比工作区内四个 `sub2api` 相关形态的定位、版本基线、指纹与协议栈差异、独有功能及组合部署注意点。
+- **核对范围（只读检查源码、Git 历史与项目文档）**：
+  - 官方 `sub2api`：`sub2api-z` `main` 分支（`v0.2.31` / `eb78a3370`）；
+  - 插件所在宿主 `sub2api/`：纯净官方 `Wei-Shaw/sub2api`（`dfbcf17e2`，`VERSION` 为 `0.2.30` 含 PR #9589 蓝绿热重载，工作区无改动）及独立插件 `sub2api/plugins/account-monitor`（`v0.5.113`）；
+  - `sub2api-z`：`main-z` 分支（`v0.2.31-z.1` / `2598b9671`，含 Z-01 模块 A 底层传输指纹），重点复核 `backend/internal/service/openai_plugin_transport.go` 中插件转发拦截顺序；
+  - `sub2api-zuchengchen`：`main-czc` 分支（`czc-v2026.12.19.3` / `0.2.29.8` / `41863ade5`，基于 `v0.2.29` `b0d971761`，领先 2779 提交），核对 `docs/codex-oauth-compatibility.md`、`docs/openai-siwc.md`、`docs/runtime-customizations-migration-ledger.md` 与 `docs/changes/2026-12-13-upstream-codex-scheduling.md`。
+- **关键结论**：
+  - 明确四者定位差异与组合部署边界：在 `sub2api-z` 上启用 `account-monitor` 插件的 OpenAI OAuth 转发时，`doOpenAIUpstream` 会先交给插件 `RoundTripOpenAIOAuth`，导致 HTTP 业务流量走插件传输栈（绕过 `codexwire` 与原版请求压缩），而 WS / 后台 OAuth 续期 / Quota / Models 走 `sub2api-z` 的 Linux `codexwire`；如需全链路统一走 `sub2api-z` 指纹，应关闭插件流量转发（仅保留检测/调度/供应商功能）。
+- **验证与交付**：纯只读对比咨询与开发日志记录；未修改任何源码、版本或构建产物，无需运行测试。
+
+---
+
 ## 2026-12-21 · v0.2.31-z.1 整合 Codex 底层 TLS / HTTP / WS 传输指纹与 OAuth/Quota 统一通道（Z-01 / 模块 A）
 
 - **需求**：确定二开版本号规范为 `v0.2.31-z.1`（标准 SemVer，0 改动兼容官方 Release Actions）；拉取参考仓库 `zuchengchen/sub2api` 最新提交（`41863ade5` / `czc-v2026.12.19.3`），以最小侵入方式将其 **模块 A（Codex 底层 TLS / HTTP / WS 传输指纹与 OAuth/Quota/Models 统一通道）** 干净整合至 `sub2api-z` 的 `main-z` 分支（不含模块 B 会话身份收敛与模块 C Claude 线协议收敛）。
