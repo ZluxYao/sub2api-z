@@ -2417,9 +2417,13 @@ func (a *Account) IsOpenAIPassthroughModelFilterEnabled() bool {
 // 优先级：
 // 1. 按账号类型读取分类型字段
 // 2. 分类型字段缺失时，回退兼容字段
+// 3. sub2api-z: 全部缺失时，OAuth/SetupToken 默认开启（与前端默认 ctx_pool 对齐），API Key 默认关闭
 func (a *Account) IsOpenAIResponsesWebSocketV2Enabled() bool {
-	if a == nil || !a.IsOpenAI() || a.Extra == nil {
+	if a == nil || !a.IsOpenAI() {
 		return false
+	}
+	if a.Extra == nil {
+		return a.IsOpenAIOAuthLike()
 	}
 	if a.IsOpenAIOAuthLike() {
 		if enabled, ok := a.Extra["openai_oauth_responses_websockets_v2_enabled"].(bool); ok {
@@ -2437,7 +2441,17 @@ func (a *Account) IsOpenAIResponsesWebSocketV2Enabled() bool {
 	if enabled, ok := a.Extra["openai_ws_enabled"].(bool); ok {
 		return enabled
 	}
-	return false
+	// sub2api-z: OpenAI OAuth 类账号默认启用 WS v2；显式设置 off 或 http_bridge 模式时关闭。
+	if !a.IsOpenAIOAuthLike() {
+		return false
+	}
+	if raw, ok := a.Extra["openai_oauth_responses_websockets_v2_mode"].(string); ok {
+		switch normalizeOpenAIWSIngressMode(raw) {
+		case OpenAIWSIngressModeOff, OpenAIWSIngressModeHTTPBridge:
+			return false
+		}
+	}
+	return true
 }
 
 const (

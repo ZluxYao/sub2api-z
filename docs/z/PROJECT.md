@@ -1,6 +1,6 @@
 # sub2api-z · 项目说明
 
-本文件描述 `sub2api-z` 当前状态与二开改动全景，供新开对话窗口快速接续。维护日期：2026-12-21。
+本文件描述 `sub2api-z` 当前状态与二开改动全景，供新开对话窗口快速接续。维护日期：2026-12-22。
 开发约定见 [AGENTS.md](../../AGENTS.md)，任务与待办见 [TASKS.md](TASKS.md)，完整变更与验证日志见 [DEVELOPMENT_LOG.md](DEVELOPMENT_LOG.md)。
 
 ---
@@ -13,7 +13,7 @@
 | **上游仓库 (`upstream`)** | `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推） |
 | **远端仓库 (`origin`)** | `https://github.com/ZluxYao/sub2api-z.git`（当前 Public，未来可随时一键切 Private 转内部） |
 | **当前上游基线版本** | **`v0.2.31`**（commit `eb78a3370`，含进程级蓝绿热重载 PR #9589） |
-| **当前二开版本** | **`v0.2.31-z.2`**（遵循 `v<官方版>-z.<序号>` 标准 SemVer，0 改动兼容官方 Release Actions） |
+| **当前二开版本** | **`v0.2.31-z.3`**（遵循 `v<官方版>-z.<序号>` 标准 SemVer，0 改动兼容官方 Release Actions） |
 | **官方镜像分支** | `main`（严格只快进同步 `upstream/main`，禁止直接提交二开） |
 | **二开主分支** | `main-z`（当前开发分支，基于 `v0.2.31` 切出） |
 | **参考仓库（只读）** | `../sub2api-zuchengchen`（`zuchengchen/sub2api`，仅按需参考不直接合并） |
@@ -42,6 +42,7 @@
 | Z-00 | 二开仓库初始化与规范文档体系 | 已完成 | `AGENTS.md`、`docs/z/PROJECT.md`、`docs/z/TASKS.md`、`docs/z/DEVELOPMENT_LOG.md` | `.gitignore`（末尾追加 `!AGENTS.md`、`!docs/z/` 白名单） |
 | Z-01 | Codex 底层 TLS / HTTP / WS 传输指纹与 OAuth/Quota 统一通道（模块 A，移植自 `zuchengchen/sub2api` `41863ade5`） | 已完成 | `backend/internal/pkg/tlsfingerprint/{builtin_profiles,hybrid_keyshare}.go` 及测试、`backend/internal/pkg/codexwire/*`（含黄金测试）、`backend/internal/pkg/openai/codex_client_context.go`、`backend/internal/config/codex_native_tls_test.go`、`backend/internal/repository/{codex_device_transport,codex_quota_transport,codex_h2_response_lifecycle,http_upstream_codex_z}.go` 及测试、`backend/internal/service/{codex_business_http_context,openai_codex_tls_z,openai_ws_client_codexwire}.go` 及测试 | `backend/cmd/server/VERSION`、`backend/internal/config/config.go`、`backend/internal/pkg/tlsfingerprint/dialer.go`、`backend/internal/repository/{http_upstream,openai_oauth_service,req_client_pool}.go`、`backend/internal/service/{tls_fingerprint_profile_service,openai_plugin_transport,openai_ws_pool,openai_ws_v2_passthrough_adapter,openai_codex_models_service}.go` |
 | Z-02 | Codex 全链路应用层指纹与会话收敛（模块 B1–B4，移植自 `zuchengchen/sub2api` `41863ade5`）：Linux CLI 设备画像、默认 `full` 收敛与种子回填、UUIDv7/窗口关联保形、Turn 元数据/State 归属、响应排除头、版本白名单锁定 `0.166.0`、OAuth/Quota/Models 契约闭环、非原生请求合成与 Rust serde 顶层/WS 帧键序及 `client_metadata` 抖动 | 已完成 | `backend/migrations/254_backfill_codex_fingerprint_default_full.sql`、`backend/internal/config/codex_wire_z.go`、`backend/internal/pkg/openai/{codex_catalog.go,codex_catalog_models.json,codex_catalog_test.go,codex_instructions_z.go,instructions_gpt5_5_0_163.txt}`、`backend/internal/service/{openai_oauth_owner,codex_device_profile,codex_wire_profile,codex_source_build_identity,codex_session_identity,openai_codex_fingerprint_convergence,openai_codex_http_identity,openai_codex_turn_identity,openai_codex_turn_state_commit,openai_codex_wire_metadata,openai_codex_response_exclusions,openai_codex_frame,codex_request_synth,codex_synth_helpers_z,image_token_estimate}.go`、`backend/internal/service/codex_official_tools_0_163.json` 及配套单测 | `backend/cmd/server/VERSION`、`backend/internal/config/config.go`、`backend/internal/pkg/openai/request.go`、`backend/internal/repository/openai_oauth_service.go`、`backend/internal/service/{openai_gateway_service,setting_gateway_runtime,openai_oauth_service,openai_quota_service,openai_codex_models_service,openai_codex_identity,openai_codex_account_identity,openai_codex_fingerprint,openai_codex_turn_metadata,openai_codex_turn_state,openai_codex_version_sync_service,openai_codex_transform,openai_gateway_request_body,openai_gateway_forward,openai_gateway_passthrough,openai_gateway_messages,openai_gateway_chat_completions,openai_ws_forwarder_v2,openai_ws_forwarder_support,openai_ws_forwarder_payload,openai_ws_forwarder_ingress,openai_ws_v2_passthrough_adapter,openai_ws_http_bridge,openai_ws_pool}.go` |
+| Z-03 | OpenAI OAuth 默认参数前后端对齐（对齐 `zuchengchen/sub2api` `41863ade5`）：前端新建/编辑/批量编辑弹窗默认 `WS mode = ctx_pool`、`Codex 指纹收敛 = full` 显式落键（修复选 `off` 删键回落 `full` 的暗坑）、新增默认开启的「实验性线协议投影」开关及双语 i18n；后端 `IsOpenAIResponsesWebSocketV2Enabled` 对 OAuth 类默认开启、`prewarm_generate_enabled` 默认开启 | 已完成 | 无 | `backend/cmd/server/VERSION`、`backend/internal/config/config.go`、`backend/internal/service/account.go`、`backend/internal/service/{account_openai_passthrough_test,openai_account_scheduler_test,openai_ws_protocol_resolver_test,openai_ws_forwarder_v2_execution_scope_test,openai_ws_forwarder_success_test}.go`、`frontend/src/components/account/{CreateAccountModal,EditAccountModal,BulkEditAccountModal}.vue`、`frontend/src/components/account/__tests__/BulkEditAccountModal.spec.ts`、`frontend/src/i18n/locales/{zh,en}/admin/accounts.ts` |
 
 ### 版本白名单升级说明（重要）
 - 当前指纹身份为官方 **Linux Codex CLI**（默认 `codex-tui/0.166.0 (Ubuntu 26.4.0; x86_64) xterm-256color (codex-tui; 0.166.0)`，单账号可通过 `extra.codex_client_family` 选 `tui` / `exec` / `vscode`），底层 TLS 与 UA 严格自洽（不做 macOS / Windows 伪装）。

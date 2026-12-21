@@ -4,6 +4,39 @@
 
 ---
 
+## 2026-12-22 · v0.2.31-z.3 对齐 OpenAI OAuth 默认参数与前端实验性线协议投影开关（Z-03）
+
+- **需求**：对照参考仓库 `zuchengchen/sub2api`（`41863ade5`），将 `sub2api-z` 前后端在 OpenAI OAuth 默认 **WS mode**、**Codex 指纹收敛**与**实验性线协议投影**上的参数与界面彻底对齐，修复 `v0.2.31-z.2` 中前端仍默认显示 `off` 且关闭时删键导致与后端默认 `full` 不一致的问题。
+- **具体改动与涉及文件**：
+  - **前端账号弹窗与双语 i18n**：
+    - `frontend/src/components/account/CreateAccountModal.vue`、`EditAccountModal.vue`、`BulkEditAccountModal.vue`：
+      - OpenAI OAuth 默认 `WS mode` 改为 `ctx_pool`（API Key 保持默认 `off`）；
+      - `Codex 指纹收敛` 默认选中与缺省回显改为 `full`，提交时无论选 `off` 或其他模式均显式落键 `extra.codex_fingerprint_mode`（避免删键后被后端缺省当成 `full`）；
+      - 新增「实验性线协议投影」开关（`extra.codex_experimental_fingerprint_convergence`，默认 `true`，覆盖新建、编辑回显/保存与批量编辑勾选/重置全路径）。
+    - `frontend/src/i18n/locales/zh/admin/accounts.ts`、`en/admin/accounts.ts`：更新 `codexFingerprintModeDesc` / `codexFingerprintOff` / `codexFingerprintFull` 文案，新增 `codexFingerprintConvergence` 与 `codexFingerprintConvergenceDesc`。
+    - `frontend/src/components/account/__tests__/BulkEditAccountModal.spec.ts`：对齐批量编辑选 `off` 显式落键测试，并新增默认 `full` 与独立切换 `codex_experimental_fingerprint_convergence` 断言。
+  - **后端默认参数与契约测试**：
+    - `backend/internal/service/account.go`：`IsOpenAIResponsesWebSocketV2Enabled()` 在所有 WS 开关键均缺失时对 OpenAI OAuth/SetupToken 默认返回 `true`（显式 `false` 或 `mode=off|http_bridge` 仍关闭；API Key 保持默认 `false`），与前端默认 `ctx_pool` 完全一致。
+    - `backend/internal/config/config.go`：`gateway.openai_ws.prewarm_generate_enabled` 默认值改为 `true`。
+    - `backend/internal/service/{account_openai_passthrough_test,openai_account_scheduler_test,openai_ws_protocol_resolver_test,openai_ws_forwarder_v2_execution_scope_test,openai_ws_forwarder_success_test}.go`：更新旧原版测试中依赖 OAuth 默认关闭 WS、默认 `codex_cli_rs` 或下划线 `session_id` 别名头的断言，对齐新契约。
+  - **版本与交接文档**：`backend/cmd/server/VERSION` 递增至 `0.2.31-z.3`；同步更新 `docs/z/{PROJECT,TASKS,DEVELOPMENT_LOG}.md`。
+- **验证方法与结果**：
+  - 前端双语与单元测试：
+    - `pnpm run check:i18n`：**3/3 通过**；
+    - `pnpm exec vitest run src/components/account/__tests__/{CreateAccountModal,EditAccountModal,BulkEditAccountModal}.spec.ts`：**242/242 通过**；
+    - `pnpm run build`（含 `check:i18n && vue-tsc -b && vite build`）：**通过**（产物写入 `backend/internal/web/dist`）。
+  - 后端单元测试与一体编译：
+    - `go test -count=1 ./internal/config/...`：**通过**（2.12s）；
+    - `go test -count=1 -run "TestAccount_IsOpenAIResponsesWebSocketV2Enabled|TestAccount_ResolveOpenAIResponsesWebSocketV2Mode|TestOpenAIGatewayService_SelectAccountWithScheduler_RequiredWSV2_NoAvailableAccount|TestOpenAIGatewayService_Forward_WSv2_OAuthStoreFalseByDefault|TestOpenAIGatewayService_Forward_WSv2_OAuthHonorsAccountUserAgent|TestOpenAIGatewayService_Forward_WSv2_HeaderSessionFallbackFromPromptCacheKey|TestOpenAIGatewayService_Forward_WSv2_ExecutionScopeUsesOriginalIdentity|TestOpenAIWSProtocolResolver_Resolve" ./internal/service/...`：**全部通过**（2.16s，连同首轮整组 WS 回归用例一起覆盖）；
+    - `go build -tags embed -o /dev/null ./cmd/server`：**前后端一体编译通过**。
+- **已知限制与未验证项**：
+  - 本次前端交互与表单序列化已通过 242 项 Vitest 组件测试与 `vue-tsc`/Vite 构建校验，但尚未启动 `sub2api-z` 本地服务在真实浏览器中打开账号弹窗手工点击验证（桌面/窄屏渲染待本地实跑确认）；
+  - 尚未推送 `origin/main-z` 或打 `v0.2.31-z.3` 标签触发远端 Release 构建。
+- **版本与交付物**：
+  - `main-z` 分支已完成 `0.2.31-z.3` 本地提交。
+
+---
+
 ## 2026-12-21 · v0.2.31-z.2 完成 Codex 全链路指纹移植（Z-02 / 模块 B1–B4）
 
 - **需求**：在 `v0.2.31-z.1`（模块 A 底层传输）基础上，将 `zuchengchen/sub2api` (`41863ade5`) 的 Codex 应用层与会话全链路指纹（B1 账号设备画像与深度身份收敛、B2 Turn 元数据/State 归属与响应排除头、B3 非原生请求合成与 Rust serde 键序/抖动、B4 辅助端点契约闭环）分两批完整移植至 `sub2api-z` 的 `main-z` 分支；版本策略完全按大佬白名单锁定在已验证的 `0.166.0`（官方 Linux Codex CLI 口径），并登记后续在 Ubuntu 装真 CLI 抓包升级新版本的维护要求。

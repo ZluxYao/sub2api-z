@@ -2628,7 +2628,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_ws.ingress_previous_response_recovery_enabled", true)
 	viper.SetDefault("gateway.openai_ws.store_disabled_conn_mode", "strict")
 	viper.SetDefault("gateway.openai_ws.store_disabled_force_new_conn", true)
-	viper.SetDefault("gateway.openai_ws.prewarm_generate_enabled", false)
+	viper.SetDefault("gateway.openai_ws.prewarm_generate_enabled", true) // sub2api-z: 对齐大佬默认开启 WSv2 prewarm
 	// sub2api-z: Codex 底层 TLS / HTTP / WS 传输指纹保真默认值
 	viper.SetDefault("gateway.openai_ws.exact_fidelity_enabled", true)
 	viper.SetDefault("gateway.openai_ws.codex_http_h2_enabled", false)

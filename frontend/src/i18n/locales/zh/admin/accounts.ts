@@ -875,11 +875,14 @@ export default {
         codexRequestCompression: '压缩 Codex 请求（zstd）',
         codexRequestCompressionDesc: '对发往 ChatGPT Codex Responses 端点的 HTTP 请求体做 zstd 压缩，与官方 Codex 客户端使用 ChatGPT 登录时的行为一致，可大幅减少长对话的上行流量。WebSocket 流量与 /compact 不受影响。',
         codexFingerprintMode: 'Codex 指纹收敛',
-        codexFingerprintModeDesc: '多人共享同一 OAuth 账号时，将各用户的设备/会话标识收敛为账号级恒定值，减少上游可见的设备数和会话数。默认关闭（原样透传客户端标识），需要时再显式开启；部分账号开启收敛后出现过额度缩水，请按自己的实测结果选择。',
-        codexFingerprintOff: '关闭（透传，默认）',
+        codexFingerprintModeDesc: '多人共享同一 OAuth 账号时，将各用户的设备/会话标识收敛为账号级恒定值，减少上游可见的设备数和会话数。默认完全收敛（固定设备 + 按下游会话与子代理拓扑隔离）；关闭则原样透传客户端标识。部分账号开启收敛后出现过额度缩水，请按自己的实测结果选择。',
+        codexFingerprintOff: '关闭（透传）',
         codexFingerprintDevice: '仅设备',
         codexFingerprintSession: '设备+会话',
-        codexFingerprintFull: '完全收敛',
+        codexFingerprintFull: '完全收敛（默认）',
+        codexFingerprintConvergence: '实验性线协议投影',
+        codexFingerprintConvergenceDesc:
+          '按官方 Codex 客户端形态补齐 session-id / thread-id，让 x-client-request-id 等于 thread-id，保留 UUIDv7 时间戳并去掉下划线会话别名。默认开启。关闭后该账号的 v7 身份会按旧哈希再轮换一次。历史上指纹收敛与额度缩水有关，请按实测选择。',
         codexImageTool: 'Codex 图片桥接策略',
         codexImageToolDesc:
           '统一控制 Codex /responses 文本请求的 hosted image_generation 桥接和客户端图片工具声明。hosted 工具自动注入仅适用于非 Responses Lite 请求；账号级策略优先于渠道和全局配置，不影响独立图片生成接口。',

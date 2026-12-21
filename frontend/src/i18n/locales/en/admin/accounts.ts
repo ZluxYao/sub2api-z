@@ -755,11 +755,14 @@ export default {
         codexRequestCompressionDesc:
           'Compresses HTTP request bodies sent to the ChatGPT Codex Responses endpoint with zstd, as the official Codex client does when signed in with ChatGPT. Greatly reduces upload traffic for long conversations. WebSocket traffic and /compact are not affected.',
         codexFingerprintMode: 'Codex fingerprint convergence',
-        codexFingerprintModeDesc: 'When multiple users share the same OAuth account, converge device/session identifiers to account-level stable values to reduce upstream-visible device and session count. Off by default (client identifiers pass through as-is); opt in explicitly when needed. Some accounts reported quota shrinkage after enabling convergence, so choose based on your own measurements.',
-        codexFingerprintOff: 'Off (passthrough, default)',
+        codexFingerprintModeDesc: 'When multiple users share the same OAuth account, converge device/session identifiers to account-level stable values to reduce upstream-visible device and session count. Full convergence is the default (shared device with per-conversation and subagent topology isolation). Choose Off to pass client identifiers through as-is. Some accounts reported quota shrinkage after enabling convergence, so choose based on your own measurements.',
+        codexFingerprintOff: 'Off (passthrough)',
         codexFingerprintDevice: 'Device only',
         codexFingerprintSession: 'Device + Session',
-        codexFingerprintFull: 'Full convergence',
+        codexFingerprintFull: 'Full convergence (default)',
+        codexFingerprintConvergence: 'Experimental wire-protocol projection',
+        codexFingerprintConvergenceDesc:
+          'Fill official Codex headers (session-id / thread-id), set x-client-request-id equal to thread-id, preserve UUIDv7 timestamps, and drop underscore session aliases. On by default. Turning it off rotates this account’s v7 identities once. Fingerprint changes have historically been linked to quota shrinkage; measure before changing broadly.',
         codexImageTool: 'Codex image bridge policy',
         codexImageToolDesc:
           'Controls the hosted image_generation bridge and client-declared image tools on Codex /responses text requests. Hosted auto-injection applies only to non-Responses Lite requests. Account policy takes precedence over channel and global settings; standalone image-generation endpoints are unaffected.',

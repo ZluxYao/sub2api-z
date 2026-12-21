@@ -158,15 +158,47 @@ func TestAccount_IsOpenAIResponsesWebSocketV2Enabled(t *testing.T) {
 		require.True(t, account.IsOpenAIResponsesWebSocketV2Enabled())
 	})
 
-	t.Run("OAuth账号不会读取API Key专用开关", func(t *testing.T) {
+	t.Run("OAuth账号不会读取API Key专用开关且默认开启", func(t *testing.T) {
 		account := &Account{
 			Platform: PlatformOpenAI,
 			Type:     AccountTypeOAuth,
 			Extra: map[string]any{
-				"openai_apikey_responses_websockets_v2_enabled": true,
+				"openai_apikey_responses_websockets_v2_enabled": false,
 			},
 		}
-		require.False(t, account.IsOpenAIResponsesWebSocketV2Enabled())
+		require.True(t, account.IsOpenAIResponsesWebSocketV2Enabled())
+	})
+
+	t.Run("OAuth账号未配置时默认开启且可被mode关闭", func(t *testing.T) {
+		defaultOAuth := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+		}
+		require.True(t, defaultOAuth.IsOpenAIResponsesWebSocketV2Enabled())
+
+		offMode := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+			Extra: map[string]any{
+				"openai_oauth_responses_websockets_v2_mode": OpenAIWSIngressModeOff,
+			},
+		}
+		require.False(t, offMode.IsOpenAIResponsesWebSocketV2Enabled())
+
+		bridgeMode := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+			Extra: map[string]any{
+				"openai_oauth_responses_websockets_v2_mode": OpenAIWSIngressModeHTTPBridge,
+			},
+		}
+		require.False(t, bridgeMode.IsOpenAIResponsesWebSocketV2Enabled())
+
+		defaultAPIKey := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+		}
+		require.False(t, defaultAPIKey.IsOpenAIResponsesWebSocketV2Enabled())
 	})
 
 	t.Run("分类型新键优先于兼容键", func(t *testing.T) {
