@@ -1080,6 +1080,16 @@ func (s *RateLimitService) handleOpenAI403(ctx context.Context, account *Account
 		)
 		return false
 	}
+	// sub2api-z: 边缘/反爬挑战页（含 <head> 片段与纯文本 Cloudflare/JS 挑战）同样属于链路级拦截，
+	// 跳过账号 403 计数与冷却，交由既有 failover 切到其他出口继续服务。
+	if isOpenAIEdgeChallenge403(responseBody) {
+		slog.Warn(
+			"openai_403_edge_challenge_ignored",
+			"account_id", account.ID,
+			"upstream_message", upstreamMsg,
+		)
+		return false
+	}
 	msg := buildForbiddenErrorMessage(
 		"Access forbidden (403):",
 		upstreamMsg,

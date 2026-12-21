@@ -1113,6 +1113,9 @@ type GatewayConfig struct {
 	// sub2api-z: Codex CLI 线协议配置与完整请求合成开关（仅对 OpenAI OAuth 账号生效）
 	CodexFullSynthesis *bool                  `mapstructure:"codex_full_synthesis"`
 	CodexWire          GatewayCodexWireConfig `mapstructure:"codex_wire"`
+	// sub2api-z: OpenAI 出口 IP 自动时区改写开关与回退默认时区（默认启用改写、兜底 America/Los_Angeles）
+	DisableOpenAIClientLocalTimeRewrite bool   `mapstructure:"disable_openai_client_local_time_rewrite"`
+	OpenAIRequestTimezoneFallback       string `mapstructure:"openai_request_timezone_fallback"`
 	// ForceCodexCLI: 强制将 OpenAI `/v1/responses` 请求按 Codex CLI 处理。
 	// 用于网关未透传/改写 User-Agent 时的兼容兜底（默认关闭，避免影响其他客户端）。
 	ForceCodexCLI bool `mapstructure:"force_codex_cli"`
@@ -2606,6 +2609,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.codex_wire.strict", false)
 	viper.SetDefault("gateway.codex_wire.map_order_jitter", true)
 	viper.SetDefault("gateway.codex_wire.stream_idle_timeout_seconds", 300)
+	viper.SetDefault("gateway.disable_openai_client_local_time_rewrite", false)
+	viper.SetDefault("gateway.openai_request_timezone_fallback", "America/Los_Angeles")
 	viper.SetDefault("gateway.force_codex_cli", false)
 	viper.SetDefault("gateway.disable_codex_identity_enforcement", false)
 	viper.SetDefault("gateway.disable_codex_originator_normalization", false)

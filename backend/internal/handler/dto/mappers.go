@@ -562,6 +562,7 @@ func ProxyWithAccountCountFromService(p *service.ProxyWithAccountCount) *ProxyWi
 		CountryCode:    p.CountryCode,
 		Region:         p.Region,
 		City:           p.City,
+		Timezone:       p.Timezone, // sub2api-z
 		QualityStatus:  p.QualityStatus,
 		QualityScore:   p.QualityScore,
 		QualityGrade:   p.QualityGrade,
@@ -608,6 +609,7 @@ func ProxyWithAccountCountFromServiceAdmin(p *service.ProxyWithAccountCount) *Ad
 		CountryCode:    p.CountryCode,
 		Region:         p.Region,
 		City:           p.City,
+		Timezone:       p.Timezone, // sub2api-z
 		QualityStatus:  p.QualityStatus,
 		QualityScore:   p.QualityScore,
 		QualityGrade:   p.QualityGrade,

@@ -701,6 +701,10 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	prevSchedulable := ollamaCloudSchedulableBySave(account)
 	var normalizedExtra map[string]any
 	if input.Extra != nil {
+		// sub2api-z: 校验手动时区覆盖字段（合法 IANA 时区名，仅限 OpenAI 账号）
+		if err := ValidateOpenAIRequestTimezoneExtra(account.Platform, input.Extra); err != nil {
+			return nil, err
+		}
 		normalizedExtra, err = normalizeOpenAILongContextBillingUpdateExtra(account, input)
 		if err != nil {
 			return nil, err
@@ -1133,6 +1137,16 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 			return err
 		}
 		if err := ValidateOpenAILongContextBillingExtra(account.Platform, updates); err != nil {
+			return err
+		}
+	}
+	// sub2api-z: 校验批量/增量更新中的 openai_request_timezone
+	if _, exists := updates[openAIRequestTimezoneExtraKey]; exists {
+		account, err := loadAccount()
+		if err != nil {
+			return err
+		}
+		if err := ValidateOpenAIRequestTimezoneExtra(account.Platform, updates); err != nil {
 			return err
 		}
 	}

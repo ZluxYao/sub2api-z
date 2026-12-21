@@ -129,6 +129,11 @@ func (h *AccountHandler) ImportCodexSession(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	// sub2api-z: 校验 OpenAI 账号手动时区覆盖
+	if err := service.ValidateOpenAIRequestTimezoneExtra(service.PlatformOpenAI, req.Extra); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	if req.Concurrency != nil && *req.Concurrency < 0 {
 		response.BadRequest(c, "concurrency must be >= 0")
 		return

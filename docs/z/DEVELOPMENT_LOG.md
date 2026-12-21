@@ -4,6 +4,50 @@
 
 ---
 
+## 2026-12-22 · v0.2.31-z.4 账号安全三项加固（出口 IP 时区改写 / 边缘 403 豁免 / OAuth 401 单飞恢复，Z-04）
+
+- **需求**：在已推送 `v0.2.31-z.3`（`ebc011517`）的基础上，从 `zuchengchen/sub2api`（`41863ade5`）按最小侵入原则移植三项对账号安全收益最高的能力，不引入 SIWC/BPS 等高侵入重耦合体系：
+  1. **出口 IP 自动解析请求时区 + 客户端本地时间改写 + 停止 WS 透传 `Accept-Language`**（含后台账号编辑页时区覆盖与生效来源展示）；
+  2. **边缘/反爬 403 挑战页豁免**（补充官方 `v0.2.31` 仅识别 `<!doctype html`/`<html` 的空缺，覆盖 `<head>` 片段与纯文本 Cloudflare/JS 挑战，避免连环处罚同出口账号）；
+  3. **OpenAI OAuth 请求期 HTTP 401 单飞自愈**（优先从 DB 复用并发/后台刚刷新的新 token，否则通过 `OAuthRefreshAPI` 互斥刷新一次并重放，避免并发 401 刷新风暴与误判掉线）。
+- **具体改动与涉及文件**：
+  - **出口 IP 时区解析、客户端本地时间改写与 `Accept-Language` 收敛**：
+    - `backend/internal/config/config.go`：新增 `gateway.disable_openai_client_local_time_rewrite`（默认 `false`）与 `gateway.openai_request_timezone_fallback`（默认 `America/Los_Angeles`）；
+    - `backend/internal/repository/proxy_probe_service.go`、`backend/internal/service/{admin_service,proxy,proxy_latency_cache,admin_proxy}.go`、`backend/internal/handler/dto/{types,mappers}.go`：代理出口探测采集 ip-api 的 `timezone` 字段并写入 `proxy:latency` 共享缓存与代理 DTO；
+    - 新增 `backend/internal/service/{openai_request_timezone,openai_local_time_rewrite,openai_local_time_rewrite_history,openai_local_time_helpers_z}.go` 及配套单测：按「账号手动覆盖 → 代理出口缓存 → 直连出口缓存 → 可配置兜底」解析时区；后台 `OpenAIRequestTimezoneRefreshWorker` 每小时刷新活跃代理与直连出口时区；自动改写非官方客户端请求中的 `environment_context` / `current_date` / `current_time` / `user_location` 时区（官方 Codex CLI 原生请求保持原样）；
+    - `backend/internal/service/{openai_gateway_service,openai_gateway_forward,openai_gateway_chat_completions,openai_ws_forwarder_ingress,openai_ws_v2_passthrough_adapter}.go`：注入 `requestTimezoneResolver` 并在 Responses / Chat Completions / WS ingress / WS v2 passthrough 全路径挂载本地时间改写；
+    - `backend/internal/service/openai_ws_forwarder_payload.go`：移除 WS 握手复制客户端 `accept-language` 头的逻辑（HTTP 出站已由 `v0.2.31-z.2` 的 `openai_codex_identity.go` 剥离）；
+    - `backend/internal/service/admin_account.go`、`backend/internal/handler/admin/{account_handler,account_codex_import,openai_oauth_handler}.go`：在创建/更新/批量更新/OAuth 换票/Codex 导入全入口校验 `extra.openai_request_timezone` 为合法 IANA 时区；
+    - `backend/internal/service/wire.go`、`backend/cmd/server/{wire,wire_gen,wire_gen_test}.go`：注册 `ProvideOpenAIRequestTimezoneResolver` / `ProvideOpenAIRequestTimezoneRefreshWorker` 并接入 `AppLifecycle` 停机排空清理；
+    - 前端新增 `frontend/src/components/account/OpenAIRequestTimezoneField.vue` 及单测；更新 `frontend/src/types/index.ts`、`frontend/src/components/account/EditAccountModal.vue`、`frontend/src/i18n/locales/{zh,en}/admin/accounts.ts`，在 OpenAI 账号编辑弹窗提供 IANA 时区覆盖与实时来源提示（手动覆盖 / 代理出口 / 直连出口 / 回退默认值）。
+  - **边缘/反爬 403 豁免**：
+    - 新增 `backend/internal/service/openai_403_edge_challenge.go` 与 `ratelimit_service_403_edge_test.go`；
+    - `backend/internal/service/ratelimit_service.go`：在 `handleOpenAI403` 的 `isHTMLResponse` 检查之后追加 `isOpenAIEdgeChallenge403(responseBody)`，对 `<head>` meta refresh 片段及纯文本 Cloudflare/JS 挑战页跳过账号 403 计数与临时冷却（返回 `shouldDisable = false`，JSON 账号级 403 仍照常计次冷却与停用）。
+  - **OpenAI OAuth HTTP 401 单飞恢复**：
+    - 新增 `backend/internal/service/openai_oauth_401_recovery_z.go` 与 `openai_oauth_401_recovery_z_test.go`；
+    - `backend/internal/service/openai_plugin_transport.go`：`doOpenAIUpstream` 统一经由 `doOpenAIUpstreamWith401Recovery` 包裹 `doOpenAIUpstreamOnce`，仅对可重放请求体（`Body == nil || Body == http.NoBody || GetBody != nil`）且排除模型权限类 401（`model_not_found`/`unsupported_model`/`param=model`）执行最多「DB 新 token 重放 1 次 + `OAuthRefreshAPI.RefreshIfNeeded` 互斥单飞刷新重放 1 次」，刷新前保留压缩前原始 Body/Header 快照与 source-build 认证身份上下文，第三次 401 立刻终止；
+    - 顺带补齐 `v0.2.31-z.2` 遗留测试 `codex_source_build_auth_identity_test.go` 所依赖的 `recoverOpenAIOAuthHeaders` 与单测夹具，使其在 `-tags unit` 下恢复编译并通过。
+  - **版本与交接文档**：`backend/cmd/server/VERSION` 递增至 `0.2.31-z.4`；同步更新 `docs/z/{PROJECT,TASKS,DEVELOPMENT_LOG}.md`。
+- **验证方法与结果**（本机自动化测试、静态检查与前后端一体构建）：
+  - 前端校验与构建：
+    - `pnpm run check:i18n`：**3/3 通过**（中英文 schema 一致、无空叶子、无断引用）；
+    - `pnpm exec vitest run src/components/account/__tests__/{OpenAIRequestTimezoneField,EditAccountModal,CreateAccountModal,BulkEditAccountModal}.spec.ts`：**4 文件 246/246 通过**；
+    - `pnpm run build`（含 `check:i18n && vue-tsc -b && vite build`）：**通过**（产物写入 `backend/internal/web/dist`）。
+  - 后端单测、静态检查与一体编译：
+    - `go test -tags unit -count=1 ./internal/config/... ./internal/handler/dto/... ./internal/handler/admin/... ./cmd/server/...`：**全部通过**；
+    - `go test -tags unit -count=1 -run "OpenAI401Recovery|CodexSourceBuild|OpenAIRequestTimezone|OpenAILocalTime|GPTClientLocalTime|EdgeChallenge" ./internal/service/...`：**全部通过**（含并发 5 路 401 仅触发 1 次刷新、DB 重读免刷新、不可重放体跳过、模型权限 401 跳过、第三次 401 终止、出口时区解析、时间改写与边缘 403 豁免）；
+    - `go test -tags unit -count=1 -run "OpenAIHTML403|Cloudflare1010|OpenAIChatSessionID|OpenAIWS" ./internal/service/...`：**全部通过**；
+    - `go vet ./internal/config/... ./internal/repository/... ./internal/handler/... ./internal/service/... ./cmd/server/...`：**通过（0 警告）**；
+    - `go build -tags embed -o /dev/null ./cmd/server`：**前后端一体编译通过**。
+- **已知限制与未验证项**：
+  - 本次前端 `OpenAIRequestTimezoneField` 与编辑弹窗已通过 Vitest 组件测试及 `vue-tsc`/Vite 生产构建，但尚未在本地启动 `sub2api-z` 服务并在真实浏览器中打开编辑弹窗手工核对桌面/窄屏渲染效果；
+  - 尚未在真实线上代理与真实 OpenAI OAuth 账号环境验证 ip-api 定时探测写 Redis、真实边缘 403 挑战页与真实 401 过期 token 刷新恢复；
+  - 尚未推送 `origin/main-z` 或打 `v0.2.31-z.4` 标签。
+- **版本与交付物**：
+  - `main-z` 分支已完成 `0.2.31-z.4` 本地提交，待用户确认后推送远端并打 `v0.2.31-z.4` 标签发版。
+
+---
+
 ## 2026-12-22 · v0.2.31-z.3 对齐 OpenAI OAuth 默认参数与前端实验性线协议投影开关（Z-03）
 
 - **需求**：对照参考仓库 `zuchengchen/sub2api`（`41863ade5`），将 `sub2api-z` 前后端在 OpenAI OAuth 默认 **WS mode**、**Codex 指纹收敛**与**实验性线协议投影**上的参数与界面彻底对齐，修复 `v0.2.31-z.2` 中前端仍默认显示 `off` 且关闭时删键导致与后端默认 `full` 不一致的问题。

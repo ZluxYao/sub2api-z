@@ -55,7 +55,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	if filterErr != nil {
 		return nil, filterErr
 	}
-	body = filteredBody
+	// sub2api-z: 按账号出口 IP 时区改写客户端本地时间/时区上下文，避免国内时间泄漏
+	body = s.rewriteOpenAIClientLocalTimeForRequest(c, account, filteredBody)
 	clearGrokResponsesClientToolMapping(c)
 	clearOpenAIResponsesClientToolMapping(c)
 	clearOpenAIResponsesNamespaceNames(c)

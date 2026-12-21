@@ -532,6 +532,8 @@ type OpenAIGatewayService struct {
 	// 剥离跨账号回带（openai_codex_turn_state.go）。
 	openaiCodexTurnStateOrigins sync.Map
 	openaiCodexTurnStateWrites  atomic.Uint64
+	// sub2api-z: 按出口 IP 决定 OpenAI 请求时区的解析器，由 wire 注入；nil 时回退默认美西。
+	requestTimezoneResolver *OpenAIRequestTimezoneResolver
 }
 
 // NewOpenAIGatewayService creates a new OpenAIGatewayService
@@ -610,6 +612,14 @@ func NewOpenAIGatewayService(
 	}
 	svc.logOpenAIWSModeBootstrap()
 	return svc
+}
+
+// SetRequestTimezoneResolver 注入按出口 IP 决定请求时区的解析器。
+// sub2api-z: wire 在构造期调用；保留 nil 容错供测试/手工构造跳过动态时区。
+func (s *OpenAIGatewayService) SetRequestTimezoneResolver(r *OpenAIRequestTimezoneResolver) {
+	if s != nil {
+		s.requestTimezoneResolver = r
+	}
 }
 
 // ResolveChannelMapping 解析渠道级模型映射（代理到 ChannelService）

@@ -168,6 +168,7 @@ func (s *proxyProbeService) parseIPAPI(body []byte, latencyMs int64) (*service.P
 		RegionName  string `json:"regionName"`
 		Country     string `json:"country"`
 		CountryCode string `json:"countryCode"`
+		Timezone    string `json:"timezone"` // sub2api-z: 采集出口 IP 的 IANA 时区
 	}
 
 	if err := json.Unmarshal(body, &ipInfo); err != nil {
@@ -194,6 +195,7 @@ func (s *proxyProbeService) parseIPAPI(body []byte, latencyMs int64) (*service.P
 		Region:      region,
 		Country:     ipInfo.Country,
 		CountryCode: ipInfo.CountryCode,
+		Timezone:    ipInfo.Timezone, // sub2api-z
 	}, latencyMs, nil
 }
 

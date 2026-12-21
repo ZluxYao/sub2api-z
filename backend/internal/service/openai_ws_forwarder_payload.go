@@ -95,9 +95,7 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 
 	sessionResolution := resolveOpenAIWSSessionHeaders(c, promptCacheKey)
 	if c != nil && c.Request != nil {
-		if v := strings.TrimSpace(c.Request.Header.Get("accept-language")); v != "" {
-			headers.Set("accept-language", v)
-		}
+		// sub2api-z: accept-language 不透传，官方 Codex WS 握手不发该头（reqwest 不写它），从源头不再引入。
 		for _, value := range c.Request.Header.Values("x-codex-beta-features") {
 			if value = strings.TrimSpace(value); value != "" {
 				headers.Add("x-codex-beta-features", value)

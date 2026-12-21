@@ -1033,6 +1033,11 @@ func (h *AccountHandler) Create(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	// sub2api-z: 校验 OpenAI 账号手动时区覆盖
+	if err := service.ValidateOpenAIRequestTimezoneExtra(req.Platform, req.Extra); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	if req.RateMultiplier != nil && *req.RateMultiplier < 0 {
 		response.BadRequest(c, "rate_multiplier must be >= 0")
 		return
@@ -1649,6 +1654,11 @@ func (h *AccountHandler) ApplyOAuthCredentials(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	// sub2api-z: 校验 OpenAI 账号手动时区覆盖
+	if err := service.ValidateOpenAIRequestTimezoneExtra(existing.Platform, req.Extra); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	if err := service.ValidateUpstreamRequestIDHeaderExtra(req.Extra); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -2143,6 +2153,16 @@ func (h *AccountHandler) BatchCreate(c *gin.Context) {
 			// base_rpm 输入校验：负值归零，超过 10000 截断
 			sanitizeExtraBaseRPM(item.Extra)
 			if err := service.ValidateUpstreamRequestIDHeaderExtra(item.Extra); err != nil {
+				failed++
+				results = append(results, gin.H{
+					"name":    item.Name,
+					"success": false,
+					"error":   err.Error(),
+				})
+				continue
+			}
+			// sub2api-z: 校验 OpenAI 账号手动时区覆盖
+			if err := service.ValidateOpenAIRequestTimezoneExtra(item.Platform, item.Extra); err != nil {
 				failed++
 				results = append(results, gin.H{
 					"name":    item.Name,

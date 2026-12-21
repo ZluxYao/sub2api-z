@@ -118,6 +118,7 @@ func provideCleanup(
 	codexVersionSync *service.OpenAICodexVersionSyncService,
 	claudeCodeVersionSync *service.ClaudeCodeVersionSyncService,
 	proxyExpiry *service.ProxyExpiryService,
+	openAIRequestTimezoneRefreshWorker *service.OpenAIRequestTimezoneRefreshWorker,
 	subscriptionExpiry *service.SubscriptionExpiryService,
 	usageCleanup *service.UsageCleanupService,
 	idempotencyCleanup *service.IdempotencyCleanupService,
@@ -172,6 +173,7 @@ func provideCleanup(
 		codexVersionSync,
 		claudeCodeVersionSync,
 		proxyExpiry,
+		openAIRequestTimezoneRefreshWorker,
 		subscriptionExpiry,
 		usageCleanup,
 		idempotencyCleanup,
@@ -228,6 +230,7 @@ func provideAppLifecycle(
 	codexVersionSync *service.OpenAICodexVersionSyncService,
 	claudeCodeVersionSync *service.ClaudeCodeVersionSyncService,
 	proxyExpiry *service.ProxyExpiryService,
+	openAIRequestTimezoneRefreshWorker *service.OpenAIRequestTimezoneRefreshWorker,
 	subscriptionExpiry *service.SubscriptionExpiryService,
 	usageCleanup *service.UsageCleanupService,
 	idempotencyCleanup *service.IdempotencyCleanupService,
@@ -368,6 +371,13 @@ func provideAppLifecycle(
 		{"ProxyExpiryService", func() error {
 			if proxyExpiry != nil {
 				proxyExpiry.Stop()
+			}
+			return nil
+		}},
+		// sub2api-z: 停机/平滑排空时停止出口 IP 时区后台刷新任务
+		{"OpenAIRequestTimezoneRefreshWorker", func() error {
+			if openAIRequestTimezoneRefreshWorker != nil {
+				openAIRequestTimezoneRefreshWorker.Stop()
 			}
 			return nil
 		}},

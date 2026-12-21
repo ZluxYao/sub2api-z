@@ -443,6 +443,38 @@ func ProvideProxyExpiryService(proxyRepo ProxyRepository) *ProxyExpiryService {
 	return svc
 }
 
+// sub2api-z: ProvideOpenAIRequestTimezoneResolver 构造按出口 IP 决定请求时区的解析器。
+// 只读 proxy:latency 缓存，不探测；探测由 refresh worker 与代理质检负责。
+func ProvideOpenAIRequestTimezoneResolver(
+	latencyCache ProxyLatencyCache,
+	cfg *config.Config,
+) *OpenAIRequestTimezoneResolver {
+	defaultTZ := DefaultOpenAIRequestTimezone
+	if cfg != nil {
+		if tz := NormalizeOpenAIRequestTimezone(cfg.Gateway.OpenAIRequestTimezoneFallback); tz != "" {
+			defaultTZ = tz
+		}
+	}
+	return NewOpenAIRequestTimezoneResolver(latencyCache, defaultTZ)
+}
+
+// sub2api-z: ProvideOpenAIRequestTimezoneRefreshWorker 构造并启动出口 IP 时区定时刷新任务，
+// 同时把解析器注入 OpenAIGatewayService，避免主 wire 图出现循环依赖。
+func ProvideOpenAIRequestTimezoneRefreshWorker(
+	prober ProxyExitInfoProber,
+	proxyRepo ProxyRepository,
+	latencyCache ProxyLatencyCache,
+	cfg *config.Config,
+	gateway *OpenAIGatewayService,
+) *OpenAIRequestTimezoneRefreshWorker {
+	if gateway != nil {
+		gateway.SetRequestTimezoneResolver(ProvideOpenAIRequestTimezoneResolver(latencyCache, cfg))
+	}
+	w := NewOpenAIRequestTimezoneRefreshWorker(prober, proxyRepo, latencyCache, openAIRequestTimezoneRefreshInterval)
+	w.Start()
+	return w
+}
+
 // ProvideSubscriptionExpiryService creates and starts SubscriptionExpiryService.
 func ProvideSubscriptionExpiryService(userSubRepo UserSubscriptionRepository, settingRepo SettingRepository, notificationEmailService *NotificationEmailService, lockCache LeaderLockCache, db *sql.DB) *SubscriptionExpiryService {
 	svc := NewSubscriptionExpiryService(userSubRepo, time.Minute)
@@ -975,6 +1007,8 @@ var ProviderSet = wire.NewSet(
 	ProvideOpenAICodexVersionSyncService,
 	ProvideClaudeCodeVersionSyncService,
 	ProvideProxyExpiryService,
+	// sub2api-z: 出口 IP 时区解析与定时刷新任务
+	ProvideOpenAIRequestTimezoneRefreshWorker,
 	ProvideSubscriptionExpiryService,
 	ProvideTimingWheelService,
 	ProvideDashboardAggregationService,

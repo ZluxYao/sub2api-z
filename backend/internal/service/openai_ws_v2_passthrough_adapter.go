@@ -779,12 +779,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			firstClientMessage = aliasedBody
 		}
 	}
-	// sub2api-z: WS v2 透传首帧统一走账号命名空间 + 指纹收敛投影
+	// sub2api-z: WS v2 透传首帧统一走账号命名空间 + 指纹收敛投影 + 出口 IP 时区改写
 	accountScopedFirst, scopeErr := applyCodexIdentityToWSPayload(c, account, firstClientMessage)
 	if scopeErr != nil {
 		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket identity metadata", scopeErr)
 	}
-	firstClientMessage = accountScopedFirst
+	firstClientMessage = s.rewriteOpenAIClientLocalTimeForRequest(c, account, accountScopedFirst)
 	usageMeta := newOpenAIWSPassthroughUsageMeta(initialRequestModel, firstClientMessage)
 	updatedFirst, blocked, policyErr := s.applyOpenAIFastPolicyToWSResponseCreate(ctx, account, capturedSessionModel, firstClientMessage)
 	if policyErr != nil {
@@ -1047,12 +1047,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 			}
 			if isResponseCreate || eventType == "session.update" {
-				// sub2api-z: WS v2 透传后续帧统一走账号命名空间 + 指纹收敛投影
+				// sub2api-z: WS v2 透传后续帧统一走账号命名空间 + 指纹收敛投影 + 出口 IP 时区改写
 				accountScopedPayload, scopeErr := applyCodexIdentityToWSPayload(c, account, payload)
 				if scopeErr != nil {
 					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket identity metadata", scopeErr)
 				}
-				payload = accountScopedPayload
+				payload = s.rewriteOpenAIClientLocalTimeForRequest(c, account, accountScopedPayload)
 			}
 			if isResponseCreate {
 				if responsesLite {

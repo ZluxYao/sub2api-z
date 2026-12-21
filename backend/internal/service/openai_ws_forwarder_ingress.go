@@ -356,12 +356,12 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			normalized = next
 		}
 		accountIdentitySourceRaw := append([]byte(nil), normalized...)
-		// sub2api-z: WS 入站帧统一走账号命名空间 + 指纹收敛投影
+		// sub2api-z: WS 入站帧统一走账号命名空间 + 指纹收敛投影 + 出口 IP 时区改写
 		accountScopedPayload, scopeErr := applyCodexIdentityToWSPayload(c, account, normalized)
 		if scopeErr != nil {
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket identity metadata", scopeErr)
 		}
-		normalized = accountScopedPayload
+		normalized = s.rewriteOpenAIClientLocalTimeForRequest(c, account, accountScopedPayload)
 		if responsesLite {
 			litePayload, _, liteErr := normalizeOpenAIResponsesLitePayloadForAccount(normalized, account)
 			if liteErr != nil {

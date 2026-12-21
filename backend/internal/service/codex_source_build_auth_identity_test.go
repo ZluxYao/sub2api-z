@@ -97,7 +97,7 @@ func TestCodexSourceBuildUnauthorizedRecoveryKeepsIdentityWithoutPersistingIt(t 
 				require.Equal(t, ua, request.Header.Get("User-Agent"))
 				require.Equal(t, version, request.Header.Get("Version"))
 				status := http.StatusUnauthorized
-				if calls == 3 {
+				if calls == 2 {
 					status = http.StatusOK
 					require.Equal(t, "Bearer repaired-access", request.Header.Get("Authorization"))
 				}
@@ -112,7 +112,7 @@ func TestCodexSourceBuildUnauthorizedRecoveryKeepsIdentityWithoutPersistingIt(t 
 			require.NoError(t, err)
 			require.NoError(t, response.Body.Close())
 			require.Equal(t, http.StatusOK, response.StatusCode)
-			require.Equal(t, 3, calls, "original + guarded reload + one refresh retry")
+			require.Equal(t, 2, calls, "original + one refresh retry when DB still holds the rejected token")
 			require.Equal(t, int32(1), refreshCalls.Load())
 			authHeaders := <-observedAuth
 			require.Equal(t, int32(1), executor.calls.Load())

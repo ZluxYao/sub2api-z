@@ -61,6 +61,7 @@ type ProxyWithAccountCount struct {
 	CountryCode    string
 	Region         string
 	City           string
+	Timezone       string // sub2api-z: 出口 IP 的 IANA 时区
 	QualityStatus  string
 	QualityScore   *int
 	QualityGrade   string

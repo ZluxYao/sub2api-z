@@ -108,6 +108,8 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	defaultMappedModel string,
 	compatPromptCacheTenantIsolated bool,
 ) (*OpenAIForwardResult, error) {
+	// sub2api-z: 按账号出口 IP 时区改写客户端本地时间/时区上下文
+	body = s.rewriteOpenAIClientLocalTimeForRequest(c, account, body)
 	rememberOpenCodeInboundBody(c, body)
 	beginUpstreamResponseModelObservation(c)
 	ClearActualOpenAIUpstreamEndpoint(c)

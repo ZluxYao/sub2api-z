@@ -634,6 +634,7 @@ type ProxyExitInfo struct {
 	Region      string
 	Country     string
 	CountryCode string
+	Timezone    string // sub2api-z: 出口 IP 的 IANA 时区（仅 ip-api 返回）
 }
 
 // ProxyExitInfoProber tests proxy connectivity and retrieves exit information
