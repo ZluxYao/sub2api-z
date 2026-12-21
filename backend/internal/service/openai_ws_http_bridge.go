@@ -487,23 +487,28 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	// Codex fingerprint convergence, same as Forward / forwardOpenAIPassthrough. Builders only read
 	// staged IDs; without staging, the bridge sends no account-level session_id, so clients without
 	// prompt_cache_key get random upstream prompt-cache routing and rarely hit the cache.
-	stageCodexFingerprintIDs(c, nil)
+	// sub2api-z: WS→HTTP 桥接优先复用入站帧已暂存的收敛 ID；未暂存时按原始 body 一次性收敛
 	if account.UsesOpenAICodexProtocol() {
-		var clientHeaders http.Header
-		if c != nil && c.Request != nil {
-			clientHeaders = c.Request.Header
-		}
-		fpIDs := resolveCodexFingerprintIDsFromRequest(account, clientHeaders)
-		if fpIDs != nil {
-			fpBody, fpChanged, fpErr := applyCodexFingerprintClientMetadataRaw(body, fpIDs)
-			if fpErr != nil {
-				return nil, fmt.Errorf("apply http bridge codex fingerprint: %w", fpErr)
+		if stagedCodexFingerprintIDs(c, account) == nil {
+			var clientHeaders http.Header
+			if c != nil && c.Request != nil {
+				clientHeaders = c.Request.Header
 			}
-			if fpChanged {
-				body = fpBody
+			fpIDs := resolveCodexFingerprintIDsForRawBody(c, account, clientHeaders, body)
+			if fpIDs != nil {
+				fpBody, fpChanged, fpErr := applyCodexFingerprintClientMetadataRaw(body, fpIDs)
+				if fpErr != nil {
+					return nil, fmt.Errorf("apply http bridge codex fingerprint: %w", fpErr)
+				}
+				if fpChanged {
+					body = fpBody
+				}
 			}
+			stageCodexFingerprintIDs(c, fpIDs)
 		}
-		stageCodexFingerprintIDs(c, fpIDs)
+		stageCodexConvergenceBodyIdentityRaw(c, codexAccountIdentitySource(c, account), body)
+	} else {
+		stageCodexFingerprintIDs(c, nil)
 	}
 	grokIntentSourceBody := append([]byte(nil), body...)
 	_, grokExplicitToolsField := openAIWSHTTPBridgeRawField(grokIntentSourceBody, "tools")

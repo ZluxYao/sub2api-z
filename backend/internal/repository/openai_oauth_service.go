@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -24,7 +25,8 @@ type openaiOAuthService struct {
 }
 
 func (s *openaiOAuthService) ExchangeCode(ctx context.Context, code, codeVerifier, redirectURI, proxyURL, clientID string) (*openai.TokenResponse, error) {
-	client, err := createOpenAIReqClient(proxyURL)
+	// sub2api-z: 对齐 codex-login 换票客户端（无 UA/originator，严格 WHATWG 表单字段顺序）
+	client, err := createOpenAICodeExchangeClient(proxyURL)
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_OAUTH_CLIENT_INIT_FAILED", "create HTTP client: %v", err)
 	}
@@ -37,21 +39,21 @@ func (s *openaiOAuthService) ExchangeCode(ctx context.Context, code, codeVerifie
 		clientID = openai.ClientID
 	}
 
-	formData := url.Values{}
-	formData.Set("grant_type", "authorization_code")
-	formData.Set("client_id", clientID)
-	formData.Set("code", code)
-	formData.Set("redirect_uri", redirectURI)
-	formData.Set("code_verifier", codeVerifier)
+	formValue := func(value string) string {
+		encoded := url.QueryEscape(value)
+		encoded = strings.ReplaceAll(encoded, "~", "%7E")
+		return strings.ReplaceAll(encoded, "%2A", "*")
+	}
+	formBody := "grant_type=authorization_code&client_id=" + formValue(clientID) +
+		"&code=" + formValue(code) + "&redirect_uri=" + formValue(redirectURI) +
+		"&code_verifier=" + formValue(codeVerifier)
 
 	var tokenResp openai.TokenResponse
 
-	authUA, authOriginator := service.CodexCanonicalAuthIdentity()
 	resp, err := client.R().
 		SetContext(ctx).
-		SetHeader("User-Agent", authUA).
-		SetHeader("originator", authOriginator).
-		SetFormDataFromValues(formData).
+		SetHeader("Content-Type", "application/x-www-form-urlencoded").
+		SetBodyString(formBody).
 		SetSuccessResult(&tokenResp).
 		Post(s.tokenURL)
 
@@ -67,6 +69,14 @@ func (s *openaiOAuthService) ExchangeCode(ctx context.Context, code, codeVerifie
 	}
 
 	return &tokenResp, nil
+}
+
+func createOpenAICodeExchangeClient(proxyURL string) (*req.Client, error) {
+	// sub2api-z: 换票走 codex-login 专用设备通道
+	if !codexDeviceClientDisabled() {
+		return newCodexAuthCodeReqClient(proxyURL, 120*time.Second)
+	}
+	return getSharedReqClient(reqClientOptions{ProxyURL: proxyURL, Timeout: 120 * time.Second})
 }
 
 func (s *openaiOAuthService) RefreshToken(ctx context.Context, refreshToken, proxyURL string) (*openai.TokenResponse, error) {
@@ -88,20 +98,31 @@ func (s *openaiOAuthService) refreshTokenWithClientID(ctx context.Context, refre
 		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_OAUTH_CLIENT_INIT_FAILED", "create HTTP client: %v", err)
 	}
 
-	formData := url.Values{}
-	formData.Set("grant_type", "refresh_token")
-	formData.Set("refresh_token", refreshToken)
-	formData.Set("client_id", clientID)
-	formData.Set("scope", openai.RefreshScopes)
+	// sub2api-z: 对齐官方 Codex CLI JSON Token 刷新契约（带 refresh_reason、无 scope、按账号设备画像取身份）
+	refreshReason := openai.CodexRefreshReasonFromContext(ctx)
+	if refreshReason == "" {
+		refreshReason = "forced"
+	}
+	refreshRequest := struct {
+		ClientID      string `json:"client_id"`
+		GrantType     string `json:"grant_type"`
+		RefreshReason string `json:"refresh_reason"`
+		RefreshToken  string `json:"refresh_token"`
+	}{ClientID: clientID, GrantType: "refresh_token", RefreshReason: refreshReason, RefreshToken: refreshToken}
+	refreshBody, err := json.Marshal(refreshRequest)
+	if err != nil {
+		return nil, err
+	}
 
 	var tokenResp openai.TokenResponse
 
-	authUA, authOriginator := service.CodexCanonicalAuthIdentity()
+	authUA, authOriginator := service.CodexAuthIdentityForContext(ctx)
 	resp, err := client.R().
 		SetContext(ctx).
 		SetHeader("User-Agent", authUA).
 		SetHeader("originator", authOriginator).
-		SetFormDataFromValues(formData).
+		SetHeader("Content-Type", "application/json").
+		SetBodyBytes(refreshBody).
 		SetSuccessResult(&tokenResp).
 		Post(s.tokenURL)
 

@@ -265,10 +265,8 @@ const CodexCLIOriginator = "codex_cli_rs"
 // CodexTUIOriginator 是交互式 Codex TUI 使用的 originator。
 const CodexTUIOriginator = "codex-tui"
 
-// CodexDefaultOriginator 是网关默认发送的 Codex originator。
-// 历史 TUI 身份曾触发上游的身份风控分层，因此默认使用 CLI 身份；TUI 仍保留在官方身份集合中，
-// 供入站识别和兼容归一化。
-const CodexDefaultOriginator = CodexCLIOriginator
+// CodexDefaultOriginator 是网关默认使用的 Codex TUI originator（sub2api-z 对齐 Codex CLI 真机指纹）。
+const CodexDefaultOriginator = CodexTUIOriginator
 
 // NormalizeCodexClientIdentityToCLI 将已配对的 TUI 身份归一为 CLI 身份。
 // sub2api 历史默认 UA 使用 codex-tui；上游仓库的 #5198 记录了该身份会收到

@@ -1945,7 +1945,13 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifest(ctx context.Context, acc
 	headers.Set("Accept", "application/json")
 	overrideUA := ""
 	if !useAPIKeyUpstream {
-		overrideUA = credAccount.GetOpenAIUserAgent()
+		overrideUA = strings.TrimSpace(credAccount.GetOpenAIUserAgent())
+		// sub2api-z: /codex/models 使用账号级 Linux 设备画像 UA
+		if overrideUA == "" {
+			if profile, ok := resolveCodexDeviceProfile(credAccount); ok {
+				overrideUA = profile.UserAgent
+			}
+		}
 	}
 	identity := resolveCodexOutboundIdentity(overrideUA)
 	headers.Set("Originator", identity.originator)

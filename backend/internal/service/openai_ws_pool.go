@@ -85,6 +85,8 @@ type openAIWSAcquireRequest struct {
 
 type openAIWSHandshakeCompatibilityKey struct {
 	betaFeatures        string
+	excludeStreamFields string
+	excludeResponse     string
 	codexInstallationID string
 	sessionIDHyphen     string
 	sessionIDUnderscore string
@@ -2374,8 +2376,10 @@ func normalizeOpenAIWSBetaFeatures(headers http.Header) string {
 
 func normalizeOpenAIWSHandshakeCompatibility(account *Account, headers http.Header) openAIWSHandshakeCompatibilityKey {
 	key := openAIWSHandshakeCompatibilityKey{
-		betaFeatures:     normalizeOpenAIWSBetaFeatures(headers),
-		reportedIdentity: account.headerOverrideReportedIdentity(headers),
+		betaFeatures:        normalizeOpenAIWSBetaFeatures(headers),
+		excludeStreamFields: codexExclusionKey(headers.Values(codexExcludeStreamFields)),
+		excludeResponse:     codexExclusionKey(headers.Values(codexExcludeResponse)),
+		reportedIdentity:    account.headerOverrideReportedIdentity(headers),
 	}
 	mode := activeCodexFingerprintMode(account)
 	if mode == codexFingerprintOff {

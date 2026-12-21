@@ -1110,6 +1110,9 @@ type GatewayConfig struct {
 	GeminiCachedContentMaxTTLSeconds int `mapstructure:"gemini_cached_content_max_ttl_seconds"`
 	// ConnectionPoolIsolation: 上游连接池隔离策略（proxy/account/account_proxy）
 	ConnectionPoolIsolation string `mapstructure:"connection_pool_isolation"`
+	// sub2api-z: Codex CLI 线协议配置与完整请求合成开关（仅对 OpenAI OAuth 账号生效）
+	CodexFullSynthesis *bool                  `mapstructure:"codex_full_synthesis"`
+	CodexWire          GatewayCodexWireConfig `mapstructure:"codex_wire"`
 	// ForceCodexCLI: 强制将 OpenAI `/v1/responses` 请求按 Codex CLI 处理。
 	// 用于网关未透传/改写 User-Agent 时的兼容兜底（默认关闭，避免影响其他客户端）。
 	ForceCodexCLI bool `mapstructure:"force_codex_cli"`
@@ -2597,6 +2600,12 @@ func setDefaults() {
 	viper.SetDefault("gateway.max_account_switches", 10)
 	viper.SetDefault("gateway.max_account_switches_gemini", 3)
 	viper.SetDefault("gateway.max_same_account_retries_gemini", 4)
+	// sub2api-z: Codex CLI 线协议与请求合成默认开关
+	viper.SetDefault("gateway.codex_full_synthesis", true)
+	viper.SetDefault("gateway.codex_wire.profile", "auto")
+	viper.SetDefault("gateway.codex_wire.strict", false)
+	viper.SetDefault("gateway.codex_wire.map_order_jitter", true)
+	viper.SetDefault("gateway.codex_wire.stream_idle_timeout_seconds", 300)
 	viper.SetDefault("gateway.force_codex_cli", false)
 	viper.SetDefault("gateway.disable_codex_identity_enforcement", false)
 	viper.SetDefault("gateway.disable_codex_originator_normalization", false)
@@ -3653,6 +3662,19 @@ func (c *Config) Validate() error {
 	if c.Gateway.NonStreamClientDisconnectTimeout != 0 &&
 		(c.Gateway.NonStreamClientDisconnectTimeout < 30 || c.Gateway.NonStreamClientDisconnectTimeout > 3600) {
 		return fmt.Errorf("gateway.non_stream_client_disconnect_timeout must be 0 or between 30-3600 seconds")
+	}
+	// sub2api-z: Codex CLI 线协议配置校验
+	switch strings.TrimSpace(c.Gateway.CodexWire.Profile) {
+	case "", "auto", "stable", "main":
+	default:
+		return fmt.Errorf("gateway.codex_wire.profile must be one of: auto/stable/main")
+	}
+	if c.Gateway.CodexWire.StreamIdleTimeoutSeconds < 0 {
+		return fmt.Errorf("gateway.codex_wire.stream_idle_timeout_seconds must be non-negative")
+	}
+	if c.Gateway.CodexWire.StreamIdleTimeoutSeconds != 0 &&
+		(c.Gateway.CodexWire.StreamIdleTimeoutSeconds < 30 || c.Gateway.CodexWire.StreamIdleTimeoutSeconds > 1800) {
+		return fmt.Errorf("gateway.codex_wire.stream_idle_timeout_seconds must be 0 or between 30-1800 seconds")
 	}
 	if c.Gateway.StreamKeepaliveInterval < 0 {
 		return fmt.Errorf("gateway.stream_keepalive_interval must be non-negative")

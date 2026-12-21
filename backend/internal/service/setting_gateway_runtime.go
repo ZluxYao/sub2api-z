@@ -379,10 +379,9 @@ func (s *SettingService) GetOpenAICodexClientVersion(ctx context.Context) string
 		version := NormalizeCodexClientVersion(values[SettingKeyOpenAICodexClientVersion])
 		if version == "" {
 			version = NormalizeCodexClientVersion(values[SettingKeyOpenAICodexClientVersionSynced])
-			// 同步值是某次取到的官方最新稳定版，不应比随网关发布的内置常量还旧；
-			// 更旧说明同步已停滞（例如 GitHub 不可达），继续声明它会让新模型按旧客户端对待。
-			if version != "" && CompareVersions(version, fallback) < 0 {
-				version = fallback
+			// sub2api-z: 自动同步版本仅放行已通过 codexgolden 验证的 wire profile 白名单
+			if _, verified := verifiedCodexWireProfile(version); !verified {
+				version = ""
 			}
 		}
 		if version == "" {

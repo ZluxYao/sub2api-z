@@ -138,14 +138,24 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 			headers.Set("conversation_id", sessionResolution.ConversationID)
 		}
 	}
-	if state := strings.TrimSpace(turnState); state != "" {
+	if state := strings.TrimSpace(turnState); state != "" && !s.openAICodexTurnStateHasDifferentOwner(c, account, state) {
 		headers.Set(openAIWSTurnStateHeader, state)
 	}
+	// sub2api-z: WS 握手复制安全的响应排除头
+	copyCodexResponseExclusions(c, account, headers)
 	if metadata := strings.TrimSpace(turnMetadata); metadata != "" {
 		headers.Set(openAIWSTurnMetadataHeader, metadata)
 	}
 	applyCodexAccountIdentityHeaders(headers, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c))
+	// sub2api-z: 无连字符 session-id 时从隔离后的 session_id 回填官方连字符形态
+	if account != nil && account.UsesOpenAICodexProtocol() && strings.TrimSpace(headers.Get("session-id")) == "" {
+		if isolated := strings.TrimSpace(headers.Get("session_id")); isolated != "" {
+			headers.Set("session-id", canonicalCodexSessionHeaderValue(isolated))
+		}
+	}
 	applyStagedCodexFingerprintHeaders(c, account, headers)
+	applyCodexFingerprintConvergenceHeaders(c, codexAccountIdentitySource(c, account), headers)
+	applyCodexDeviceWireProfile(c, account, headers, true)
 
 	if account != nil && account.UsesOpenAICodexProtocol() {
 		if err := resolveAndSetOpenAIChatGPTAccountHeaders(ctx, s.accountRepo, headers, account); err != nil {
@@ -178,6 +188,7 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 	// 管理员显式配置传入（上面写进 headers 的值只在强制统一被关闭时才参与配对）。
 	if account != nil && account.UsesOpenAICodexProtocol() {
 		enforceCodexIdentityHeadersWithUA(headers, s.codexIdentityOverrideUA(account))
+		s.applyCodexSessionIdentity(c, account, nil, headers)
 	}
 
 	// 账号级请求头覆写（仅 openai api_key 账号启用时生效；OAuth 路径 no-op）。
@@ -195,6 +206,11 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 		strings.TrimSpace(headers.Get(openAICodexRoutingHintHeader)) != "",
 		"soft_routing_hint",
 	)
+
+	// sub2api-z: WS 握手头最终按 Codex CLI 官方线序收口
+	if account != nil && account.UsesOpenAICodexProtocol() {
+		projectCodexOutboundHeaders(headers, true)
+	}
 
 	return headers, sessionResolution, nil
 }
