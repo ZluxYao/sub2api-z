@@ -2000,10 +2000,8 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifest(ctx context.Context, acc
 	}
 	headers.Set("Version", headerVersion)
 
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
-	}
+	// sub2api-z: /codex/models 对绑定代理的 OpenAI OAuth 账号同样严格 Fail-Closed
+	proxyURL := account.BoundOpenAIProxyURL()
 
 	request := openAIModelsRequest{
 		url:                 requestURL.String(),

@@ -302,6 +302,18 @@ type rateLimitedOAuthRefreshExecutor struct {
 	acquireRate func(context.Context) (func(), error)
 }
 
+// sub2api-z: 透传 AuthCredentialsPersisted 钩子以便刷新落库后退场旧 Auth H2 连接池
+func (e *rateLimitedOAuthRefreshExecutor) AuthCredentialsPersisted(ctx context.Context, previous *Account) {
+	if e == nil || e.OAuthRefreshExecutor == nil {
+		return
+	}
+	if publisher, ok := e.OAuthRefreshExecutor.(interface {
+		AuthCredentialsPersisted(context.Context, *Account)
+	}); ok {
+		publisher.AuthCredentialsPersisted(ctx, previous)
+	}
+}
+
 func (e *rateLimitedOAuthRefreshExecutor) Refresh(ctx context.Context, account *Account) (map[string]any, error) {
 	if e == nil || e.OAuthRefreshExecutor == nil {
 		return nil, errors.New("OAuth refresh executor is not configured")
@@ -911,7 +923,13 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 				durableAccount, credentialsPersisted, err = persistOpenAIRefreshCredentials(attemptCtx, s.accountRepo, attemptedAccount, newCredentials)
 				if err == nil {
 					account = durableAccount
-					if !credentialsPersisted {
+					if credentialsPersisted {
+						if publisher, ok := refresher.(interface {
+							AuthCredentialsPersisted(context.Context, *Account)
+						}); ok {
+							publisher.AuthCredentialsPersisted(attemptCtx, attemptedAccount)
+						}
+					} else {
 						err = errRefreshSkipped
 						shortCircuit = true
 					}

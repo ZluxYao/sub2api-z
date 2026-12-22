@@ -18,6 +18,24 @@ func (s *OpenAIGatewayService) isOpenAIWSGeneratePrewarmEnabled() bool {
 	return s != nil && s.cfg != nil && s.cfg.Gateway.OpenAIWS.PrewarmGenerateEnabled
 }
 
+// sub2api-z: 原生 WS 帧将 x-codex-turn-state 放入 client_metadata 并做跨账号归属守卫
+// Preserve a native frame's metadata, including an explicitly empty value.
+func applyOpenAIWSNativeTurnState(payload []byte, turnState string) ([]byte, error) {
+	path := "client_metadata." + openAIWSTurnStateHeader
+	if strings.TrimSpace(turnState) == "" || gjson.GetBytes(payload, path).Exists() {
+		return payload, nil
+	}
+	return sjson.SetBytes(payload, path, turnState)
+}
+
+func (s *OpenAIGatewayService) applyOpenAIWSNativeTurnStateForAccount(c *gin.Context, account *Account, payload []byte, turnState string) ([]byte, error) {
+	payload, err := applyOpenAIWSNativeTurnState(payload, turnState)
+	if err != nil {
+		return nil, err
+	}
+	return s.guardOpenAICodexTurnStatePayload(c, account, payload)
+}
+
 // performOpenAIWSGeneratePrewarm 在 WSv2 下执行可选的 generate=false 预热。
 // 预热默认关闭，仅在配置开启后生效；失败时按可恢复错误回退到 HTTP。
 func (s *OpenAIGatewayService) performOpenAIWSGeneratePrewarm(

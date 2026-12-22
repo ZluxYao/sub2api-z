@@ -4,6 +4,137 @@
 
 ---
 
+## 2026-12-23 · `v0.2.32-z.14` 补齐 4 项指纹与并发子代理接线缺口并合并 Z-08 正式发版
+
+- **需求**：在 `v0.2.32-z.14` 发版前补齐八方源码比对新发现的 4 项真实接线缺口，与工作区既有 Z-08 六项加固合并提交并推送 annotated tag `v0.2.32-z.14` 触发 Release 构建。
+- **具体改动与涉及文件**：
+  1. **补齐 `guardOpenAICodexTurnStatePayload` 3 处跨账号守卫挂载**（防并发子代理或 WS 回退切号时把旧号的 `client_metadata["x-codex-turn-state"]` 带给新号）：
+     - `backend/internal/service/openai_ws_forwarder_support.go`：新增 `applyOpenAIWSNativeTurnState` 与 `applyOpenAIWSNativeTurnStateForAccount`（写入帧内 `client_metadata.x-codex-turn-state` 并调用 `guardOpenAICodexTurnStatePayload`）；
+     - `backend/internal/service/openai_gateway_forward.go`、`backend/internal/service/openai_gateway_passthrough.go`：在构造上游 HTTP 请求前调用 `guardOpenAICodexTurnStatePayload`。
+  2. **补齐绑定代理 Fail-Closed 漏掉的 3 个 OpenAI OAuth 入口**：
+     - `backend/internal/service/openai_ws_v2_passthrough_adapter.go`（WS v2 透传）、`backend/internal/service/openai_ws_http_bridge.go`（WS->HTTP 桥接）、`backend/internal/service/openai_codex_models_service.go`（`/backend-api/codex/models`）均改为调用 `account.BoundOpenAIProxyURL()`。
+  3. **WS Ingress 与 WS v2 透传彻底移除握手头 `x-codex-turn-state`**：
+     - `backend/internal/service/openai_ws_forwarder_ingress.go`、`backend/internal/service/openai_ws_v2_passthrough_adapter.go`：对 Codex 协议/原生客户端启用 `nativeTurnState`，在首轮与后续轮 `wsHeaders`/`updatedHeaders` 剥离 `x-codex-turn-state` 握手头，改由 `applyOpenAIWSNativeTurnStateForAccount` 在帧内 `client_metadata` 注入与归属守卫；同步更新 `backend/internal/service/openai_ws_forwarder_ingress_session_test.go`。
+  4. **同步 `openai_ws_execution_scope.go` 至统一元数据优先级**：
+     - `backend/internal/service/openai_ws_execution_scope.go`、`backend/internal/service/openai_ws_execution_scope_test.go`：对齐 `zuchengchen` 的 `collectCodexTurnEvidence` 统一优先级（内嵌 `turn-metadata` > 扁平 `client_metadata` > 请求头），过滤 `codex_anonymous_http_session`，不再把单独的 `x-codex-window-id` 当作 `thread_id`，并补充 `openAIWSLocalStateScope`。
+  5. **测试与发版文件**：
+     - `backend/internal/service/openai_codex_fingerprint_hardening_z_test.go`：新增 `TestCodexTurnStatePayloadGuardAndWSNativeRelocation` 覆盖 HTTP 转发、HTTP 透传与 WS 原生帧的跨号 `turn-state` 剥离与保留断言；
+     - `backend/cmd/server/VERSION` 更新为 `0.2.32-z.14`，同步更新 `docs/z/{PROJECT,TASKS,DEVELOPMENT_LOG}.md`。
+- **验证方法与结果**（本机自动化测试、静态检查与前后端一体编译）：
+  - `go test -v -tags unit -count=1 -run "TestCodexTurnStatePayloadGuardAndWSNativeRelocation|TestResolveOpenAIWSExecutionScope|TestResolveOpenAIWSClientThreadID|TestResolveOpenAIWSExecutionLane|TestOpenAICodexTurnState|TestGuardOpenAICodexTurnState|TestOpenAIPrivacyService_UsesCodexUAAndDropsBrowserHeaders|TestOpenAIOAuthService_EnrichRefreshThrottle24h|TestBuiltinMonitorNativeOAuthProbe_MatchesCodexHTTPWireShape|TestOpenAIBoundProxyGuard_FailClosed|TestCodexRefreshReasonAndWSWireHooks|TestForwardOpenAIWSV2|TestBuiltinModeBlocksLegacyOAuthRoutes|TestCodexDeviceProfile|TestCodexWire|TestCodexRequestSynth|TestCodexWSFrame|TestOpenAICodexFingerprint|TestOpenAIOAuth401Recovery" ./internal/service/... ./internal/builtinmonitor/...`：**全部通过**；
+  - `go vet ./cmd/server/... ./internal/service/... ./internal/repository/... ./internal/builtinmonitor/...`：**通过（0 警告）**；
+  - `go build -tags embed -o /dev/null ./cmd/server`：**前后端一体单二进制编译通过**。
+- **已知限制与未验证项**：
+  - 沙盒环境限制本地 `127.0.0.1` 环回端口拨号，`openai_ws_forwarder_ingress_session_test.go` 中依赖本地 `httptest.NewServer` 真 WS 建连的用例未在沙盒中运行（已由 `go test` 编译通过并由无网络依赖的 `TestCodexTurnStatePayloadGuardAndWSNativeRelocation` 与 `TestForwardOpenAIWSV2_CodexOAuthRelocatesTurnStateAndLaneMetadata` 验证核心逻辑）；
+  - 未做真机/线上运行验证，待 GitHub Actions 发布 `v0.2.32-z.14` 产物后线上升级验证。
+- **版本与交付物**：
+  - 提交 `main-z` 并推送 annotated tag `v0.2.32-z.14` 至 `origin`，触发 GitHub Actions Release 自动发布二进制包与 GHCR 镜像（`ghcr.io/zluxyao/sub2api:0.2.32-z.14` / `latest`）。
+
+---
+
+## 2026-12-23 · 再次执行指纹 / session_id / 并发子代理静态对比：复核旧结论并发现 `x-codex-installation-id` 头判断偏差
+
+- **需求**：用户再次要求把当前 `sub2api-z` 与工作区其他 Sub2API 版本、官方 `codex-rs`、朋友的网关-g 套件、`codex-proxy-rs` 做指纹、`session_id` 与并发子代理对比。
+- **核对范围**（全部只读）：`../codex/codex-rs`（`0519eb6`）`core/src/{client,responses_metadata,codex_delegate}.rs`、`codex-api/src/requests/headers.rs`、`codex-api/src/endpoint/responses.rs`、`protocol/src/{session_id,thread_id}.rs`、`http-client/src/{openai_endpoints,chatgpt_hosts}.rs`、`core/tests/suite/{client,runtime_auth}.rs`；`../sub2api`（`dfbcf17e2`，`v0.2.30-54`）；`../sub2api-ranxi2001`（`a2697cc`）；`../sub2api-zuchengchen`（`41863ade5`）；`../rust-g/sub2api-rust-gateway-v0.2.30/` README、`rust-tls-bridge.patch`、`codex-tls-bridge/src/main.rs`；`../codex-proxy-rs`（`e9254ba`）`src/{codex,server,openai}.rs`；`sub2api-z`（`v0.2.32-z.13` + 工作区未提交 Z-08）`backend/internal/service/` 相关文件。
+- **本次新发现（与本日志前两条记录的结论不同，需按此修正认知）**：
+  1. **官方在 OAuth 登录且目标为 OpenAI 自有域名时确实发送 `x-codex-installation-id` HTTP 头**。`core/src/client.rs:3253-3272` 的 `add_responses_installation_id` 在 `is_openai_api_url(destination)` 为真且带 `Authorization` 时插入该头（HTTP 路径 `client.rs:2367,2425-2430`；WS 握手 `client.rs:1763-1765`）；`http-client/src/openai_endpoints.rs` 把 `chatgpt.com` 列为受支持主机；`core/tests/suite/runtime_auth.rs:49-107` 用 `header(INSTALLATION_HEADER, ID)` 断言 `chatgpt.com/backend-api/codex/responses` 请求必须带该头（未登录请求则断言不带）。`core/tests/suite/client.rs:2156` 断言为 `None` 的用例把 `base_url` 指向本地 mock（`127.0.0.1`），不适用于 `chatgpt.com`。
+  2. **`sub2api-z` 与网关-g 补丁都把它当作「官方从不发送」的头删除**：`openai_codex_identity.go:296-318` 注释称「官方仅作为 `client_metadata` 键发送，从不作为 HTTP 头」并列入 `codexHTTPNonOfficialHeaders` / `codexWSNonOfficialHeaders`，`projectCodexOutboundHeaders` 在 `openai_gateway_forward.go:1880`、`openai_gateway_passthrough.go:737`、`openai_ws_forwarder_v2.go:187`、`openai_ws_forwarder_payload.go:225` 生效；`rust-tls-bridge.patch` 第 3503-3521 行同样列入删除名单。该注释与官方源码不符，实际效果是出站请求少一个官方会发的头。
+  3. **`sub2api-z` 与 `sub2api-zuchengchen` 的 Codex 指纹/会话/turn 系列 10 个文件逐字节相同**（`openai_codex_fingerprint{,_convergence}.go`、`openai_codex_identity.go`、`openai_codex_account_identity.go`、`codex_session_identity.go`、`openai_codex_turn_{identity,metadata}.go`、`openai_codex_wire_metadata.go`、`codex_device_profile.go`、`openai_codex_frame.go`），与 `sub2api-z` 提交 `9785eddab`「port Codex identity convergence…」的移植记录一致。
+  4. **官方 `sub2api` 与 `sub2api-ranxi2001` 的 `openai_codex_fingerprint.go` 逐字节相同**；两者 `codexFingerprintModeFromExtra` 缺省为 `off`，`full` 模式把 `session_id` 与 `thread_id` 都收敛为同一账号级值；出站仍写下划线 `session_id` / `conversation_id`（`openai_gateway_forward.go:1644-1652`）。
+  5. **官方 `codex-rs` 根线程与全部子代理共用同一 `session-id`**：`core/src/session/session.rs:737-740` 的 `session_id()` 返回 `services.agent_control.identity()`（共享身份），子代理在 `codex_delegate.rs` 只继承 `parent_thread_id` / `forked_from_thread_id` / `originator`，各自新建 `thread-id`；`client.rs:888-893` 对非根代理直接用 `metadata.session_id`，根线程用 session 派生的 cache key。此点与本日志「八方对比」条目的结论一致，本次补充了源码位置。
+- **其余结论（与前两条记录一致，本次未推翻）**：`sub2api-z` 默认 `full` 收敛（`openai_codex_fingerprint.go:129-141`）；`session-id` / `thread-id` / `x-client-request-id` 统一映射为确定性 UUIDv7；WS 抢占按 `thread_id + lane` 作用域（`openai_ws_execution_scope.go:145-156`），兄弟子代理不会互相取消；`codex-proxy-rs` 每个进程只生成一个 `conversation_id` 供所有请求复用（`src/server.rs:50,112,135`），并发送下划线 `session_id`（`src/codex.rs:94-100`）；网关-g 的 Rust 桥只负责 TLS/H2 与 `(账号, 代理)` 连接池隔离（`codex-tls-bridge/src/main.rs:59-125,302-330`），业务身份由补丁版 sub2api 负责。
+- **改动**：仅更新本文件与 `TASKS.md`；未修改业务源码、版本或构建产物。
+- **验证方法与结果**：本地源码只读检查与跨仓库 `diff`；未运行测试或构建，未访问内部网站，未做网络/线上指纹实测。第 1、2 项依据官方仓库自带测试断言与源码，未在真实账号上抓包确认。
+- **已知限制**：本地 `../codex` 为浅克隆（仅 1 个提交 `0519eb6`），无法查提交历史，因此 `x-codex-installation-id` 头在官方仓库中何时引入、是否长期保留未能确认；`openai_codex_identity.go` 注释引用的官方提交 `f4e18a95bb` 在本地不存在，其引用的 `responses_metadata.rs:325-334` 在当前 HEAD 上已是 `CodexResponsesMetadata::new` 构造函数而非 `client_metadata` 构造，注释的行号已过时。`sub2api-z` 工作区另有未提交 Z-08 改动，当前 VERSION 仍为 `0.2.32-z.13`。
+- **状态**：对比咨询完成；是否修正 `codexHTTPNonOfficialHeaders` / `codexWSNonOfficialHeaders` 名单待用户决定；未发版。
+
+---
+
+## 2026-12-23 · Codex 指纹、session_id 与并发子代理静态对比咨询
+
+- **需求**：比较当前 `sub2api-z` 与工作区其他 Sub2API 版本、官方 `codex-rs`、朋友提供的 gateway-g 套件和 `codex-proxy-rs`，聚焦网络/应用指纹、会话标识与并发子代理。
+- **核对范围**：只读检查 `sub2api-z/backend/internal/service/` 身份/会话/turn-state/WS 转发代码；`../sub2api/`（v0.2.30，官方镜像）；`../sub2api-zuchengchen/`（v0.2.29.8）；`../rust-g/sub2api-rust-gateway-v0.2.30/` 的说明与 `codex-tls-bridge/src/main.rs`；`../codex-proxy-rs/src/{server,codex,openai}.rs`；`../codex/codex-rs/{core/src/client.rs,core/src/responses_metadata.rs,protocol/src/{session_id,thread_id}.rs,core/src/session/multi_agents.rs}`。
+- **结论**：官方 CLI 使用 UUIDv7 `SessionId`/`ThreadId`，会话亲和、父线程/子代理标签与 turn 元数据分层传递，并有按 session 配置的并发上限。当前 `sub2api-z` 默认 `full` 收敛身份，按 API Key + OAuth 账号域对 session/thread/turn/prompt-cache 等做确定性隔离；保留父子线程拓扑，按执行作用域隔离 WS 连接与 turn-state，具有代理转发和 failover 能力，但它是网关，不负责启动 Codex CLI 式子代理。gateway-g 的 Rust bridge 主要提供 reqwest/rustls/H2 和 `(account, proxy)` 连接池隔离，业务身份仍由补丁版旧 Sub2API 负责；文档里的 JA4 与线上行为本次没有独立复测。`codex-proxy-rs` 对每个服务进程只生成一个 `conversation_id`，供所有请求的 `prompt_cache_key`、`x-client-request-id` 和 `session_id` 复用，且没有 thread/parent/subagent 投影或并发会话状态隔离；它也使用 reqwest/rustls，但未见 Codex 专用传输画像或对应黄金测试，因此不能据源码断定其 JA4 与 gateway-g 相同或不同。
+- **改动**：仅更新本文件与 `TASKS.md` 的交接记录；未修改业务源码、版本或构建产物。
+- **验证**：本地源码与版本文件只读检查；未运行测试或构建，未访问用户提到的内部 URL，未进行线上/网络指纹实测。
+- **限制**：官方 CLI 请求行为以工作区当前 `codex-rs` 源码为准；多个 Sub2API 版本存在独立分支差异，gateway-g 的 JA4 文档值及生产连接行为不代表本次实测。`sub2api-z` 工作区另有未提交 Z-08 改动，当前 VERSION 仍为 `0.2.32-z.13`。
+- **状态**：对比咨询完成；未发版。
+
+---
+
+## 2026-12-23 · 八方全链路指纹与 `session_id` / 并发子代理源码深度对比（咨询分析）
+
+- **需求**：以官方 `codex-rs`（`0519eb6`）为基准，横向对比 `sub2api-z`（`v0.2.32-z.13` + 待发版 Z-08）、官方 `sub2api`（`dfbcf17e2`）、`sub2api-zuchengchen`（`41863ade5`）、`sub2api-ranxi2001`（`a2697cc`）、`vm2api`（`f51f6a866`）、朋友的 `rust-g`（`sub2api-rust-gateway-v0.2.30`）与 `codex-proxy-rs`（`e9254ba`）的全链路指纹，以及 `session_id` 与并发子代理机制。
+- **具体改动与涉及文件**：
+  - 仅执行全仓只读源码比对与文档登记，未修改 `sub2api-z` 业务源码或版本号；
+  - 同步更新 `docs/z/DEVELOPMENT_LOG.md` 与 `docs/z/TASKS.md`，登记本次新发现的 5 处 `sub2api-z` 接线缺口与并发子代理注意事项。
+- **核心发现（针对 `sub2api-z`）**：
+  1. **官方 `codex-rs` 并发子代理基准**：父线程与全部子代理（含嵌套深度 2+）**共用根线程 UUIDv7 作为 `session-id`（及 `prompt_cache_key`）**，每个子代理各自生成独立 UUIDv7 `thread-id` / `x-client-request-id` / `x-codex-window-id`（`<subagent_tid>:0`），携带 `x-codex-parent-thread-id` 与 `x-openai-subagent`（`collab_spawn`/`review`/`compact`/`memory_consolidation`/`guardian`），`x-codex-turn-state` 严格按每线程每轮独立（WS 永不放握手头，仅放 `client_metadata`）；每个并发子代理开启**独立 WS 连接**（单连接 1-permit 信号量，不复用 socket），默认 `agent_max_threads=6` / `max_concurrent_threads_per_session=4`。
+  2. **`sub2api-z` 综合定位**：在全部 7 个代理/网关实现中，`sub2api-z`（含 Z-08）与 `sub2api-zuchengchen` 同属**第一梯队**，是唯二完整对齐 `codex-rs` 传输指纹（`openssl36`/`rustls`+自定义 H1/H2/HPACK/WS+deflate）、UUIDv7 时间戳保形、统一 `session`/`thread`/`prompt-cache`/`parent-thread-id` 同域改写、按 `thread_id+lane` 隔离并发子代理 WS 抢占与按 `(seed, stateBlob)` 隔离 `turn_state` 归属的实现；且 Z-08 在 Privacy UA、内置探针与 Fail-Closed 守卫上进一步补强。
+  3. **本次新核查出 `sub2api-z` 的 5 处具体缺口（建议在 `v0.2.32-z.14` 发版前或后续顺手补齐）**：
+     - `guardOpenAICodexTurnStatePayload`（`backend/internal/service/openai_codex_turn_state.go:168`）已移植但**未接线**（`zuchengchen` 已接入 `openai_ws_forwarder_support.go:58`、`openai_gateway_forward.go:2240`、`openai_gateway_passthrough.go:727`），导致跨账号故障转移时请求体 `client_metadata["x-codex-turn-state"]` 未被剥离；
+     - Z-08 绑定代理 Fail-Closed 漏掉 `openai_ws_v2_passthrough_adapter.go:878`、`openai_ws_http_bridge.go:619`、`openai_codex_models_service.go:2005`（及次要入口）仍直调 `account.Proxy.URL()`；
+     - WS Ingress（`openai_ws_forwarder_ingress.go:954-979,1110-1115`）在默认 `full` 模式下仍可能将 `x-codex-turn-state` 写入 WS Upgrade 握手头（`relocateCodexWSTurnState` 仅接在 `forwardOpenAIWSV2`）；
+     - `openai_ws_execution_scope.go` 仍停留在官方旧版优先级（尚未同步 `zuchengchen` 统一的 `collectCodexTurnEvidence` 优先级与 `codex_anonymous_http_session` 过滤）；
+     - 并发子代理的运营注意：WS Ingress 在 `account.Concurrency` 满额时 `TryAcquireAccountSlot` **不等待直接回 `1013 Try Again Later`**（`openai_gateway_handler.go:3577-3590`），若账号并发上限设为 2、客户端并发拉起父线程+3 子代理会直接触发 1013；且若未来有客户端/子代理未共用 `session-id`（仅带 `x-codex-parent-thread-id`），`WithOpenAIGuardianParentAffinity` 当前仅对 `codex-auto-review` 生效，其他模型会散落到不同账号并产生孤儿 `parent_thread_id`。
+  4. **关于 `x-codex-installation-id` 请求头的版本真相核验**：查验 `backend/internal/pkg/codexwire/testdata/golden/0.166.0/`（`2026-10-30` 真机代理拦截 `chatgpt.com` 录包）确认 `0.166.0` 确实**不发** `x-codex-installation-id` HTTP/WS 头（仅放 `client_metadata`），而 `codex-rs` HEAD（`0519eb6`，`2026-12-20`，`client.rs:3253-3272` / `runtime_auth.rs:49-107`）已新增在请求 OpenAI 官方域名且带 `Authorization` 时发送该头。结论：**锁定 `0.166.0` 身份期间须继续剥离该头以保版本自洽；未来升级新版黄金版本库时必须将其移出 `codexHTTPNonOfficialHeaders`/`codexWSNonOfficialHeaders` 并随头发送**。
+- **验证方法与结果**：纯源码只读审阅与 `diff`/`grep` 交叉核验，未修改代码、未运行测试或构建。
+- **已知限制**：`vm2api` 闭源内核 `kin-codex-kernel` 仅审计了开源网关侧契约与直连 `codex_ws.rs`；`rust-g` 已审计完整打包的 `codex-tls-bridge/src/main.rs` 与 `sub2api/rust-tls-bridge.patch`。
+
+---
+
+## 2026-12-23 · Z-08 Codex 指纹 P0/P1 六项加固落地（待发版 `v0.2.32-z.14`）
+
+- **需求**：针对六方源码比对发现的指纹缺口与抗风控短板，在 `sub2api-z` 中最小侵入落地 P0 + P1 + 封堵旧 OAuth 入口共 6 项加固。
+- **具体改动与涉及文件**：
+  1. **隐私/账号补全接口消除 `req/v3` UA 暴露 + 24h 刷新节流**：
+     - `backend/internal/service/openai_privacy_service.go`：新增 `resolveCodexPrivacyUserAgent(ctx)`（优先取 ctx 中的账号设备画像 UA，回退 `codexWebCanonicalUserAgent()`），在 `disableOpenAITraining`、`fetchChatGPTAccountInfo`、`fetchChatGPTSubscriptionExpiresAt` 显式设置 `User-Agent` 并移除浏览器 `Origin`/`Referer`/`Accept`/`sec-fetch-*` 头；
+     - `backend/internal/service/openai_oauth_service.go`：新增 `enrichThrottle`（按 `chatgpt_account_id|chatgpt_user_id` 24 小时节流），`ExchangeCode` 始终立即补全并登记时间，常规 `RefreshTokenWithClientID` 在 `PlanType` 已知且 24h 内跳过重复调用；同步记录 `last_refresh` 供 8 天周期刷新判定。
+  2. **内置监控探针 `doNativeOAuthProbe` 对齐官方 Codex HTTP `/responses` 形态**：
+     - `backend/internal/service/builtin_account_monitor_service_z.go`：移除 HTTP 非法的 `OpenAI-Beta: responses=experimental`；为每次探针生成真实 RFC 9562 UUIDv7 `session-id`/`thread-id`/`x-client-request-id` 与 `x-codex-window-id`；接入 `synthesizeCodexOAuthRequest`、`applyCodexFingerprintConvergenceHeaders`、`applyCodexDeviceWireProfile`、`enforceCodexIdentityHeadersWithUA`、`applyOpenAICodexBetaFeatures`、`applyCodexRequestMetadata`、`applyCodexHTTPWireMetadata`、`reorderCodexRequestTopLevelJSON`、`reorderCodexClientMetadataJSON`、`copyCodexResponseExclusions` 与 `projectCodexOutboundHeaders(req.Header, false)`，并接入绑定代理 Fail-Closed。
+  3. **WS 转发链 4 处线协议收口**：
+     - `backend/internal/service/openai_ws_forwarder_payload.go`：透传 4 个 Codex WS 扩展头（`x-codex-parent-thread-id`、`x-openai-subagent`、`x-openai-memgen-request`、`x-responsesapi-include-timing-metrics`），禁止 Codex OAuth 通道降级 WS v1 `OpenAI-Beta`，并在 `buildOpenAIWSCreatePayload` 接入 `prependCodexWSInstructionsItem` 下沉顶层 `instructions`；
+     - `backend/internal/service/openai_ws_forwarder_v2.go`、`backend/internal/service/openai_gateway_forward.go`：向 `forwardOpenAIWSV2` 传入 `bodyRaw`，接入 `normalizeCodexRequestMetadataMap`、`relocateCodexWSTurnState`、`applyCodexWireLaneMetadata`、`prompt_cache_key` 补齐、二次 `projectCodexOutboundHeaders(wsHeaders, true)` 与 `marshalCodexWSCreateFrame(bodyRaw, ...)`。
+  4. **后台刷新真实 `refresh_reason` + 刷新后 `RetireAuthClient`**：
+     - `backend/internal/service/token_refresher.go`：按 `access_token` JWT `exp <= now+5m`（`"proactive_expiry"`）与 `last_refresh > 8d`（`"scheduled"`）注入真实 `refresh_reason`（其余 `"forced"`），并实现 `AuthCredentialsPersisted`；
+     - `backend/internal/repository/openai_oauth_service.go`、`backend/internal/service/openai_oauth_service.go`、`backend/internal/service/oauth_refresh_api.go`、`backend/internal/service/token_refresh_service.go`：新增 `RetireAuthClient` 优雅退场 `codexAuthH2Pool` 并在 `persistOpenAIRefreshCredentials` 成功后触发。
+  5. **绑定代理 OpenAI OAuth 全链路 Fail-Closed**：
+     - 新增 `backend/internal/service/openai_bound_proxy_guard_z.go`（`IsValidBoundOpenAIProxy`、`BoundOpenAIProxyURL`、`resolveOpenAIBoundProxyURL`），覆盖 `openai_gateway_forward.go`、`openai_gateway_passthrough.go`、`openai_ws_forwarder_v2.go`、`openai_ws_forwarder_ingress.go`、`openai_oauth_service.go`、`openai_quota_service.go`、`builtin_account_monitor_service_z.go`；在代理缺失/禁用/过期/直连回退时返回被 `proxyurl.Parse` 强拒的畸形占位地址或 `ErrOpenAIBoundProxyUnavailable`，同时兼容合法备用代理切换。
+  6. **内置模式禁用旧插件独立 OAuth 路由**：
+     - `backend/internal/builtinmonitor/manual.go`：`s.builtinMode == true` 时对 `/account-monitor/api/oauth/*` 返回 `410 Gone`。
+  7. **配套单元测试**：
+     - 新增 `backend/internal/service/openai_codex_fingerprint_hardening_z_test.go`（6 组测试含 WS v2 端到端捕获）与 `backend/internal/builtinmonitor/oauth_blocked_z_test.go`。
+- **验证方法与结果**（本机自动化测试、静态检查与前后端一体编译）：
+  - `go test -v -tags unit -count=1 -run "TestOpenAIPrivacyService_UsesCodexUAAndDropsBrowserHeaders|TestOpenAIOAuthService_EnrichRefreshThrottle24h|TestBuiltinMonitorNativeOAuthProbe_MatchesCodexHTTPWireShape|TestOpenAIBoundProxyGuard_FailClosed|TestCodexRefreshReasonAndWSWireHooks|TestForwardOpenAIWSV2|TestBuiltinModeBlocksLegacyOAuthRoutes|TestBuiltinAccountMonitorHandlerAndLifecycleSync|TestCodexDeviceProfile|TestCodexWire|TestCodexRequestSynth|TestCodexWSFrame|TestOpenAICodexFingerprint|TestOpenAIOAuth401Recovery" ./internal/service/... ./internal/builtinmonitor/...`：**全部通过**；
+  - `go vet ./cmd/server/... ./internal/service/... ./internal/repository/... ./internal/builtinmonitor/...`：**通过（0 警告）**；
+  - `go build -tags embed -o /dev/null ./cmd/server`：**前后端一体单二进制编译通过**；
+  - 扩大回归 `TestOpenAIWS|TestOpenAIQuota|TestTokenRefresh|TestOAuthRefresh|TestOpenAIOAuth|TestCodex`：所有非沙盒环回限制用例均通过（0 回归）。
+- **已知限制与未验证项**：
+  - 沙盒环境限制本地 `127.0.0.1` 环回拨号（`connect: operation not permitted`），依赖 `httptest.NewServer` 真实本地连接的历史用例未在沙盒执行；
+  - 未修改 `VERSION`、未提交或推送标签，待用户确认后发版 `v0.2.32-z.14` 并在线上实测。
+
+---
+
+## 2026-12-23 · 六方 Codex 指纹全景对比与请求/换票设备信息上传源码核查（咨询分析）
+
+- **需求**：对比 `sub2api-z`（`v0.2.32-z.13`）、`sub2api-zuchengchen`（`czc-v2026.12.19.3`）、`vm2api`（`f51f6a866`）、朋友的 `rust-g`（`sub2api-rust-gateway-v0.2.30`）、新拉取的 `Max-109/codex-proxy-rs` 与官方 `openai/codex`（`codex-rs` `0519eb6`）的传输层/应用层指纹，并核查业务请求与 OAuth 换票/刷新阶段是否上传设备信息或硬件指纹。
+- **具体改动与涉及文件**：
+  - 仅执行只读源码调研并克隆参考仓库 `../codex-proxy-rs`，未修改 `sub2api-z` 任何业务源码或版本；
+  - 同步更新 `docs/z/DEVELOPMENT_LOG.md` 与 `docs/z/TASKS.md`，登记本次发现的 4 项 `sub2api-z` 指纹接线缺口待修复项。
+- **核查发现的关键结论（针对 `sub2api-z`）**：
+  1. `sub2api-z` 的底层 `tlsfingerprint`、`codexwire` 与 92 个核心指纹/元数据/时区文件与 `sub2api-zuchengchen`（`41863ade5`）逐字节一致；合并官方 `v0.2.32` 未对 Codex 指纹产生负向影响。
+  2. 发现 4 处 `sub2api-z` 相对大佬版本或官方行为的真实接线缺口：
+     - `backend/internal/service/openai_privacy_service.go`（换票/刷新后的 `accounts/check`、`subscriptions`、`account_user_setting`）未设置 `User-Agent`，经 `codexDeviceRoundTripper` 发出时默认暴露 `User-Agent: req/v3 (https://github.com/imroc/req)`（`sub2api-zuchengchen` 已显式覆写为 `codexWebCanonicalUserAgent()`）；
+     - WS 转发链（`openai_ws_forwarder_v2.go` / `openai_ws_forwarder_payload.go` / `openai_ws_forwarder_support.go`）尚未接入 `relocateCodexWSTurnState`、`applyCodexWireLaneMetadata`、`prependCodexWSInstructionsItem`，且 `marshalCodexWSCreateFrame` 传入 `nil` 而非 `bodyRaw`；
+     - `token_refresher.go` 定时刷新未注入 `WithCodexRefreshReason`（恒发 `"forced"`，未区分 `"proactive_expiry"` / `"scheduled"`）且未在刷新后调用 `RetireAuthClient`；
+     - 内置监控探针 `doNativeOAuthProbe`（`builtin_account_monitor_service_z.go:251`）虽走 `codexwire` OpenSSL 3.6 TLS，但在 HTTP `/responses` 上仍发 `OpenAI-Beta: responses=experimental`、未走 `projectCodexOutboundHeaders` 且缺 `session-id`/`thread-id`/`client_metadata`/`x-codex-installation-id`。
+  3. **设备信息上传核查**：官方 `codex-rs` 与 `sub2api-z` 在所有 OAuth 换票/刷新中均不上传硬件指纹、`oai-device-id` 或 `installation_id`；`installation_id` 仅为随机/种子派生的 UUIDv4（不采集硬件/MAC/主板/磁盘 ID），仅随 Responses 推理请求（以及官方可选的 Statsig/Runtime 注册）发送。
+- **验证方法与结果**：纯源码静态审阅与交叉比对，未修改代码、未运行测试或构建。
+- **已知限制**：`vm2api` 生产推理与 ABI 2 刷新委托给闭源二进制 `kin-codex-kernel`，仅可从开源网关侧契约与直连 `codex_ws.rs` 还原，无法直接审计闭源内核内部出站包。
+- **补充比对（同日追加 `ranxi2001/sub2api` `2.32.0` / `a2697cc`）**：已克隆 `../sub2api-ranxi2001` 并完成指纹比对——该仓**无 `codexwire` / OpenAI uTLS**（推理/OAuth/Models 全走纯 Go TLS、Quota/Privacy 走 `ImpersonateFirefox()` 混 `Codex Desktop`+`zh-CN`，Refresh 仍为表单+无节流，`session_id` 16-hex 分裂），指纹抗风控底座明显弱于已落地 Z-08 的 `sub2api-z`；其独有亮点集中在 `Ticket/Harvest`（`x-codex-turn-state` 292/336/780 + `__cflb`/`__oailb` 路由钉死与两发续接降智探测）与传输层默认 `zstd` 请求体压缩（含 415 冷却回退）。
+
+---
+
 ## 2026-12-23 · v0.2.32-z.13 同步官方 v0.2.32 主线并发版
 
 - **需求**：合并官方 `Wei-Shaw/sub2api` 最新主线 `v0.2.32` 到 `sub2api-z`，按用户最新要求保持 `-z.` 后的累计二开序号不变发布 `v0.2.32-z.13`（并更新 `AGENTS.md` 版本规范），提供线上更新命令。

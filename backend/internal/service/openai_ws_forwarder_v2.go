@@ -22,6 +22,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	c *gin.Context,
 	account *Account,
 	reqBody map[string]any,
+	bodyRaw []byte,
 	clientPromptCacheKey string,
 	executionScope string,
 	token string,
@@ -169,6 +170,22 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	if buildHdrErr != nil {
 		return nil, fmt.Errorf("build ws headers: %w", buildHdrErr)
 	}
+	// sub2api-z: 补齐 WS 帧元数据归一化、turn-state 迁入 client_metadata、WS lane 元数据补全与终态头收口
+	if err := normalizeCodexRequestMetadataMap(payload, wsHeaders, account); err != nil {
+		return nil, fmt.Errorf("normalize websocket metadata: %w", err)
+	}
+	if account.UsesOpenAICodexProtocol() && s.isOpenAIWSExactFidelityEnabled() {
+		relocateCodexWSTurnState(wsHeaders, payload)
+		applyCodexWireLaneMetadata(payload, wsHeaders, account, "turn", false)
+		if _, has := payload["prompt_cache_key"]; !has {
+			if sid := strings.TrimSpace(wsHeaders.Get("session-id")); sid != "" {
+				payload["prompt_cache_key"] = sid
+			}
+		}
+	}
+	if account.UsesOpenAICodexProtocol() {
+		projectCodexOutboundHeaders(wsHeaders, true)
+	}
 	logOpenAIWSModeDebug(
 		"acquire_start account_id=%d account_type=%s transport=%s preferred_conn_id=%s has_previous_response_id=%v session_hash=%s has_turn_state=%v turn_state_len=%d has_turn_metadata=%v turn_metadata_len=%d store_disabled=%v store_disabled_conn_mode=%s retry_last_reason=%s force_new_conn=%v header_user_agent=%s header_openai_beta=%s header_originator=%s header_accept_language=%s header_session_id=%s header_conversation_id=%s session_id_source=%s conversation_id_source=%s has_prompt_cache_key=%v has_chatgpt_account_id=%v has_authorization=%v has_session_id=%v has_conversation_id=%v proxy_enabled=%v",
 		account.ID,
@@ -213,12 +230,8 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		},
 		PreferredConnID: preferredConnID,
 		ForceNewConn:    forceNewConn,
-		ProxyURL: func() string {
-			if account.ProxyID != nil && account.Proxy != nil {
-				return account.Proxy.URL()
-			}
-			return ""
-		}(),
+		// sub2api-z: 绑定代理 OpenAI OAuth 账号严格 Fail-Closed
+		ProxyURL: account.BoundOpenAIProxyURL(),
 	})
 	if err != nil {
 		var agentDialErr *openAIWSDialError
@@ -344,10 +357,10 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		return nil, err
 	}
 
-	// sub2api-z: Codex lane 按官方 ResponseCreateWsRequest Rust serde 序与 client_metadata 抖动输出帧字节
+	// sub2api-z: Codex lane 按官方 ResponseCreateWsRequest Rust serde 序与 client_metadata 抖动输出帧字节（保留原始字段字节）
 	var outgoingValue any = payload
 	if account.UsesOpenAICodexProtocol() && s.isOpenAIWSExactFidelityEnabled() {
-		if encoded, marshalErr := marshalCodexWSCreateFrame(nil, payload, s.codexMapOrderJitterEnabled()); marshalErr == nil {
+		if encoded, marshalErr := marshalCodexWSCreateFrame(bodyRaw, payload, s.codexMapOrderJitterEnabled()); marshalErr == nil {
 			outgoingValue = json.RawMessage(encoded)
 		}
 	}

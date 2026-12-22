@@ -349,10 +349,8 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		return nil, err
 	}
 
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
-	}
+	// sub2api-z: 绑定代理 OpenAI OAuth 账号严格 Fail-Closed
+	proxyURL := account.BoundOpenAIProxyURL()
 
 	if c != nil {
 		c.Set("openai_passthrough", true)
@@ -592,6 +590,11 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 		return nil, normalizeErr
 	}
 
+	// sub2api-z: 跨账号切号/WS 回退时剥离透传请求体 client_metadata 中属于其他账号的 x-codex-turn-state
+	body, stateErr := s.guardOpenAICodexTurnStatePayload(c, account, body)
+	if stateErr != nil {
+		return nil, stateErr
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err

@@ -614,10 +614,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	}
 	SetOpsUpstreamModel(c, actualModel)
 
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
-	}
+	// sub2api-z: 绑定代理 OpenAI OAuth 账号在 WS->HTTP 桥接路径同样严格 Fail-Closed
+	proxyURL := account.BoundOpenAIProxyURL()
 	if c != nil {
 		c.Set("openai_passthrough", true)
 		c.Set("openai_ws_http_bridge", true)

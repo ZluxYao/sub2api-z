@@ -848,6 +848,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if c != nil {
 		isCodexCLI = openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator"))
 	}
+	// sub2api-z: 原生 Codex WS 透传同样不在握手头发送 x-codex-turn-state，改为写入帧内 client_metadata 并做跨号归属守卫
+	nativeTurnState := account.UsesOpenAICodexProtocol() || isCodexCLI
 	if s.cfg != nil && s.cfg.Gateway.ForceCodexCLI {
 		isCodexCLI = true
 	}
@@ -873,10 +875,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if buildHdrErr != nil {
 		return fmt.Errorf("build ws headers: %w", buildHdrErr)
 	}
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+	if nativeTurnState {
+		headers.Del(openAIWSTurnStateHeader)
 	}
+	// sub2api-z: WS v2 透传路径对绑定代理的 OpenAI OAuth 账号同样严格 Fail-Closed
+	proxyURL := account.BoundOpenAIProxyURL()
 
 	dialer := s.getOpenAIWSPassthroughDialer()
 	if dialer == nil {
@@ -933,6 +936,17 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	defer func() {
 		_ = upstreamConn.Close()
 	}()
+	if nativeTurnState {
+		if !isCodexOAuthAccount(account) {
+			if state := strings.TrimSpace(handshakeHeaders.Get(openAIWSTurnStateHeader)); state != "" {
+				turnState = state
+			}
+		}
+		firstClientMessage, err = s.applyOpenAIWSNativeTurnStateForAccount(c, account, firstClientMessage, turnState)
+		if err != nil {
+			return fmt.Errorf("apply websocket turn state: %w", err)
+		}
+	}
 	logOpenAIWSV2Passthrough(
 		"relay_dial_ok account_id=%d status_code=%d upstream_request_id=%s",
 		account.ID,
@@ -1047,10 +1061,17 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 			}
 			if isResponseCreate || eventType == "session.update" {
-				// sub2api-z: WS v2 透传后续帧统一走账号命名空间 + 指纹收敛投影 + 出口 IP 时区改写
+				// sub2api-z: WS v2 透传后续帧统一走账号命名空间 + 指纹收敛投影 + turn-state 归属守卫 + 出口 IP 时区改写
 				accountScopedPayload, scopeErr := applyCodexIdentityToWSPayload(c, account, payload)
 				if scopeErr != nil {
 					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket identity metadata", scopeErr)
+				}
+				if isResponseCreate && nativeTurnState {
+					var stateErr error
+					accountScopedPayload, stateErr = s.applyOpenAIWSNativeTurnStateForAccount(c, account, accountScopedPayload, turnState)
+					if stateErr != nil {
+						return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket turn state", stateErr)
+					}
 				}
 				payload = s.rewriteOpenAIClientLocalTimeForRequest(c, account, accountScopedPayload)
 			}

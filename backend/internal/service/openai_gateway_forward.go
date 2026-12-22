@@ -1123,6 +1123,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				c,
 				account,
 				wsReqBody,
+				body,
 				clientPromptCacheKey,
 				wsExecutionScope,
 				token,
@@ -1292,11 +1293,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			return nil, err
 		}
 
-		// Get proxy URL
-		proxyURL := ""
-		if account.ProxyID != nil && account.Proxy != nil {
-			proxyURL = account.Proxy.URL()
-		}
+		// sub2api-z: 绑定代理 OpenAI OAuth 账号严格 Fail-Closed
+		proxyURL := account.BoundOpenAIProxyURL()
 
 		// Send request
 		upstreamStart := time.Now()
@@ -1711,6 +1709,11 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 		return nil, err
 	}
 
+	// sub2api-z: 跨账号切号/WS 回退时剥离请求体 client_metadata 中属于其他账号的 x-codex-turn-state
+	body, stateErr := s.guardOpenAICodexTurnStatePayload(c, account, body)
+	if stateErr != nil {
+		return nil, stateErr
+	}
 	req, err := http.NewRequestWithContext(ctx, "POST", targetURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err

@@ -204,6 +204,11 @@ func (s *Service) webHandler() http.Handler {
 			return
 		}
 		if strings.HasPrefix(path, "oauth/") {
+			if s.builtinMode {
+				// sub2api-z: 内置模式禁用旧插件独立 OAuth 入口，避免走异构指纹与主网关分裂
+				fail(http.StatusGone, "内置模式请使用主站原生 OpenAI OAuth 授权入口")
+				return
+			}
 			s.serveOAuth(w, r, path, fail)
 			return
 		}

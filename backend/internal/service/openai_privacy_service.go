@@ -7,8 +7,18 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/imroc/req/v3"
 )
+
+// sub2api-z: 为 chatgpt.com/backend-api 隐私与账号补全接口解析 Codex CLI UA，
+// 优先沿用 ctx 中的账号设备画像 UA，回退到规范 Codex UA，避免 req/v3 默认库 UA 泄露。
+func resolveCodexPrivacyUserAgent(ctx context.Context) string {
+	if ua := strings.TrimSpace(openai.CodexClientUserAgentFromContext(ctx)); ua != "" {
+		return ua
+	}
+	return codexWebCanonicalUserAgent()
+}
 
 // PrivacyClientFactory creates an HTTP client for privacy API calls.
 // Injected from repository layer to avoid import cycles.
@@ -51,15 +61,11 @@ func disableOpenAITraining(ctx context.Context, clientFactory PrivacyClientFacto
 		return PrivacyModeFailed
 	}
 
+	// sub2api-z: 统一使用 Codex CLI UA，移除浏览器 Origin/Referer/sec-fetch-* 头，避免暴露 req/v3 默认 UA
 	resp, err := client.R().
 		SetContext(ctx).
+		SetHeader("User-Agent", resolveCodexPrivacyUserAgent(ctx)).
 		SetHeader("Authorization", "Bearer "+accessToken).
-		SetHeader("Origin", "https://chatgpt.com").
-		SetHeader("Referer", "https://chatgpt.com/").
-		SetHeader("Accept", "application/json").
-		SetHeader("sec-fetch-mode", "cors").
-		SetHeader("sec-fetch-site", "same-origin").
-		SetHeader("sec-fetch-dest", "empty").
 		SetQueryParam("feature", "training_allowed").
 		SetQueryParam("value", "false").
 		Patch(openAISettingsURL)
@@ -130,12 +136,11 @@ func fetchChatGPTAccountInfo(ctx context.Context, clientFactory PrivacyClientFac
 	}
 
 	var result map[string]any
+	// sub2api-z: 统一使用 Codex CLI UA，移除浏览器头，避免暴露 req/v3 默认 UA
 	resp, err := client.R().
 		SetContext(ctx).
+		SetHeader("User-Agent", resolveCodexPrivacyUserAgent(ctx)).
 		SetHeader("Authorization", "Bearer "+accessToken).
-		SetHeader("Origin", "https://chatgpt.com").
-		SetHeader("Referer", "https://chatgpt.com/").
-		SetHeader("Accept", "application/json").
 		SetSuccessResult(&result).
 		Get(chatGPTAccountsCheckURL)
 
@@ -246,12 +251,11 @@ func fetchChatGPTSubscriptionExpiresAt(ctx context.Context, clientFactory Privac
 		WillRenew   bool   `json:"will_renew"`
 		ID          string `json:"id"`
 	}
+	// sub2api-z: 统一使用 Codex CLI UA，移除浏览器头，避免暴露 req/v3 默认 UA
 	resp, err := client.R().
 		SetContext(ctx).
+		SetHeader("User-Agent", resolveCodexPrivacyUserAgent(ctx)).
 		SetHeader("Authorization", "Bearer "+accessToken).
-		SetHeader("Origin", "https://chatgpt.com").
-		SetHeader("Referer", "https://chatgpt.com/").
-		SetHeader("Accept", "application/json").
 		SetSuccessResult(&result).
 		SetQueryParam("account_id", accountID).
 		Get(chatGPTSubscriptionsURL)

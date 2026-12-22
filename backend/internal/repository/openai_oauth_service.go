@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -138,6 +139,21 @@ func (s *openaiOAuthService) refreshTokenWithClientID(ctx context.Context, refre
 	}
 
 	return &tokenResp, nil
+}
+
+// sub2api-z: 刷新成功落库后优雅退场该账号旧 Auth H2 连接池（不中断其他在途刷新）。
+func (s *openaiOAuthService) RetireAuthClient(ctx context.Context, refreshToken, clientID string) {
+	if id := openai.CodexAuthAccountFromContext(ctx); id > 0 {
+		codexAuthH2Pool.Retire(fmt.Sprintf("auth-account-%d", id))
+		return
+	}
+	clientID = strings.TrimSpace(clientID)
+	if clientID == "" {
+		clientID = openai.ClientID
+	}
+	body, _ := json.Marshal(map[string]string{"client_id": clientID, "grant_type": "refresh_token", "refresh_token": refreshToken})
+	ua, originator := service.CodexAuthIdentityForContext(ctx)
+	codexAuthH2Pool.Retire(codexAuthPoolKey(ctx, s.tokenURL, http.Header{"User-Agent": {ua}, "Originator": {originator}}, body))
 }
 
 func createOpenAIReqClient(proxyURL string) (*req.Client, error) {

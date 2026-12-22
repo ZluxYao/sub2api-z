@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"unsafe"
 
@@ -112,6 +113,19 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 				headers.Set(name, value)
 			}
 		}
+		// sub2api-z: 透传官方 Codex WS 扩展头（对齐 sub2api-zuchengchen）
+		if account != nil && account.UsesOpenAICodexProtocol() {
+			for _, name := range [...]string{
+				"x-codex-parent-thread-id",
+				"x-openai-subagent",
+				"x-openai-memgen-request",
+				"x-responsesapi-include-timing-metrics",
+			} {
+				if value := strings.TrimSpace(c.Request.Header.Get(name)); value != "" {
+					headers.Set(name, value)
+				}
+			}
+		}
 	}
 	// 真实 Codex 的 WS 握手同样携带会话级 x-codex-beta-features
 	// （client.rs build_websocket_headers 复用 build_responses_headers），
@@ -163,7 +177,8 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 	}
 
 	betaValue := openAIWSBetaV2Value
-	if decision.Transport == OpenAIUpstreamTransportResponsesWebsocket {
+	// sub2api-z: Codex OAuth/SetupToken 通道固定使用 V2 契约，绝不降级 V1
+	if (account == nil || !account.UsesOpenAICodexProtocol()) && decision.Transport == OpenAIUpstreamTransportResponsesWebsocket {
 		betaValue = openAIWSBetaV1Value
 	}
 	headers.Set("OpenAI-Beta", betaValue)
@@ -231,7 +246,37 @@ func (s *OpenAIGatewayService) buildOpenAIWSCreatePayload(reqBody map[string]any
 	if account != nil && account.UsesOpenAICodexProtocol() && !s.isOpenAIWSStoreRecoveryAllowed(account) {
 		payload["store"] = false
 	}
+	// sub2api-z: 官方 Codex WS ResponseCreateWsRequest 无顶层 instructions，下沉为首位 developer message
+	if account != nil && account.UsesOpenAICodexProtocol() {
+		prependCodexWSInstructionsItem(payload)
+	}
 	return payload
+}
+
+// sub2api-z: 将顶层 instructions 下沉为按官方 serde 顺序构造的首位 developer message
+func prependCodexWSInstructionsItem(payload map[string]any) {
+	instructions, ok := payload["instructions"].(string)
+	if !ok || strings.TrimSpace(instructions) == "" {
+		return
+	}
+	var item bytes.Buffer
+	item.WriteString(`{"type":"message","id":`)
+	item.WriteString(strconv.Quote(codexWSInstructionsItemID(instructions)))
+	item.WriteString(`,"role":"developer","content":[{"type":"input_text","text":`)
+	item.WriteString(strconv.Quote(instructions))
+	item.WriteString(`}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["model.base_instructions"]}}`)
+	raw := json.RawMessage(item.Bytes())
+	switch input := payload["input"].(type) {
+	case []any:
+		payload["input"] = append([]any{raw}, input...)
+	case []json.RawMessage:
+		payload["input"] = append([]json.RawMessage{raw}, input...)
+	case nil:
+		payload["input"] = []any{raw}
+	default:
+		return
+	}
+	delete(payload, "instructions")
 }
 
 func setOpenAIWSTurnMetadata(payload map[string]any, turnMetadata string) {

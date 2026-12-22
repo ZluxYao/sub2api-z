@@ -6,18 +6,24 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 )
 
+// sub2api-z: 常规 OAuth 刷新时对 accounts/check、subscriptions、settings 补全做 24 小时节流，
+// 降低每次刷票后连续调用 3 个 Web backend-api 端点的特征暴露（ExchangeCode 始终立即执行）。
+const openAIEnrichRefreshThrottleInterval = 24 * time.Hour
+
 // OpenAIOAuthService handles OpenAI OAuth authentication flows
 type OpenAIOAuthService struct {
 	sessionStore         *openai.SessionStore
 	proxyRepo            ProxyRepository
 	oauthClient          OpenAIOAuthClient
-	privacyClientFactory PrivacyClientFactory // 用于调用 chatgpt.com/backend-api（ImpersonateChrome）
+	privacyClientFactory PrivacyClientFactory // 用于调用 chatgpt.com/backend-api（Codex 设备 TLS 通道）
+	enrichThrottle       sync.Map             // key: chatgpt_account_id|chatgpt_user_id -> time.Time
 }
 
 // NewOpenAIOAuthService creates a new OpenAI OAuth service
@@ -127,6 +133,7 @@ type OpenAITokenInfo struct {
 	PlanType              string `json:"plan_type,omitempty"`
 	SubscriptionExpiresAt string `json:"subscription_expires_at,omitempty"`
 	PrivacyMode           string `json:"privacy_mode,omitempty"`
+	refreshedAt           time.Time
 }
 
 // ExchangeCode exchanges authorization code for tokens
@@ -203,6 +210,7 @@ func (s *OpenAIOAuthService) ExchangeCode(ctx context.Context, input *OpenAIExch
 	}
 
 	s.enrichTokenInfo(ctx, tokenInfo, proxyURL)
+	s.recordEnrichTokenInfo(tokenInfo)
 
 	return tokenInfo, nil
 }
@@ -236,6 +244,7 @@ func (s *OpenAIOAuthService) RefreshTokenWithClientID(ctx context.Context, refre
 		IDToken:      tokenResp.IDToken,
 		ExpiresIn:    int64(tokenResp.ExpiresIn),
 		ExpiresAt:    time.Now().Unix() + int64(tokenResp.ExpiresIn),
+		refreshedAt:  time.Now().UTC(),
 	}
 	if trimmed := strings.TrimSpace(clientID); trimmed != "" {
 		tokenInfo.ClientID = trimmed
@@ -249,9 +258,46 @@ func (s *OpenAIOAuthService) RefreshTokenWithClientID(ctx context.Context, refre
 		tokenInfo.PlanType = userInfo.PlanType
 	}
 
-	s.enrichTokenInfo(ctx, tokenInfo, proxyURL)
+	s.enrichTokenInfoForRefresh(ctx, tokenInfo, proxyURL)
 
 	return tokenInfo, nil
+}
+
+func openAIEnrichThrottleKey(tokenInfo *OpenAITokenInfo) string {
+	if tokenInfo == nil {
+		return ""
+	}
+	accountID := strings.TrimSpace(tokenInfo.ChatGPTAccountID)
+	userID := strings.TrimSpace(tokenInfo.ChatGPTUserID)
+	if accountID == "" && userID == "" {
+		return ""
+	}
+	return accountID + "|" + userID
+}
+
+func (s *OpenAIOAuthService) recordEnrichTokenInfo(tokenInfo *OpenAITokenInfo) {
+	if s == nil {
+		return
+	}
+	if key := openAIEnrichThrottleKey(tokenInfo); key != "" {
+		s.enrichThrottle.Store(key, time.Now())
+	}
+}
+
+func (s *OpenAIOAuthService) enrichTokenInfoForRefresh(ctx context.Context, tokenInfo *OpenAITokenInfo, proxyURL string) {
+	if s == nil || tokenInfo == nil {
+		return
+	}
+	key := openAIEnrichThrottleKey(tokenInfo)
+	if key != "" && strings.TrimSpace(tokenInfo.PlanType) != "" {
+		if raw, ok := s.enrichThrottle.Load(key); ok {
+			if last, ok := raw.(time.Time); ok && time.Since(last) < openAIEnrichRefreshThrottleInterval {
+				return
+			}
+		}
+	}
+	s.enrichTokenInfo(ctx, tokenInfo, proxyURL)
+	s.recordEnrichTokenInfo(tokenInfo)
 }
 
 // enrichTokenInfo 通过 ChatGPT backend-api 补全 tokenInfo 并设置隐私（best-effort）。
@@ -344,12 +390,10 @@ func (s *OpenAIOAuthService) RefreshAccountToken(ctx context.Context, account *A
 		return nil, infraerrors.New(http.StatusBadRequest, "OPENAI_OAUTH_INVALID_ACCOUNT_TYPE", "account is not an OAuth account")
 	}
 
-	var proxyURL string
-	if account.ProxyID != nil && s.proxyRepo != nil {
-		proxy, err := s.proxyRepo.GetByID(ctx, *account.ProxyID)
-		if err == nil && proxy != nil {
-			proxyURL = proxy.URL()
-		}
+	// sub2api-z: 绑定代理的 OpenAI OAuth 账号严格 Fail-Closed，代理失效时不静默退回宿主机直连
+	proxyURL, proxyErr := resolveOpenAIBoundProxyURL(ctx, account, s.proxyRepo)
+	if proxyErr != nil {
+		return nil, proxyErr
 	}
 
 	accessToken := account.GetCredential("access_token")
@@ -394,10 +438,36 @@ func (s *OpenAIOAuthService) RefreshAccountToken(ctx context.Context, account *A
 	return s.RefreshTokenWithClientID(ctx, refreshToken, proxyURL, clientID)
 }
 
+// sub2api-z: 刷新凭据落库后优雅退场该账号旧 Auth H2 连接池，对齐官方 Codex CLI 行为。
+type openAIAuthClientRetirer interface {
+	RetireAuthClient(ctx context.Context, refreshToken, clientID string)
+}
+
+func (s *OpenAIOAuthService) AuthCredentialsPersisted(ctx context.Context, previous *Account) {
+	if s == nil || previous == nil || s.oauthClient == nil {
+		return
+	}
+	retirer, ok := s.oauthClient.(openAIAuthClientRetirer)
+	if !ok {
+		return
+	}
+	if previous.Platform != PlatformOpenAI || previous.Type != AccountTypeOAuth {
+		return
+	}
+	retireCtx := openai.WithCodexAuthAccount(context.WithoutCancel(ctx), previous.ID)
+	if profile, ok := resolveCodexDeviceProfile(previous); ok {
+		retireCtx = openai.WithCodexClientUserAgent(retireCtx, profile.UserAgent)
+	}
+	retirer.RetireAuthClient(retireCtx, previous.GetOpenAIRefreshToken(), previous.GetCredential("client_id"))
+}
+
 // BuildAccountCredentials builds credentials map from token info
 func (s *OpenAIOAuthService) BuildAccountCredentials(tokenInfo *OpenAITokenInfo) map[string]any {
 	creds := map[string]any{
 		"access_token": tokenInfo.AccessToken,
+	}
+	if strings.TrimSpace(tokenInfo.AccessToken) != "" && !tokenInfo.refreshedAt.IsZero() {
+		creds["last_refresh"] = tokenInfo.refreshedAt.Format(time.RFC3339Nano)
 	}
 	if tokenInfo.ExpiresAt > 0 {
 		creds["expires_at"] = time.Unix(tokenInfo.ExpiresAt, 0).Format(time.RFC3339)

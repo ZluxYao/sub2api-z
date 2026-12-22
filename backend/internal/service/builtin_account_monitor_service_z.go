@@ -3,6 +3,8 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -214,24 +216,54 @@ func (s *BuiltinAccountMonitorService) doNativeOAuthProbe(
 	if instr == "" {
 		instr = openai.DefaultInstructions
 	}
+	now := time.Now()
+	probeSessionID := newCodexProbeUUIDv7(now)
+	probeTurnID := newCodexProbeUUIDv7(now)
 	payload := map[string]any{
 		"model":        upstreamModel,
 		"stream":       true,
 		"store":        false,
 		"instructions": instr,
-		"input": []map[string]any{
-			{
+		"input": []any{
+			map[string]any{
+				"type": "message",
 				"role": "user",
-				"content": []map[string]any{
-					{"type": "input_text", "text": prompt},
+				"content": []any{
+					map[string]any{"type": "input_text", "text": prompt},
 				},
 			},
 		},
+		"prompt_cache_key": probeSessionID,
 	}
 	if effort := strings.TrimSpace(reasoning); effort != "" {
 		payload["reasoning"] = map[string]any{"effort": effort}
 	}
-	bodyBytes, err := json.Marshal(payload)
+
+	// sub2api-z: 内置探针完全对齐官方 Codex CLI HTTP /responses 形态：
+	// 执行非原生请求合成（将 base instructions 与探针指令下沉到 input developer message）、
+	// 注入一致的 UUIDv7 session/thread/window/turn-metadata 与账号级 installation_id、
+	// 移除 HTTP 非法的 OpenAI-Beta 头，并按 Rust serde 序与 HashMap 抖动序列化。
+	codexOAuth := isCodexOAuthAccount(account)
+	synthesized := false
+	if codexOAuth && s.openAIGateway != nil && s.openAIGateway.codexFullSynthesisEnabled() {
+		deviceProfile, _ := codexDeviceProfileForRequest(account)
+		wireVersion := CodexCanonicalClientVersion()
+		wireProfile, _ := resolveCodexWireProfile(wireVersion, codexWireProfileModeAuto)
+		synthOpts := codexSynthOptions{
+			WireProfile:    wireProfile,
+			WireVersion:    wireVersion,
+			Device:         deviceProfile,
+			TurnID:         probeTurnID,
+			TurnStartedMs:  now.UnixMilli(),
+			Now:            now,
+			Strict:         s.openAIGateway.cfg != nil && s.openAIGateway.cfg.Gateway.CodexWire.Strict,
+			OfficialClient: false,
+		}
+		if result, synthErr := synthesizeCodexOAuthRequest(payload, account, upstreamModel, synthOpts); synthErr == nil && result.Modified {
+			synthesized = true
+		}
+	}
+	bodyBytes, err := marshalOpenAIUpstreamJSON(payload)
 	if err != nil {
 		return nil, fmt.Errorf("marshal probe payload: %w", err)
 	}
@@ -240,30 +272,62 @@ func (s *BuiltinAccountMonitorService) doNativeOAuthProbe(
 	if err != nil {
 		return nil, fmt.Errorf("create probe request: %w", err)
 	}
-	req.GetBody = func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(bodyBytes)), nil
-	}
+	setProbeRequestBody(req, bodyBytes)
 	req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
 	req.Host = "chatgpt.com"
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+authToken)
 	req.Header.Set("Accept", "text/event-stream")
-	req.Header.Set("OpenAI-Beta", "responses=experimental")
+	req.Header.Set("session-id", probeSessionID)
+	req.Header.Set("thread-id", probeSessionID)
+	req.Header.Set("x-client-request-id", probeSessionID)
+	req.Header.Set("x-codex-window-id", probeSessionID+":0")
 
 	canonical := resolveCodexOutboundIdentity("")
-	req.Header.Set("Originator", canonical.originator)
+	req.Header.Set("originator", canonical.originator)
 	if customUA := strings.TrimSpace(account.GetOpenAIUserAgent()); customUA != "" {
-		req.Header.Set("User-Agent", customUA)
+		req.Header.Set("user-agent", customUA)
 	} else {
-		req.Header.Set("User-Agent", canonical.userAgent)
+		req.Header.Set("user-agent", canonical.userAgent)
 	}
 	setOpenAIChatGPTAccountHeaders(req.Header, account)
-	enforceCodexIdentityHeadersWithUA(req.Header, account.GetOpenAIUserAgent())
+	applyCodexFingerprintConvergenceHeaders(nil, account, req.Header)
+	applyCodexDeviceWireProfile(nil, account, req.Header, false)
+	overrideUA := account.GetOpenAIUserAgent()
+	if s.openAIGateway != nil {
+		overrideUA = s.openAIGateway.codexIdentityOverrideUA(account)
+	}
+	enforceCodexIdentityHeadersWithUA(req.Header, overrideUA)
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
+	applyOpenAICodexBetaFeatures(nil, account, req.Header)
+	setOpenAICodexRoutingHintFromBody(req.Header, account, bodyBytes)
 
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+	if codexOAuth {
+		if updated, metaErr := applyCodexRequestMetadata(req, bodyBytes, account, false); metaErr == nil {
+			bodyBytes = updated
+		}
+		if updated, wireErr := applyCodexHTTPWireMetadata(req, bodyBytes, account); wireErr == nil {
+			bodyBytes = updated
+		}
+		if synthesized {
+			if reordered, changed := reorderCodexRequestTopLevelJSON(bodyBytes); changed {
+				bodyBytes = reordered
+				setProbeRequestBody(req, bodyBytes)
+			}
+		}
+		if s.openAIGateway == nil || s.openAIGateway.codexMapOrderJitterEnabled() {
+			if reordered, changed := reorderCodexClientMetadataJSON(bodyBytes); changed {
+				bodyBytes = reordered
+				setProbeRequestBody(req, bodyBytes)
+			}
+		}
+		copyCodexResponseExclusions(nil, account, req.Header)
+		projectCodexOutboundHeaders(req.Header, false)
+	}
+
+	proxyURL, proxyErr := resolveOpenAIBoundProxyURL(ctx, account, nil)
+	if proxyErr != nil {
+		return nil, proxyErr
 	}
 
 	var resp *http.Response
@@ -282,6 +346,33 @@ func (s *BuiltinAccountMonitorService) doNativeOAuthProbe(
 		_ = s.accountRepo.UpdateExtra(ctx, account.ID, updates)
 	}
 	return resp, nil
+}
+
+func setProbeRequestBody(req *http.Request, body []byte) {
+	if req == nil {
+		return
+	}
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	req.ContentLength = int64(len(body))
+	req.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(body)), nil
+	}
+}
+
+func newCodexProbeUUIDv7(now time.Time) string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	ms := uint64(now.UnixMilli())
+	var ts [8]byte
+	binary.BigEndian.PutUint64(ts[:], ms)
+	copy(b[0:6], ts[2:8])
+	b[6] = (b[6] & 0x0f) | 0x70 // version 7
+	b[8] = (b[8] & 0x3f) | 0x80 // RFC 9562 variant 10
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 func (s *BuiltinAccountMonitorService) loadOrSeedConfig(ctx context.Context) ([]byte, error) {

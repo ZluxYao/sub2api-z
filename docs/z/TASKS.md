@@ -9,10 +9,10 @@
 
 ## 1. 当前快照
 
-- **所在分支**：`main-z`（当前版本 `v0.2.32-z.13`）
+- **所在分支**：`main-z`（当前版本 `v0.2.32-z.14`）
 - **官方基线**：`v0.2.32`（commit `998890b2d`）
 - **远端配置**：`origin` 已绑定 `https://github.com/ZluxYao/sub2api-z.git`；`upstream` 已绑定 `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推）
-- **当前阶段**：已同步合并官方 `v0.2.32` 主线并推送发版 `v0.2.32-z.13`
+- **当前阶段**：已完成 Z-08 指纹加固及 4 项线协议/并发子代理接线补全并推送发版 `v0.2.32-z.14`
 
 ---
 
@@ -34,12 +34,15 @@
 - [x] **2026-12-22 · `v0.2.31-z.12` 企微领导版精简日报 + 真实报错 Top 3 + 防保存误发 + 内置中文字体**：彻底移除邮箱与账号名、聚合 `ops_error_logs` 真实报错内容、引入 `armed_at` + 15 分钟窗防止保存后立即补发、内置 67 KB SIL OFL Noto Sans SC 子集保证 Linux 无需装字体即可渲染高清中文全景图，已推送发版。
 - [x] **2026-12-23 · `v0.2.31-z.13` 企微 7 天额度容量 + 三模版自定义 + 全景图产额与午夜刻度修复**：1:1 复刻「账号检测」顶部 4 项 7 天额度、新增「精简版 / 详细版 / 自定义」模版编排与点击插变量、修复 `RollupDailyStats` 时区与历史日产额过滤及午夜日期刻度偏移，已推送发版。
 - [x] **2026-12-23 · `v0.2.32-z.13` 合并官方 `v0.2.32` 主线并发版**：快进 `main` 至 `upstream/main`（`998890b2d`）并合并入 `main-z`（仅 `VERSION` 冲突，无新 SQL 迁移撞号，10 个重叠文件全部自动合并并通过语义复核），按新约定保持 `-z.13` 不变发版 `v0.2.32-z.13`。
+- [x] **2026-12-23 · `v0.2.32-z.14`（Z-08 Codex 指纹加固 + 4 项接线缺口补全）**：落地 Privacy 去 `req/v3` UA + 24h 节流、内置探针 HTTP 形态对齐、WS v2/Ingress/Passthrough 线协议收口（移除握手头 `x-codex-turn-state` 迁入帧内 `client_metadata`）、补齐 `guardOpenAICodexTurnStatePayload` 3 处跨号守卫、补齐 WS passthrough/bridge/`models` 绑定代理 Fail-Closed、同步 `openai_ws_execution_scope.go`、补齐 `refresh_reason` 与 `RetireAuthClient`、封堵内置旧 OAuth 路由；单元测试、`go vet` 与 `-tags embed` 一体构建通过，已推送发版 `v0.2.32-z.14`。
+- [x] **2026-12-23 · Codex 指纹、会话与并发子代理八方静态对比咨询**：只读对比 `codex-rs`、官方 `sub2api`、`sub2api-z`、`sub2api-zuchengchen`、`sub2api-ranxi2001`、`vm2api`、朋友的 `rust-g` 与 `codex-proxy-rs`，并查验 `0.166.0` 真机抓包黄金库确认 `x-codex-installation-id` 为 `0.166.0` 之后新增的请求头（当前锁定 `0.166.0` 期间保持剥离，未来升级新版 CLI 黄金版本库时一并放行）。
 
 ---
 
 ## 3. 进行中 / 下一步待办
 
-- [ ] **上线实测 `v0.2.32-z.13`**：升级线上服务至 `v0.2.32-z.13`；如尚未在 `v0.2.31-z.13` 同步过历史日汇总，升级后在「账号生命周期」点一次「同步」重算历史日汇总并核对全景图、企微日报与官方 `v0.2.32` 新能力。
+- [ ] **未来升级新版 Codex CLI 黄金版本库（超过 `0.166.0`）时必做**：在 Ubuntu 实机录齐新版 CLI 黄金包后，将 `x-codex-installation-id` 移出 `codexHTTPNonOfficialHeaders`/`codexWSNonOfficialHeaders` 并按新版 `codex-rs` 规则在 OpenAI 官方域名 HTTP/WS 头上发送。
+- [ ] **后续备选（P2 进阶）**：按 `account_id` 严格隔离的轻量 Cloudflare/OpenAI 基础设施 Cookie Jar（对齐官方 `codex-rs` `__cf_bm`/`__cflb`/`__oailb`/`cf_clearance` 路由亲和），以及按需评估默认开启 HTTP `zstd` 请求体压缩。
 - [ ] **后续备选**：收编 `/zlux/test` 账号资产台账（加密保管邮箱/密码/2FA/GPT 凭据/卡号并与账号生命周期自动关联）。
 
 ---

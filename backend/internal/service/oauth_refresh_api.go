@@ -279,11 +279,21 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 		// The upstream rotation is irreversible. Cancellation of optional
 		// enrichment must not discard its result or cause an old-token retry.
 		durableAccount, applied, persistErr := persistOpenAIRefreshCredentials(ctx, api.accountRepo, attemptedAccount, newCredentials)
-		if applied && api.tokenCache != nil {
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultRefreshPostPersistCleanupTimeout)
-			defer cancel()
-			if err := api.tokenCache.DeleteAccessToken(cleanupCtx, cacheKey); err != nil {
-				slog.Warn("oauth_refresh_post_persist_cache_delete_failed", "account_id", account.ID, "error", err)
+		if applied {
+			// sub2api-z: OpenAI 刷新落库后通知执行器优雅退场旧 Auth H2 连接池
+			if publisher, ok := executor.(interface {
+				AuthCredentialsPersisted(context.Context, *Account)
+			}); ok {
+				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultRefreshPostPersistCleanupTimeout)
+				publisher.AuthCredentialsPersisted(cleanupCtx, attemptedAccount)
+				cancel()
+			}
+			if api.tokenCache != nil {
+				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultRefreshPostPersistCleanupTimeout)
+				defer cancel()
+				if err := api.tokenCache.DeleteAccessToken(cleanupCtx, cacheKey); err != nil {
+					slog.Warn("oauth_refresh_post_persist_cache_delete_failed", "account_id", account.ID, "error", err)
+				}
 			}
 		}
 		if persistErr != nil {

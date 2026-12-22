@@ -586,21 +586,12 @@ func (s *OpenAIQuotaService) prepareUpstreamCall(ctx context.Context, accountID 
 	}
 	fedRAMP = account.IsChatGPTAccountFedRAMP()
 
-	// account.Proxy is eager-loaded by accountRepo.GetByID (see
-	// repository.accountsToService), so we can read the proxy URL directly
-	// instead of round-tripping the DB again. Fall back to proxyRepo only
-	// when Proxy isn't pre-populated (defensive — e.g. callers that built
-	// the Account by hand).
-	if account.ProxyID != nil {
-		switch {
-		case account.Proxy != nil:
-			proxyURL = account.Proxy.URL()
-		case s.proxyRepo != nil:
-			if proxy, perr := s.proxyRepo.GetByID(ctx, *account.ProxyID); perr == nil && proxy != nil {
-				proxyURL = proxy.URL()
-			}
-		}
+	// sub2api-z: 绑定代理的 OpenAI OAuth 账号严格 Fail-Closed，代理失效时不静默退回宿主机直连
+	resolvedProxyURL, proxyErr := resolveOpenAIBoundProxyURL(ctx, account, s.proxyRepo)
+	if proxyErr != nil {
+		return "", "", "", false, proxyErr
 	}
+	proxyURL = resolvedProxyURL
 
 	return accessToken, chatGPTAccountID, proxyURL, fedRAMP, nil
 }

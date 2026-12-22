@@ -97,6 +97,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	if err := validateOpenAIWSBearerToken(account, token); err != nil {
 		return err
 	}
+	// sub2api-z: 官方 Codex WS 永不在 Upgrade 握手头发送 x-codex-turn-state，统一迁入帧内 client_metadata 并做跨号归属守卫
+	nativeTurnState := account.UsesOpenAICodexProtocol() || (c != nil && openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator")))
 
 	// 预取一次 OpenAI Fast Policy settings，绑定到 ctx，让该 WS session
 	// 内所有帧的 evaluateOpenAIFastPolicy 调用复用同一份快照，避免每帧
@@ -967,6 +969,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	if buildHdrErr != nil {
 		return fmt.Errorf("build ws headers: %w", buildHdrErr)
 	}
+	if nativeTurnState {
+		wsHeaders.Del(openAIWSTurnStateHeader)
+	}
 	baseAcquireReq := openAIWSAcquireRequest{
 		Account: account,
 		WSURL:   wsURL,
@@ -974,12 +979,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		HeadersFactory: func(factoryCtx context.Context, headers http.Header) (http.Header, error) {
 			return s.refreshOpenAIAgentIdentityHeaders(factoryCtx, account, headers)
 		},
-		ProxyURL: func() string {
-			if account.ProxyID != nil && account.Proxy != nil {
-				return account.Proxy.URL()
-			}
-			return ""
-		}(),
+		// sub2api-z: 绑定代理 OpenAI OAuth 账号严格 Fail-Closed
+		ProxyURL:     account.BoundOpenAIProxyURL(),
 		ForceNewConn: false,
 	}
 	pool := s.getOpenAIWSConnPool()
@@ -1115,7 +1116,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if updatedHeaders == nil {
 				updatedHeaders = make(http.Header)
 			}
-			updatedHeaders.Set(openAIWSTurnStateHeader, handshakeTurnState)
+			if nativeTurnState {
+				updatedHeaders.Del(openAIWSTurnStateHeader)
+			} else {
+				updatedHeaders.Set(openAIWSTurnStateHeader, handshakeTurnState)
+			}
 			baseAcquireReq.Headers = updatedHeaders
 		}
 		logOpenAIWSModeInfo(
@@ -1139,6 +1144,14 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		responseModelObserver := &upstreamResponseModelObserver{}
 		if lease == nil {
 			return nil, errors.New("upstream websocket lease is nil")
+		}
+		if nativeTurnState {
+			var stateErr error
+			payload, stateErr = s.applyOpenAIWSNativeTurnStateForAccount(c, account, payload, turnState)
+			if stateErr != nil {
+				return nil, wrapOpenAIWSIngressTurnError("apply_turn_state", stateErr, false)
+			}
+			payloadBytes = len(payload)
 		}
 		turnStart := time.Now()
 		wroteDownstream := false
@@ -2210,6 +2223,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if updHdrErr != nil {
 				logOpenAIWSModeInfo("ingress_ws_update_headers_failed account_id=%d err=%v", account.ID, updHdrErr)
 			} else {
+				if nativeTurnState {
+					updatedHeaders.Del(openAIWSTurnStateHeader)
+				}
 				baseAcquireReq.Headers = updatedHeaders
 			}
 		}
