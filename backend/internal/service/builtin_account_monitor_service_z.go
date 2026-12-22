@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/builtinmonitor"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 )
 
 // sub2api-z: 原生内置版 account-monitor 宿主桥接服务。
@@ -574,4 +578,348 @@ func (s *BuiltinAccountMonitorService) handleStateSynced(snapshots []builtinmoni
 			}
 		}
 	}
+}
+
+// ComputePoolQuotaSummary replicates builtinmonitor's quota-stats.js + concurrency.js
+// normal-channel 7-day quota calculation in Go so WeCom daily reports match the header bar 1:1.
+func (s *BuiltinAccountMonitorService) ComputePoolQuotaSummary(ctx context.Context) *WeComPoolQuotaSummary {
+	if s == nil || s.engine == nil || s.accountRepo == nil {
+		return nil
+	}
+	snap := s.engine.ExportQuotaConfigSnapshot()
+	if !snap.Configured {
+		return nil
+	}
+	accounts, err := s.accountRepo.ListByPlatform(ctx, PlatformOpenAI)
+	if err != nil || len(accounts) == 0 {
+		return nil
+	}
+
+	// Read ops advanced settings defaults (openai_account_quota_auto_pause) matching standalone.js.
+	var defaultThresh5h, defaultThresh7d float64
+	hasDefaults := false
+	if s.settingService != nil && s.settingService.settingRepo != nil {
+		if raw, err := s.settingService.settingRepo.GetValue(ctx, SettingKeyOpsAdvancedSettings); err == nil && strings.TrimSpace(raw) != "" {
+			var parsed struct {
+				OpenAIAutoPause *struct {
+					DefaultThreshold5h float64 `json:"default_threshold_5h"`
+					DefaultThreshold7d float64 `json:"default_threshold_7d"`
+				} `json:"openai_account_quota_auto_pause"`
+			}
+			if json.Unmarshal([]byte(raw), &parsed) == nil && parsed.OpenAIAutoPause != nil {
+				defaultThresh5h = parsed.OpenAIAutoPause.DefaultThreshold5h
+				defaultThresh7d = parsed.OpenAIAutoPause.DefaultThreshold7d
+				hasDefaults = true
+			}
+		}
+	}
+
+	now := time.Now().UTC()
+	type candidate struct {
+		acc   Account
+		tier  string
+		used  float64
+		limit float64
+		avail bool
+	}
+	normalCandidates := make([]candidate, 0, len(accounts))
+	normalIDs := make([]int64, 0, len(accounts))
+	for i := range accounts {
+		a := accounts[i]
+		if a.Platform != PlatformOpenAI || a.Type != AccountTypeOAuth || a.IsShadow() {
+			continue
+		}
+		ch := resolveMonitorQuotaChannel(snap, &a)
+		if ch != "0" {
+			continue
+		}
+		tier := ExtractAccountLifecyclePlan(&a)
+		used7d := monitorCodexUtilization(a.Extra, "7d", now)
+		used5h := monitorCodexUtilization(a.Extra, "5h", now)
+		limit7d := monitorSevenDayLimit(a.Extra, hasDefaults, defaultThresh7d)
+		avail := monitorAccountAvailable(&a, used5h, used7d, hasDefaults, defaultThresh5h, defaultThresh7d, now)
+		normalCandidates = append(normalCandidates, candidate{
+			acc:   a,
+			tier:  tier,
+			used:  used7d,
+			limit: limit7d,
+			avail: avail,
+		})
+		normalIDs = append(normalIDs, a.ID)
+	}
+
+	// Optional 7-day rolling cost estimate when quota_stats.estimate is enabled.
+	sevenDayCost := map[int64]float64{}
+	if snap.Estimate && len(normalIDs) > 0 && s.lifecycleService != nil && s.lifecycleService.usageLogRepo != nil {
+		if batchReader, ok := s.lifecycleService.usageLogRepo.(interface {
+			GetAccountWindowStatsBatch(ctx context.Context, accountIDs []int64, startTime time.Time) (map[int64]*usagestats.AccountStats, error)
+		}); ok {
+			if statsMap, err := batchReader.GetAccountWindowStatsBatch(ctx, normalIDs, now.Add(-7*24*time.Hour)); err == nil {
+				for id, st := range statsMap {
+					if st != nil && st.Cost > 0 {
+						sevenDayCost[id] = st.Cost
+					}
+				}
+			}
+		}
+	}
+
+	out := &WeComPoolQuotaSummary{
+		UseLimit:           snap.UseLimit,
+		NormalChannelTotal: len(normalCandidates),
+	}
+	for _, c := range normalCandidates {
+		capUSD := snap.PlanQuota[c.tier]
+		if snap.Estimate && c.used > 0.03 {
+			if cost := sevenDayCost[c.acc.ID]; cost > 0 {
+				capUSD = cost / c.used
+			}
+		}
+		if capUSD <= 0 {
+			continue
+		}
+		out.PricedCount++
+		out.MaxUnlimited += capUSD
+		usedClamped := math.Min(1, math.Max(0, c.used))
+		ceiling := 1.0
+		if snap.UseLimit {
+			if !c.avail {
+				ceiling = 0
+			} else {
+				ceiling = math.Min(1, math.Max(0, c.limit))
+			}
+		}
+		out.RemainingLimited += capUSD * math.Max(0, ceiling-usedClamped)
+		out.RemainingUnlimited += capUSD * math.Max(0, 1-usedClamped)
+		limFactor := 1.0
+		if snap.UseLimit && c.limit > 0 {
+			limFactor = math.Min(1, c.limit)
+		}
+		out.MaxLimited += capUSD * limFactor
+	}
+	if out.PricedCount == 0 {
+		return nil
+	}
+	return out
+}
+
+func resolveMonitorQuotaChannel(snap builtinmonitor.BuiltinQuotaConfigSnapshot, a *Account) string {
+	if a == nil {
+		return ""
+	}
+	if snap.StatusMode {
+		return snap.StatusChannels[a.ID]
+	}
+	healthy := snap.AccountHealthyGroups[strconv.FormatInt(a.ID, 10)]
+	hasGroup := func(gid int64) bool {
+		return gid > 0 && slices.Contains(a.GroupIDs, gid)
+	}
+	g0, g1, g2 := snap.NamingChannels["0"], snap.NamingChannels["1"], snap.NamingChannels["2"]
+	has0, has1, has2 := hasGroup(g0), hasGroup(g1), hasGroup(g2)
+	if len(healthy) > 0 {
+		if (has1 && has2) || (has1 && has0) || (has2 && has0) {
+			return ""
+		}
+		if has1 {
+			return "1"
+		}
+		if has2 {
+			return "2"
+		}
+		if has0 {
+			return "0"
+		}
+		for _, hid := range healthy {
+			if hasGroup(hid) {
+				return "0"
+			}
+		}
+		return ""
+	}
+	matches := 0
+	matched := ""
+	for code, gid := range snap.NamingChannels {
+		if hasGroup(gid) {
+			matches++
+			matched = code
+		}
+	}
+	if matches == 1 {
+		return matched
+	}
+	return ""
+}
+
+func monitorExtraFloat(extra map[string]any, key string) float64 {
+	if len(extra) == 0 {
+		return 0
+	}
+	switch v := extra[key].(type) {
+	case float64:
+		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+			return v
+		}
+	case int:
+		return float64(v)
+	case int64:
+		return float64(v)
+	case json.Number:
+		if f, err := v.Float64(); err == nil {
+			return f
+		}
+	case string:
+		if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return f
+		}
+	}
+	return 0
+}
+
+func monitorExtraBool(extra map[string]any, key string) bool {
+	if len(extra) == 0 {
+		return false
+	}
+	switch v := extra[key].(type) {
+	case bool:
+		return v
+	case float64:
+		return v != 0
+	case int:
+		return v != 0
+	case string:
+		switch strings.TrimSpace(strings.ToLower(v)) {
+		case "1", "t", "true":
+			return true
+		}
+	}
+	return false
+}
+
+func monitorExtraTime(extra map[string]any, key string) time.Time {
+	if len(extra) == 0 {
+		return time.Time{}
+	}
+	raw, ok := extra[key].(string)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return time.Time{}
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05"} {
+		if t, err := time.Parse(layout, strings.TrimSpace(raw)); err == nil {
+			return t.UTC()
+		}
+	}
+	return time.Time{}
+}
+
+func monitorCodexUtilization(extra map[string]any, window string, now time.Time) float64 {
+	used := monitorExtraFloat(extra, "codex_"+window+"_used_percent")
+	if used <= 0 {
+		return 0
+	}
+	updated := monitorExtraTime(extra, "codex_usage_updated_at")
+	reset := monitorExtraTime(extra, "codex_"+window+"_reset_at")
+	secs := int64(monitorExtraFloat(extra, "codex_"+window+"_reset_after_seconds"))
+	if reset.IsZero() && secs > 0 && !updated.IsZero() {
+		reset = updated.Add(time.Duration(secs) * time.Second)
+	}
+	if !reset.IsZero() && !reset.After(now) {
+		return 0
+	}
+	if reset.IsZero() && !updated.IsZero() && now.Sub(updated) >= 2*time.Hour {
+		return 0
+	}
+	return used / 100.0
+}
+
+func monitorClampThresh(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func monitorSevenDayLimit(extra map[string]any, hasDefaults bool, default7d float64) float64 {
+	if monitorExtraBool(extra, "auto_pause_7d_disabled") {
+		return 1
+	}
+	if own := monitorClampThresh(monitorExtraFloat(extra, "auto_pause_7d_threshold")); own > 0 {
+		return own
+	}
+	if !hasDefaults {
+		return 1
+	}
+	if def := monitorClampThresh(default7d); def > 0 {
+		return def
+	}
+	return 1
+}
+
+func monitorAccountAvailable(a *Account, used5h, used7d float64, hasDefaults bool, default5h, default7d float64, now time.Time) bool {
+	if a == nil || a.Status != StatusActive || !a.Schedulable {
+		return false
+	}
+	if a.RateLimitResetAt != nil && a.RateLimitResetAt.After(now) {
+		return false
+	}
+	if a.OverloadUntil != nil && a.OverloadUntil.After(now) {
+		return false
+	}
+	if a.TempUnschedulableUntil != nil && a.TempUnschedulableUntil.After(now) {
+		return false
+	}
+	if a.AutoPauseOnExpired && a.ExpiresAt != nil && !a.ExpiresAt.After(now) {
+		return false
+	}
+	// Check 5h / 7d auto-pause quota thresholds (matching concurrency.js quotaState)
+	reached := false
+	unknown := false
+	for _, w := range []struct {
+		name string
+		used float64
+		def  float64
+	}{
+		{"5h", used5h, default5h},
+		{"7d", used7d, default7d},
+	} {
+		if w.used <= 0 || monitorExtraBool(a.Extra, "auto_pause_"+w.name+"_disabled") {
+			continue
+		}
+		own := monitorClampThresh(monitorExtraFloat(a.Extra, "auto_pause_"+w.name+"_threshold"))
+		if own == 0 && !hasDefaults {
+			unknown = true
+			continue
+		}
+		lim := own
+		if lim == 0 {
+			lim = monitorClampThresh(w.def)
+		}
+		if lim > 0 && w.used >= lim {
+			reached = true
+		}
+	}
+	if monitorExtraBool(a.Extra, "auto_reset_credit_enabled") {
+		for _, w := range []struct {
+			name string
+			used float64
+		}{{"5h", used5h}, {"7d", used7d}} {
+			raw := monitorExtraFloat(a.Extra, "auto_reset_credit_"+w.name+"_threshold")
+			lim := 1.0
+			if raw >= 0.001 && raw <= 1 {
+				lim = raw
+			}
+			if w.used >= lim {
+				return false
+			}
+		}
+		if credit, ok := a.Extra["codex_auto_reset_credit_state"].(map[string]any); ok {
+			checked := monitorExtraTime(credit, "checked_at")
+			if st, _ := credit["status"].(string); st == "available" && monitorExtraFloat(credit, "available_count") > 0 && !checked.IsZero() && now.Sub(checked) < 10*time.Minute {
+				return true
+			}
+		}
+	}
+	return !reached && !unknown
 }

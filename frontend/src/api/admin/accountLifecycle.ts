@@ -304,6 +304,14 @@ export interface WeComDailyReportStatus {
   last_error: string
 }
 
+export interface WeComTemplateVarMeta {
+  key: string
+  label: string
+  category: 'output' | 'pool' | 'quota' | 'alerts' | string
+}
+
+export type WeComReportMode = 'executive' | 'ops_detail' | 'custom'
+
 export interface WeComDailyReportConfigView {
   enabled: boolean
   has_webhook: boolean
@@ -312,9 +320,14 @@ export interface WeComDailyReportConfigView {
   expiring_days: number
   upgrade_streak_days: number
   include_panorama?: boolean
+  report_mode?: WeComReportMode
+  custom_template?: string
   status: WeComDailyReportStatus
   preview_markdown: string
   preview_date: string
+  template_vars?: Record<string, string>
+  template_presets?: Record<string, string>
+  available_vars?: WeComTemplateVarMeta[]
 }
 
 export interface UpdateWeComDailyReportPayload {
@@ -325,6 +338,8 @@ export interface UpdateWeComDailyReportPayload {
   expiring_days?: number
   upgrade_streak_days?: number
   include_panorama?: boolean
+  report_mode?: WeComReportMode
+  custom_template?: string
 }
 
 export interface AccountLifecyclePanoramaAccount {
@@ -434,6 +449,8 @@ export async function testWeComReport(payload?: {
   expiring_days?: number
   upgrade_streak_days?: number
   include_panorama?: boolean
+  report_mode?: WeComReportMode
+  custom_template?: string
 }): Promise<{ sent: boolean; markdown: string }> {
   const { data } = await apiClient.post('/admin/account-lifecycle/wecom-report/test', payload || {})
   return data

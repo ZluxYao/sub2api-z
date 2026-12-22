@@ -520,13 +520,17 @@ func (r *accountLifecycleRepository) RollupDailyStats(ctx context.Context, since
 		return nil
 	}
 
-	var args []any
+	tzName := strings.TrimSpace(timezone.Name())
+	if tzName == "" || strings.EqualFold(tzName, "Local") {
+		tzName = "Asia/Shanghai"
+	}
+	args := []any{tzName}
 	usageWhere := ""
 	errWhere := "WHERE account_id IS NOT NULL AND " + accountUpstreamErrorPredicate
 	if since != nil {
 		args = append(args, *since)
-		usageWhere = "WHERE created_at >= $1"
-		errWhere += " AND created_at >= $1"
+		usageWhere = "WHERE created_at >= $2"
+		errWhere += " AND created_at >= $2"
 	}
 
 	updateClause := `
@@ -584,7 +588,7 @@ func (r *accountLifecycleRepository) RollupDailyStats(ctx context.Context, since
 		WITH u AS (
 			SELECT
 				account_id,
-				TO_CHAR(created_at, 'YYYY-MM-DD')::date AS stat_date,
+				TO_CHAR(created_at AT TIME ZONE $1, 'YYYY-MM-DD')::date AS stat_date,
 				COUNT(*) AS success_requests,
 				COALESCE(SUM(input_tokens), 0) AS input_tokens,
 				COALESCE(SUM(output_tokens), 0) AS output_tokens,
@@ -606,7 +610,7 @@ func (r *accountLifecycleRepository) RollupDailyStats(ctx context.Context, since
 		e AS (
 			SELECT
 				account_id,
-				TO_CHAR(created_at, 'YYYY-MM-DD')::date AS stat_date,
+				TO_CHAR(created_at AT TIME ZONE $1, 'YYYY-MM-DD')::date AS stat_date,
 				COUNT(*) AS error_total,
 				COUNT(CASE WHEN COALESCE(NULLIF(upstream_status_code, 0), status_code) = 401 THEN 1 END) AS error_401,
 				COUNT(CASE WHEN COALESCE(NULLIF(upstream_status_code, 0), status_code) = 403 THEN 1 END) AS error_403,
@@ -2602,7 +2606,10 @@ func (r *accountLifecycleRepository) GetPanoramaData(ctx context.Context, days i
 		}
 	}
 
-	// 2. Load daily total standard cost across paid active accounts in the window.
+	// 2. Load daily total standard cost across ALL paid-history OAuth accounts in the window
+	// (including accounts that were paid earlier in the 30d window and later expired/archived,
+	// so historical daily output does not artificially drop to $0 on earlier dates).
+	const paidHistoryCostWhere = `(p.account_type <> 'apikey' AND (p.plan_type IN ('go','plus','team','pro100','pro200','pro500','enterprise','edu') OR p.lifecycle_stage = 'archived' OR COALESCE(jsonb_array_length(p.external_meta->'plan_history'), 0) > 1))`
 	dailyCosts := make([]service.AccountLifecyclePanoramaDailyCost, 0, days)
 	if costRows, cErr := r.db.QueryContext(ctx, `
 		SELECT
@@ -2610,9 +2617,8 @@ func (r *accountLifecycleRepository) GetPanoramaData(ctx context.Context, days i
 			COALESCE(SUM(d.standard_cost), 0)::double precision
 		FROM account_lifecycle_daily_stats d
 		JOIN account_lifecycle_profiles p ON p.account_id = d.account_id
-		LEFT JOIN accounts a ON a.id = p.account_id
 		WHERE d.stat_date >= $1::date AND d.stat_date <= $2::date
-		  AND `+paidActiveWhere+`
+		  AND `+paidHistoryCostWhere+`
 		GROUP BY d.stat_date
 		ORDER BY d.stat_date ASC
 	`, startDateStr, endDateStr); cErr == nil {

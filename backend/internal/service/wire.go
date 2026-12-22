@@ -519,6 +519,9 @@ func ProvideAccountMonitorService(
 	svc.SetLegacyPluginSource(pluginManager)
 	builtin := NewBuiltinAccountMonitorService(repo, pluginManager, lifecycleService, settingService, userService, authService, cfg)
 	builtin.SetNativeOAuthTransport(accountRepo, httpUpstream, openAIGateway, openAITokenProvider)
+	if lifecycleService != nil {
+		lifecycleService.SetQuotaSummaryProvider(builtin.ComputePoolQuotaSummary)
+	}
 	svc.SetBuiltinMonitor(builtin)
 	svc.Start()
 	return svc

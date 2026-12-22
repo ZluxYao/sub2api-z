@@ -261,7 +261,7 @@
                     stroke-opacity="0.8"
                     stroke-width="1"
                   >
-                    <title>{{ bar.label }} · ${{ bar.cost.toFixed(2) }}</title>
+                    <title>{{ bar.label }}{{ bar.isToday ? '（今日进行中）' : '' }} · ${{ bar.cost.toFixed(2) }}</title>
                   </rect>
 
                   <!-- Average Daily Output Reference Line -->
@@ -285,11 +285,11 @@
                   <circle v-if="currentDot" :cx="currentDot.x" :cy="currentDot.y" r="5" fill="#EF4444" stroke="#FFFFFF" stroke-width="1.5" />
                 </svg>
 
-                <!-- Crisp non-stretched HTML tag on the average output reference line -->
+                <!-- Crisp non-stretched HTML tag on the left of the average output reference line (avoids right-edge dot collision) -->
                 <span
                   v-if="avgCostLineTopPct !== null"
                   :style="{ top: `${avgCostLineTopPct}%` }"
-                  class="pointer-events-none absolute right-1 -translate-y-full rounded bg-amber-100/95 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 shadow-sm tabular-nums dark:bg-amber-950/90 dark:text-amber-300"
+                  class="pointer-events-none absolute left-1 -translate-y-full rounded bg-amber-100/95 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 shadow-sm tabular-nums dark:bg-amber-950/90 dark:text-amber-300"
                 >
                   日均 ${{ Math.round(avgDailyCost).toLocaleString() }}
                 </span>
@@ -435,33 +435,56 @@ async function changeDays(d: number) {
 
 const windowBounds = computed(() => {
   const p = panorama.value
-  if (!p) return { start: 0, end: 1, span: 1 }
+  if (!p) return { start: 0, end: 1, span: 1, tzSuffix: '+08:00', todayKey: '' }
   const start = Date.parse(p.window_start)
   const end = Date.parse(p.window_end)
-  return { start, end, span: Math.max(1, end - start) }
+  const tzMatch = p.window_end.match(/([+-]\d{2}:\d{2}|Z)$/)
+  const tzSuffix = tzMatch ? tzMatch[1] : '+08:00'
+  const todayKey = p.window_end.slice(0, 10)
+  return { start, end, span: Math.max(1, end - start), tzSuffix, todayKey }
 })
 
+function parseBizDayStartMs(dateStr: string, tzSuffix: string): number {
+  const parsed = Date.parse(`${dateStr}T00:00:00${tzSuffix}`)
+  if (Number.isFinite(parsed)) return parsed
+  const [y, m, d] = dateStr.split('-').map(Number)
+  return new Date(y, (m || 1) - 1, d || 1, 0, 0, 0, 0).getTime()
+}
+
+function parseOffsetMs(tzSuffix: string): number {
+  const m = tzSuffix.match(/^([+-])(\d{2}):(\d{2})$/)
+  if (!m) return 0
+  const sign = m[1] === '-' ? -1 : 1
+  return sign * (Number(m[2]) * 60 + Number(m[3])) * 60_000
+}
+
+function formatBizMonthDay(ms: number, tzSuffix: string): string {
+  const d = new Date(ms + parseOffsetMs(tzSuffix))
+  return `${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`
+}
+
 const dateTicks = computed(() => {
-  const { start, end, span } = windowBounds.value
+  const { start, end, span, tzSuffix, todayKey } = windowBounds.value
   if (!panorama.value || span <= 1) return []
   const stepDays = days.value <= 14 ? 2 : days.value <= 30 ? 3 : 6
-  const startDay = new Date(start)
-  startDay.setHours(0, 0, 0, 0)
-  const endDay = new Date(end)
-  endDay.setHours(0, 0, 0, 0)
-  const out: Array<{ label: string; pct: number }> = []
-  for (let ms = startDay.getTime(); ms <= endDay.getTime(); ms += stepDays * 86400_000) {
-    const d = new Date(ms)
-    const label = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-    const pct = Math.min(100, Math.max(0, ((ms - start) / span) * 100))
-    out.push({ label, pct })
+  const startMs = parseBizDayStartMs(panorama.value.window_start.slice(0, 10), tzSuffix)
+  let lastMs = parseBizDayStartMs(todayKey, tzSuffix)
+  // Right after midnight (<6h into today), anchor the final tick on yesterday so today's date isn't stamped under yesterday's bar.
+  if (end - lastMs < 6 * 3600_000 && lastMs > startMs) {
+    lastMs -= 86400_000
   }
-  const endLabel = `${String(endDay.getMonth() + 1).padStart(2, '0')}-${String(endDay.getDate()).padStart(2, '0')}`
+  const out: Array<{ label: string; pct: number }> = []
+  for (let ms = startMs; ms <= lastMs; ms += stepDays * 86400_000) {
+    const pct = Math.min(100, Math.max(0, ((ms - start) / span) * 100))
+    out.push({ label: formatBizMonthDay(ms, tzSuffix), pct })
+  }
+  const endLabel = formatBizMonthDay(lastMs, tzSuffix)
+  const endPct = Math.min(100, Math.max(0, ((lastMs - start) / span) * 100))
   if (!out.length || out[out.length - 1].label !== endLabel) {
-    if (out.length && 100 - out[out.length - 1].pct < 7) {
+    if (out.length && endPct - out[out.length - 1].pct < 6) {
       out.pop()
     }
-    out.push({ label: endLabel, pct: 100 })
+    out.push({ label: endLabel, pct: endPct })
   }
   return out
 })
@@ -540,9 +563,16 @@ const maxDailyCost = computed(() => {
 })
 
 const avgDailyCost = computed(() => {
-  const costs = (panorama.value?.daily_costs || []).filter((c) => (c.standard_cost || 0) > 0)
-  if (!costs.length) return 0
-  return costs.reduce((acc, c) => acc + c.standard_cost, 0) / costs.length
+  const { todayKey } = windowBounds.value
+  // Exclude incomplete current day from daily average so midnight partial days don't skew 日均.
+  const complete = (panorama.value?.daily_costs || []).filter(
+    (c) => (c.standard_cost || 0) > 0 && c.date !== todayKey
+  )
+  const list = complete.length
+    ? complete
+    : (panorama.value?.daily_costs || []).filter((c) => (c.standard_cost || 0) > 0)
+  if (!list.length) return 0
+  return list.reduce((acc, c) => acc + c.standard_cost, 0) / list.length
 })
 
 const avgCostLineY = computed<number | null>(() => {
@@ -562,22 +592,33 @@ const halfDailyCostLabel = computed(() => Math.round(maxDailyCost.value / 2).toL
 const costBars = computed(() => {
   const costs = panorama.value?.daily_costs || []
   if (!costs.length) return []
-  const { start, end, span } = windowBounds.value
+  const { start, end, span, tzSuffix, todayKey } = windowBounds.value
   const ceil = maxDailyCost.value || 1
-  const out: Array<{ date: string; label: string; cost: number; x: number; y: number; w: number; h: number }> = []
+  const out: Array<{
+    date: string
+    label: string
+    cost: number
+    isToday: boolean
+    x: number
+    y: number
+    w: number
+    h: number
+  }> = []
   for (const c of costs) {
     if (!c.standard_cost || c.standard_cost <= 0) continue
-    const [y, m, d] = c.date.split('-').map(Number)
-    const dStart = new Date(y, (m || 1) - 1, d || 1, 0, 0, 0, 0).getTime()
+    const dStart = parseBizDayStartMs(c.date, tzSuffix)
     const dEnd = dStart + 86400_000
     const s = Math.max(start, dStart)
     const e = Math.min(end, dEnd)
     if (e <= s) continue
     const x0 = ((s - start) / span) * 1000 + 2
     const x1 = ((e - start) / span) * 1000 - 2
+    const isToday = c.date === todayKey
+    // Skip unreadable <4px sliver right after midnight for today's partial day
+    if (isToday && x1 - x0 < 4) continue
     const w = Math.max(3, x1 - x0)
     const h = Math.max(2, (c.standard_cost / ceil) * 150)
-    out.push({ date: c.date, label: c.label, cost: c.standard_cost, x: x0, y: 150 - h, w, h })
+    out.push({ date: c.date, label: c.label, cost: c.standard_cost, isToday, x: x0, y: 150 - h, w, h })
   }
   return out
 })

@@ -449,3 +449,70 @@ func builtinChannelToStatus(code string) string {
 func bytesTrimSpace(b []byte) []byte {
 	return []byte(strings.TrimSpace(string(b)))
 }
+
+// BuiltinQuotaConfigSnapshot exports the read-only quota_stats + naming + status-mode config
+// needed by AccountLifecycleService to compute the exact same 7-day normal-channel quota summary
+// displayed in the /account-monitor/ header bar.
+type BuiltinQuotaConfigSnapshot struct {
+	Configured           bool
+	CountBy              string
+	PlanQuota            map[string]float64
+	Estimate             bool
+	UseLimit             bool
+	StatusMode           bool
+	StatusChannels       map[int64]string
+	NamingChannels       map[string]int64
+	AccountHealthyGroups map[string][]int64
+}
+
+// ExportQuotaConfigSnapshot returns a deep-copied snapshot of the monitor's quota_stats and channel mapping.
+func (s *Service) ExportQuotaConfigSnapshot() BuiltinQuotaConfigSnapshot {
+	if s == nil {
+		return BuiltinQuotaConfigSnapshot{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	snap := BuiltinQuotaConfigSnapshot{
+		CountBy:              "channel",
+		PlanQuota:            map[string]float64{},
+		StatusChannels:       map[int64]string{},
+		NamingChannels:       map[string]int64{},
+		AccountHealthyGroups: map[string][]int64{},
+	}
+	if s.config.QuotaStats != nil {
+		if s.config.QuotaStats.CountBy != "" {
+			snap.CountBy = s.config.QuotaStats.CountBy
+		}
+		snap.Estimate = s.config.QuotaStats.Estimate
+		snap.UseLimit = s.config.QuotaStats.UseLimit
+		for k, v := range s.config.QuotaStats.PlanQuota {
+			if v > 0 {
+				snap.PlanQuota[k] = v
+			}
+		}
+		snap.Configured = len(snap.PlanQuota) > 0 || snap.Estimate
+	}
+	if s.config.Dispatch != nil && s.config.Dispatch.Enabled && s.config.Dispatch.Mode == "status" {
+		snap.StatusMode = true
+		if s.dispatch != nil {
+			for id, ch := range s.dispatch.status {
+				snap.StatusChannels[id] = ch
+			}
+		}
+	}
+	if s.config.Naming != nil {
+		for code, gid := range s.config.Naming.Channels {
+			if gid > 0 {
+				snap.NamingChannels[code] = gid
+			}
+		}
+	}
+	for k, ids := range s.config.AccountHealthyGroups {
+		if len(ids) > 0 {
+			cp := make([]int64, len(ids))
+			copy(cp, ids)
+			snap.AccountHealthyGroups[k] = cp
+		}
+	}
+	return snap
+}

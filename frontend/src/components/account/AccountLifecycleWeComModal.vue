@@ -103,6 +103,96 @@
           </div>
         </div>
 
+        <!-- Report Template Mode Selector -->
+        <div class="space-y-2.5 rounded-xl border border-gray-200 bg-gray-50/70 p-3.5 dark:border-dark-700 dark:bg-dark-800/70">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-semibold text-gray-900 dark:text-white">
+              {{ t('admin.accountLifecycle.wecom.modeLabel') }}
+            </span>
+            <div class="inline-flex rounded-lg bg-gray-200/80 p-0.5 text-xs dark:bg-dark-900">
+              <button
+                v-for="opt in modeOptions"
+                :key="opt.value"
+                type="button"
+                :class="[
+                  'rounded-md px-2.5 py-1 font-medium transition',
+                  draft.reportMode === opt.value
+                    ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
+                    : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
+                ]"
+                @click="selectReportMode(opt.value)"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+          </div>
+          <div class="text-[11px] text-gray-500 dark:text-gray-400">
+            {{ activeModeDesc }}
+          </div>
+
+          <!-- Custom Markdown Template Editor -->
+          <div v-if="draft.reportMode === 'custom'" class="space-y-2.5 border-t border-gray-200/80 pt-2.5 dark:border-dark-700">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-[11px] font-medium text-gray-600 dark:text-gray-300">
+                {{ t('admin.accountLifecycle.wecom.insertVarsTitle') }}
+              </span>
+              <div class="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  class="rounded-md border border-gray-200 bg-white px-2 py-0.5 text-[11px] font-medium text-gray-700 transition hover:bg-gray-50 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200 dark:hover:bg-dark-600"
+                  @click="loadPresetIntoCustom('executive')"
+                >
+                  {{ t('admin.accountLifecycle.wecom.loadExecutivePreset') }}
+                </button>
+                <button
+                  type="button"
+                  class="rounded-md border border-gray-200 bg-white px-2 py-0.5 text-[11px] font-medium text-gray-700 transition hover:bg-gray-50 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200 dark:hover:bg-dark-600"
+                  @click="loadPresetIntoCustom('ops_detail')"
+                >
+                  {{ t('admin.accountLifecycle.wecom.loadOpsPreset') }}
+                </button>
+              </div>
+            </div>
+
+            <!-- Grouped clickable variable chips -->
+            <div class="space-y-1.5">
+              <div
+                v-for="grp in groupedVars"
+                :key="grp.category"
+                class="flex flex-wrap items-center gap-1"
+              >
+                <span class="w-16 shrink-0 text-[10px] font-medium text-gray-400 dark:text-gray-500">
+                  {{ grp.title }}
+                </span>
+                <button
+                  v-for="v in grp.items"
+                  :key="v.key"
+                  type="button"
+                  :title="`{{${v.key}}} = ${configView?.template_vars?.[v.key] ?? ''}`"
+                  class="rounded border border-indigo-200/80 bg-white px-1.5 py-0.5 text-[11px] text-indigo-700 transition hover:border-indigo-400 hover:bg-indigo-50 dark:border-indigo-900/60 dark:bg-dark-900 dark:text-indigo-300 dark:hover:bg-indigo-950/60"
+                  @click="insertTemplateVar(v.key)"
+                >
+                  + {{ v.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="space-y-1">
+              <textarea
+                ref="templateTextareaRef"
+                v-model="draft.customTemplate"
+                rows="9"
+                maxlength="3500"
+                class="input w-full resize-y font-mono text-xs leading-relaxed"
+                :placeholder="t('admin.accountLifecycle.wecom.customTemplatePlaceholder')"
+              />
+              <div class="text-right text-[10px] text-gray-400 tabular-nums">
+                {{ t('admin.accountLifecycle.wecom.customTemplateChars', { count: draft.customTemplate.length }) }}
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- Attach 30-Day Paid Pool Panorama PNG Switch -->
         <div class="flex items-center justify-between rounded-xl border border-gray-200 bg-gray-50/70 px-4 py-2.5 dark:border-dark-700 dark:bg-dark-800/70">
           <div>
@@ -130,7 +220,7 @@
             </span>
           </div>
           <pre
-            class="max-h-60 overflow-auto whitespace-pre-wrap rounded-xl border border-gray-200 bg-gray-50 p-3 font-mono text-[11px] leading-relaxed text-gray-700 dark:border-dark-700 dark:bg-dark-900/70 dark:text-gray-200"
+            class="max-h-64 overflow-auto whitespace-pre-wrap rounded-xl border border-gray-200 bg-gray-50 p-3 font-mono text-[11px] leading-relaxed text-gray-700 dark:border-dark-700 dark:bg-dark-900/70 dark:text-gray-200"
           >{{ previewText }}</pre>
         </div>
 
@@ -193,14 +283,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import { useAppStore } from '@/stores'
 import {
   accountLifecycleAPI,
-  type WeComDailyReportConfigView
+  type WeComDailyReportConfigView,
+  type WeComReportMode,
+  type WeComTemplateVarMeta
 } from '@/api/admin/accountLifecycle'
 
 const props = defineProps<{
@@ -221,6 +313,7 @@ const errorMessage = ref('')
 const configView = ref<WeComDailyReportConfigView | null>(null)
 const latestTestMarkdown = ref('')
 const panoramaPreviewUrl = ref('')
+const templateTextareaRef = ref<HTMLTextAreaElement | null>(null)
 
 const draft = reactive({
   enabled: false,
@@ -229,15 +322,106 @@ const draft = reactive({
   sendTime: '09:00',
   expiringDays: 3,
   upgradeStreakDays: 7,
-  includePanorama: true
+  includePanorama: true,
+  reportMode: 'executive' as WeComReportMode,
+  customTemplate: ''
 })
 
+const modeOptions = computed<Array<{ value: WeComReportMode; label: string }>>(() => [
+  { value: 'executive', label: t('admin.accountLifecycle.wecom.modeExecutive') },
+  { value: 'ops_detail', label: t('admin.accountLifecycle.wecom.modeOpsDetail') },
+  { value: 'custom', label: t('admin.accountLifecycle.wecom.modeCustom') }
+])
+
+const activeModeDesc = computed(() => {
+  if (draft.reportMode === 'ops_detail') return t('admin.accountLifecycle.wecom.modeOpsDetailDesc')
+  if (draft.reportMode === 'custom') return t('admin.accountLifecycle.wecom.modeCustomDesc')
+  return t('admin.accountLifecycle.wecom.modeExecutiveDesc')
+})
+
+const groupedVars = computed(() => {
+  const list = configView.value?.available_vars || []
+  const order: Array<{ category: string; title: string }> = [
+    { category: 'output', title: t('admin.accountLifecycle.wecom.varGroupOutput') },
+    { category: 'pool', title: t('admin.accountLifecycle.wecom.varGroupPool') },
+    { category: 'quota', title: t('admin.accountLifecycle.wecom.varGroupQuota') },
+    { category: 'alerts', title: t('admin.accountLifecycle.wecom.varGroupAlerts') }
+  ]
+  return order
+    .map((g) => ({
+      ...g,
+      items: list.filter((v: WeComTemplateVarMeta) => v.category === g.category)
+    }))
+    .filter((g) => g.items.length > 0)
+})
+
+function renderTemplateLocally(tpl: string, vars: Record<string, string>): string {
+  let out = tpl
+  for (const [k, v] of Object.entries(vars)) {
+    out = out.split(`{{${k}}}`).join(v)
+  }
+  return out.trim()
+}
+
 const previewText = computed(() => {
-  const raw = latestTestMarkdown.value || configView.value?.preview_markdown || ''
+  const view = configView.value
+  const vars = view?.template_vars
+  const presets = view?.template_presets
+  let raw = ''
+  if (vars && presets) {
+    let tpl = presets.executive || ''
+    if (draft.reportMode === 'ops_detail') {
+      tpl = presets.ops_detail || tpl
+    } else if (draft.reportMode === 'custom') {
+      tpl = draft.customTemplate.trim() ? draft.customTemplate : tpl
+    }
+    raw = renderTemplateLocally(tpl, {
+      ...vars,
+      expiring_days: String(Number(draft.expiringDays) || 3),
+      upgrade_days: String(Number(draft.upgradeStreakDays) || 7)
+    })
+  } else {
+    raw = latestTestMarkdown.value || view?.preview_markdown || ''
+  }
   if (!raw) return t('admin.accountLifecycle.wecom.previewEmpty')
   // Strip WeCom font color tags in plain-text preview for clean readability
   return raw.replace(/<font[^>]*>/g, '').replace(/<\/font>/g, '')
 })
+
+function selectReportMode(mode: WeComReportMode) {
+  draft.reportMode = mode
+  if (mode === 'custom' && !draft.customTemplate.trim()) {
+    const preset = configView.value?.template_presets?.executive
+    if (preset) {
+      draft.customTemplate = preset
+    }
+  }
+}
+
+function loadPresetIntoCustom(presetKey: 'executive' | 'ops_detail') {
+  const preset = configView.value?.template_presets?.[presetKey]
+  if (preset) {
+    draft.customTemplate = preset
+  }
+}
+
+function insertTemplateVar(key: string) {
+  const token = `{{${key}}}`
+  const el = templateTextareaRef.value
+  if (!el) {
+    draft.customTemplate += token
+    return
+  }
+  const start = el.selectionStart ?? draft.customTemplate.length
+  const end = el.selectionEnd ?? draft.customTemplate.length
+  draft.customTemplate =
+    draft.customTemplate.slice(0, start) + token + draft.customTemplate.slice(end)
+  nextTick(() => {
+    el.focus()
+    const pos = start + token.length
+    el.setSelectionRange(pos, pos)
+  })
+}
 
 function resetDraftFromView(view: WeComDailyReportConfigView) {
   draft.enabled = view.enabled
@@ -247,6 +431,8 @@ function resetDraftFromView(view: WeComDailyReportConfigView) {
   draft.expiringDays = view.expiring_days || 3
   draft.upgradeStreakDays = view.upgrade_streak_days || 7
   draft.includePanorama = view.include_panorama ?? true
+  draft.reportMode = (view.report_mode || 'executive') as WeComReportMode
+  draft.customTemplate = view.custom_template || ''
 }
 
 function revokePanoramaPreview() {
@@ -295,7 +481,9 @@ async function handleSave() {
       send_time: draft.sendTime,
       expiring_days: Number(draft.expiringDays) || 3,
       upgrade_streak_days: Number(draft.upgradeStreakDays) || 7,
-      include_panorama: draft.includePanorama
+      include_panorama: draft.includePanorama,
+      report_mode: draft.reportMode,
+      custom_template: draft.customTemplate
     })
     configView.value = updated
     resetDraftFromView(updated)
@@ -316,7 +504,9 @@ async function handleTestSend() {
       webhook_url: draft.webhookUrl || undefined,
       expiring_days: Number(draft.expiringDays) || 3,
       upgrade_streak_days: Number(draft.upgradeStreakDays) || 7,
-      include_panorama: draft.includePanorama
+      include_panorama: draft.includePanorama,
+      report_mode: draft.reportMode,
+      custom_template: draft.customTemplate
     })
     if (res.markdown) {
       latestTestMarkdown.value = res.markdown

@@ -704,16 +704,18 @@ func renderPanoramaPNGWithFont(data *AccountLifecyclePanoramaData, f *opentype.F
 	}
 
 	// Daily paid standard cost bars on right Y-axis (exact 1:1 scale + average output reference line)
+	todayKey := wEnd.Format("2006-01-02")
 	maxCost := 0.0
 	sumCost := 0.0
 	costDays := 0
 	for _, dc := range data.DailyCosts {
-		if dc.StandardCost > 0 {
-			sumCost += dc.StandardCost
-			costDays++
-		}
 		if dc.StandardCost > maxCost {
 			maxCost = dc.StandardCost
+		}
+		// Exclude incomplete current day from average daily output so midnight slivers don't distort 日均.
+		if dc.StandardCost > 0 && dc.Date != todayKey {
+			sumCost += dc.StandardCost
+			costDays++
 		}
 	}
 	avgCost := 0.0
@@ -739,6 +741,10 @@ func renderPanoramaPNGWithFont(data *AccountLifecyclePanoramaData, f *opentype.F
 			dEnd := dStart.AddDate(0, 0, 1)
 			bx0 := timeToX(dStart) + 2
 			bx1 := timeToX(dEnd) - 2
+			// Skip unreadable <4px sliver right after midnight for today's partial day
+			if dc.Date == todayKey && bx1-bx0 < 4 {
+				continue
+			}
 			if bx1 <= bx0 {
 				bx1 = bx0 + 3
 			}
@@ -843,6 +849,11 @@ func computePanoramaDateTicks(start, end time.Time) []time.Time {
 	loc := start.Location()
 	d0 := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, loc)
 	dEnd := time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, loc)
+	// Right after midnight (<6h into today), anchor the last tick on yesterday (the rightmost complete bar)
+	// so today's date label isn't stamped directly under yesterday's bar.
+	if end.Sub(dEnd) < 6*time.Hour && dEnd.After(d0) {
+		dEnd = dEnd.AddDate(0, 0, -1)
+	}
 	totalDays := int(math.Round(dEnd.Sub(d0).Hours()/24.0)) + 1
 	stepDays := 3
 	if totalDays <= 14 {
@@ -855,6 +866,9 @@ func computePanoramaDateTicks(start, end time.Time) []time.Time {
 		ticks = append(ticks, d)
 	}
 	if len(ticks) == 0 || dEnd.Sub(ticks[len(ticks)-1]) >= 24*time.Hour {
+		if len(ticks) > 0 && dEnd.Sub(ticks[len(ticks)-1]) < 48*time.Hour {
+			ticks = ticks[:len(ticks)-1]
+		}
 		ticks = append(ticks, dEnd)
 	}
 	return ticks

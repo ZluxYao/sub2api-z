@@ -503,7 +503,18 @@ func TestWeComDailyReportConfigAndMarkdown(t *testing.T) {
 	_, err := svc.UpdateWeComDailyReportConfig(context.Background(), &UpdateWeComDailyReportInput{Enabled: &enabled})
 	require.Error(t, err)
 
-	// Saving valid config succeeds and returns masked URL + preview markdown
+	// Saving valid config succeeds and returns masked URL + preview markdown + 7d quota + template presets
+	svc.SetQuotaSummaryProvider(func(context.Context) *WeComPoolQuotaSummary {
+		return &WeComPoolQuotaSummary{
+			UseLimit:           true,
+			MaxUnlimited:       6040,
+			MaxLimited:         4734,
+			RemainingUnlimited: 2026,
+			RemainingLimited:   426,
+			PricedCount:        28,
+			NormalChannelTotal: 29,
+		}
+	})
 	url := "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=12345678-abcd-efgh"
 	sendTime := "09:30"
 	view, err := svc.UpdateWeComDailyReportConfig(context.Background(), &UpdateWeComDailyReportInput{
@@ -516,12 +527,20 @@ func TestWeComDailyReportConfigAndMarkdown(t *testing.T) {
 	require.True(t, view.HasWebhook)
 	require.Equal(t, "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=1234****efgh", view.MaskedWebhookURL)
 	require.Equal(t, "09:30", view.SendTime)
+	require.Equal(t, wecomReportModeExecutive, view.ReportMode)
+	require.NotEmpty(t, view.TemplateVars)
+	require.NotEmpty(t, view.TemplatePresets)
+	require.NotEmpty(t, view.AvailableVars)
 	require.Contains(t, view.PreviewMarkdown, "Sub2API 昨日运营日报")
 	require.Contains(t, view.PreviewMarkdown, "$1,842.50")
 	require.Contains(t, view.PreviewMarkdown, "2.65B")
 	require.Contains(t, view.PreviewMarkdown, "93.40%")
 	require.Contains(t, view.PreviewMarkdown, "99.35%")
 	require.Contains(t, view.PreviewMarkdown, "Pro 500: **12**")
+	require.Contains(t, view.PreviewMarkdown, "$6,040")
+	require.Contains(t, view.PreviewMarkdown, "$4,734")
+	require.Contains(t, view.PreviewMarkdown, "$2,026")
+	require.Contains(t, view.PreviewMarkdown, "$426")
 	require.Contains(t, view.PreviewMarkdown, "3天内到期")
 	require.Contains(t, view.PreviewMarkdown, "Pro 200: 1 · Plus: 1")
 	require.Contains(t, view.PreviewMarkdown, "可升级 Plus（≥7天正常）")
@@ -531,6 +550,17 @@ func TestWeComDailyReportConfigAndMarkdown(t *testing.T) {
 	require.NotContains(t, view.PreviewMarkdown, "@example.com")
 	require.NotContains(t, view.PreviewMarkdown, "exp@example.com")
 	require.NotContains(t, view.PreviewMarkdown, "err@example.com")
+
+	// Custom template mode renders user-defined template with live variables
+	customMode := wecomReportModeCustom
+	customTpl := "【自定义日报 {{date}}】产额 {{standard_cost}} · 剩余额度(按限) {{quota_remaining_limited}} · 正常 {{normal_count}}({{normal_rate}})"
+	customView, err := svc.UpdateWeComDailyReportConfig(context.Background(), &UpdateWeComDailyReportInput{
+		ReportMode:     &customMode,
+		CustomTemplate: &customTpl,
+	})
+	require.NoError(t, err)
+	require.Equal(t, wecomReportModeCustom, customView.ReportMode)
+	require.Contains(t, customView.PreviewMarkdown, "产额 $1,842.50 · 剩余额度(按限) $426")
 
 	// Sanitizer strips emails, JSON wrappers, and secret tokens cleanly
 	require.Equal(t, "上游网关异常（Bad Gateway）", SanitizeWeComErrorReason(502, `<html>502 Bad Gateway</html>`, "", ""))

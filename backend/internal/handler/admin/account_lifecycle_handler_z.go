@@ -273,6 +273,8 @@ type testWeComReportRequest struct {
 	ExpiringDays      int    `json:"expiring_days"`
 	UpgradeStreakDays int    `json:"upgrade_streak_days"`
 	IncludePanorama   *bool  `json:"include_panorama"`
+	ReportMode        string `json:"report_mode"`
+	CustomTemplate    string `json:"custom_template"`
 }
 
 // TestWeComReport handles POST /api/v1/admin/account-lifecycle/wecom-report/test
@@ -283,7 +285,7 @@ func (h *AccountLifecycleHandler) TestWeComReport(c *gin.Context) {
 	}
 	var req testWeComReportRequest
 	_ = c.ShouldBindJSON(&req)
-	md, err := h.lifecycleService.SendWeComDailyReportNow(c.Request.Context(), req.WebhookURL, req.ExpiringDays, req.UpgradeStreakDays, req.IncludePanorama)
+	md, err := h.lifecycleService.SendWeComDailyReportNow(c.Request.Context(), req.WebhookURL, req.ExpiringDays, req.UpgradeStreakDays, req.IncludePanorama, req.ReportMode, req.CustomTemplate)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return

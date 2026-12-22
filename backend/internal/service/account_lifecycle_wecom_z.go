@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -25,6 +26,9 @@ const (
 	wecomReportConfigStateKey = "wecom_daily_report_config_v1"
 	wecomReportStatusStateKey = "wecom_daily_report_status_v1"
 	wecomReportMaxBytes       = 3950
+	wecomReportModeExecutive  = "executive"
+	wecomReportModeOpsDetail  = "ops_detail"
+	wecomReportModeCustom     = "custom"
 )
 
 var (
@@ -42,7 +46,27 @@ type WeComDailyReportConfig struct {
 	ExpiringDays      int        `json:"expiring_days"`       // default 3
 	UpgradeStreakDays int        `json:"upgrade_streak_days"` // default 7
 	IncludePanorama   bool       `json:"include_panorama"`    // default true: attach 30-day paid pool panorama PNG
+	ReportMode        string     `json:"report_mode"`         // "executive" (default) | "ops_detail" | "custom"
+	CustomTemplate    string     `json:"custom_template"`     // Markdown template with {{var}} placeholders when ReportMode == "custom"
 	ArmedAt           *time.Time `json:"armed_at,omitempty"`  // UTC time when scheduled sending was armed/updated (prevents immediate blast on save)
+}
+
+// WeComTemplateVarMeta describes one insertable placeholder variable for the custom template editor.
+type WeComTemplateVarMeta struct {
+	Key      string `json:"key"`
+	Label    string `json:"label"`
+	Category string `json:"category"`
+}
+
+// WeComPoolQuotaSummary mirrors the 4 normal-channel 7-day quota metrics in /account-monitor/ header bar.
+type WeComPoolQuotaSummary struct {
+	UseLimit           bool    `json:"use_limit"`
+	MaxUnlimited       float64 `json:"max_unlimited"`
+	MaxLimited         float64 `json:"max_limited"`
+	RemainingUnlimited float64 `json:"remaining_unlimited"`
+	RemainingLimited   float64 `json:"remaining_limited"`
+	PricedCount        int     `json:"priced_count"`
+	NormalChannelTotal int     `json:"normal_channel_total"`
 }
 
 // WeComDailyReportStatus tracks last delivery timestamp, date dedupe key, and error.
@@ -61,9 +85,14 @@ type WeComDailyReportConfigView struct {
 	ExpiringDays      int                    `json:"expiring_days"`
 	UpgradeStreakDays int                    `json:"upgrade_streak_days"`
 	IncludePanorama   bool                   `json:"include_panorama"`
+	ReportMode        string                 `json:"report_mode"`
+	CustomTemplate    string                 `json:"custom_template"`
 	Status            WeComDailyReportStatus `json:"status"`
 	PreviewMarkdown   string                 `json:"preview_markdown"`
 	PreviewDate       string                 `json:"preview_date"`
+	TemplateVars      map[string]string      `json:"template_vars"`
+	TemplatePresets   map[string]string      `json:"template_presets"`
+	AvailableVars     []WeComTemplateVarMeta `json:"available_vars"`
 }
 
 // UpdateWeComDailyReportInput represents admin updates to WeCom daily report settings.
@@ -75,6 +104,8 @@ type UpdateWeComDailyReportInput struct {
 	ExpiringDays      *int    `json:"expiring_days"`
 	UpgradeStreakDays *int    `json:"upgrade_streak_days"`
 	IncludePanorama   *bool   `json:"include_panorama"`
+	ReportMode        *string `json:"report_mode"`
+	CustomTemplate    *string `json:"custom_template"`
 }
 
 // WeComDailyReportAccountBrief is a compact account reference for alerts/top lists.
@@ -127,6 +158,7 @@ type WeComDailyReportData struct {
 	NormalCount     int64
 	MildCount       int64
 	DegradedCount   int64
+	PoolQuota       *WeComPoolQuotaSummary
 
 	// Yesterday's state changes
 	YesterdayNewDegraded   int64
@@ -153,6 +185,19 @@ func defaultWeComDailyReportConfig() WeComDailyReportConfig {
 		ExpiringDays:      3,
 		UpgradeStreakDays: 7,
 		IncludePanorama:   true,
+		ReportMode:        wecomReportModeExecutive,
+		CustomTemplate:    "",
+	}
+}
+
+func normalizeWeComReportMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case wecomReportModeOpsDetail:
+		return wecomReportModeOpsDetail
+	case wecomReportModeCustom:
+		return wecomReportModeCustom
+	default:
+		return wecomReportModeExecutive
 	}
 }
 
@@ -176,6 +221,13 @@ func normalizeWeComDailyReportConfig(cfg WeComDailyReportConfig) (WeComDailyRepo
 	}
 	if cfg.UpgradeStreakDays > 90 {
 		return cfg, errors.New("可升级连续正常天数须为 1–90")
+	}
+	cfg.ReportMode = normalizeWeComReportMode(cfg.ReportMode)
+	if len([]rune(cfg.CustomTemplate)) > 3500 {
+		return cfg, errors.New("自定义日报模版过长（最多 3500 字）")
+	}
+	if cfg.ReportMode == wecomReportModeCustom && strings.TrimSpace(cfg.CustomTemplate) == "" {
+		return cfg, errors.New("选择「自定义模版」模式时，请填写模版内容或先载入一套预设模版")
 	}
 	if cfg.WebhookURL != "" {
 		if err := ValidateWeComWebhookURL(cfg.WebhookURL); err != nil {
@@ -443,48 +495,145 @@ func formatWeComPlanBreakdownPlain(counts map[string]int64) string {
 	return strings.Join(parts, " · ")
 }
 
-// BuildWeComDailyReportMarkdown renders a concise, leadership-friendly WeCom Markdown daily summary (zero emails).
-func BuildWeComDailyReportMarkdown(data *WeComDailyReportData) string {
+func formatQuotaMoneyWeCom(v float64) string {
+	if v < 0 {
+		v = 0
+	}
+	if v >= 10000 {
+		return fmt.Sprintf("$%.1fK", v/1000.0)
+	}
+	if v >= 100 {
+		return "$" + formatWeComIntComma(int64(math.Round(v)))
+	}
+	return fmt.Sprintf("$%.2f", v)
+}
+
+// WeComTemplatePresets returns the built-in Markdown presets keyed by report_mode.
+func WeComTemplatePresets() map[string]string {
+	return map[string]string{
+		wecomReportModeExecutive: strings.TrimSpace(`
+### Sub2API 昨日运营日报（{{date}}）
+
+**一、产出与稳定性**
+> 官方产额：<font color="info">**{{standard_cost}}**</font> · 总 Token：**{{total_tokens}}** · 缓存命中：**{{cache_hit_rate}}**
+> 请求总量：**{{total_requests}}**（成功 {{success_requests}} · 报错 <font color="warning">{{error_total}}</font>）
+> 有效成功率（不含429）：<font color="info">**{{effective_success_rate}}**</font> · 上游总成功率：**{{total_success_rate}}**
+
+**二、号池健康与 7 天额度**
+> 在役付费：**{{paid_active_total}}** 个{{plan_breakdown_parens}}
+> 当前智商：正常 <font color="info">**{{normal_count}}**</font>（{{normal_rate}}）· 微降智 **{{mild_count}}** · 降智 <font color="warning">**{{degraded_count}}**</font>
+> 7天额度：{{quota_summary_line}}
+> 昨日变化：新增降智 **{{new_degraded}}** · 恢复正常 **{{recovered}}** · 到期转 Free **{{expired_to_free}}**
+> 待关注：{{expiring_days}}天内到期 **{{expiring_count}}** 个{{expiring_plan_parens}} · 可升级 Plus（≥{{upgrade_days}}天正常）**{{upgrade_count}}** 个
+
+**三、主要报错（昨日 Top 3）**
+{{top_errors_block}}
+`),
+		wecomReportModeOpsDetail: strings.TrimSpace(`
+### Sub2API 昨日运营与号池详报（{{date}}）
+
+**一、产出与请求明细**
+> 官方产额：<font color="info">**{{standard_cost}}**</font> · 实扣金额：**{{user_cost}}**
+> 总 Token：**{{total_tokens}}** · 缓存命中率：**{{cache_hit_rate}}**
+> 请求总量：**{{total_requests}}**（成功 {{success_requests}} · 总报错 <font color="warning">{{error_total}}</font> · 非429报错 {{non429_errors}}）
+> 有效成功率（不含429）：<font color="info">**{{effective_success_rate}}**</font> · 上游总成功率：**{{total_success_rate}}**
+
+**二、7 天正常通道额度容量**
+> 不限最大额度：**{{quota_max_unlimited}}** · 按限制最大额度：**{{quota_max_limited}}**
+> 剩余可用（不限）：**{{quota_remaining_unlimited}}** · 剩余可用（按限制）：<font color="info">**{{quota_remaining_limited}}**</font>
+
+**三、号池结构与变更**
+> 在役付费：**{{paid_active_total}}** 个{{plan_breakdown_parens}}
+> 当前智商：正常 <font color="info">**{{normal_count}}**</font>（{{normal_rate}}）· 微降智 **{{mild_count}}** · 降智 <font color="warning">**{{degraded_count}}**</font>
+> 昨日变化：新增降智 **{{new_degraded}}** · 恢复正常 **{{recovered}}** · 到期转 Free **{{expired_to_free}}**
+> 待关注：{{expiring_days}}天内到期 **{{expiring_count}}** 个{{expiring_plan_parens}} · 可升级 Plus（≥{{upgrade_days}}天正常）**{{upgrade_count}}** 个
+
+**四、主要报错（昨日 Top 3）**
+{{top_errors_block}}
+`),
+	}
+}
+
+// WeComAvailableTemplateVars returns grouped template variable metadata for the frontend editor.
+func WeComAvailableTemplateVars() []WeComTemplateVarMeta {
+	return []WeComTemplateVarMeta{
+		{Key: "date", Label: "昨日日期", Category: "output"},
+		{Key: "standard_cost", Label: "官方产额", Category: "output"},
+		{Key: "user_cost", Label: "实扣金额", Category: "output"},
+		{Key: "total_tokens", Label: "总 Token", Category: "output"},
+		{Key: "cache_hit_rate", Label: "缓存命中率", Category: "output"},
+		{Key: "total_requests", Label: "总请求数", Category: "output"},
+		{Key: "success_requests", Label: "成功请求数", Category: "output"},
+		{Key: "error_total", Label: "总报错数", Category: "output"},
+		{Key: "non429_errors", Label: "非429报错数", Category: "output"},
+		{Key: "effective_success_rate", Label: "有效成功率", Category: "output"},
+		{Key: "total_success_rate", Label: "上游总成功率", Category: "output"},
+
+		{Key: "paid_active_total", Label: "在役付费总数", Category: "pool"},
+		{Key: "plan_breakdown", Label: "套餐分布", Category: "pool"},
+		{Key: "normal_count", Label: "正常账号数", Category: "pool"},
+		{Key: "normal_rate", Label: "正常率", Category: "pool"},
+		{Key: "mild_count", Label: "微降智数", Category: "pool"},
+		{Key: "degraded_count", Label: "降智数", Category: "pool"},
+		{Key: "new_degraded", Label: "昨日新增降智", Category: "pool"},
+		{Key: "recovered", Label: "昨日恢复正常", Category: "pool"},
+		{Key: "expired_to_free", Label: "昨日到期转Free", Category: "pool"},
+
+		{Key: "quota_max_unlimited", Label: "不限最大额度", Category: "quota"},
+		{Key: "quota_max_limited", Label: "按限制最大额度", Category: "quota"},
+		{Key: "quota_remaining_unlimited", Label: "剩余可用(不限)", Category: "quota"},
+		{Key: "quota_remaining_limited", Label: "剩余可用(按限制)", Category: "quota"},
+		{Key: "quota_summary_line", Label: "7天额度汇总行", Category: "quota"},
+
+		{Key: "expiring_days", Label: "到期提醒天数", Category: "alerts"},
+		{Key: "expiring_count", Label: "即将到期数", Category: "alerts"},
+		{Key: "expiring_plan_breakdown", Label: "到期套餐构成", Category: "alerts"},
+		{Key: "upgrade_days", Label: "升级达标天数", Category: "alerts"},
+		{Key: "upgrade_count", Label: "可升级Plus数", Category: "alerts"},
+		{Key: "top_errors_block", Label: "Top3报错内容块", Category: "alerts"},
+	}
+}
+
+// BuildWeComTemplateVars builds the complete placeholder substitution map from yesterday's aggregated data.
+func BuildWeComTemplateVars(data *WeComDailyReportData) map[string]string {
+	vars := map[string]string{
+		"date":                      "—",
+		"standard_cost":             "$0.00",
+		"user_cost":                 "$0.00",
+		"total_tokens":              "0",
+		"cache_hit_rate":            "—",
+		"total_requests":            "0",
+		"success_requests":          "0",
+		"error_total":               "0",
+		"non429_errors":             "0",
+		"effective_success_rate":    "—",
+		"total_success_rate":        "—",
+		"paid_active_total":         "0",
+		"plan_breakdown":            "暂无",
+		"plan_breakdown_parens":     "",
+		"normal_count":              "0",
+		"normal_rate":               "0.0%",
+		"mild_count":                "0",
+		"degraded_count":            "0",
+		"new_degraded":              "0",
+		"recovered":                 "0",
+		"expired_to_free":           "0",
+		"quota_max_unlimited":       "—",
+		"quota_max_limited":         "—",
+		"quota_remaining_unlimited": "—",
+		"quota_remaining_limited":   "—",
+		"quota_summary_line":        "未设置（在「账号检测 → 检测设置 → 批量设置」配置套餐 7 天额度）",
+		"expiring_days":             "3",
+		"expiring_count":            "0",
+		"expiring_plan_breakdown":   "—",
+		"expiring_plan_parens":      "",
+		"upgrade_days":              "7",
+		"upgrade_count":             "0",
+		"top_errors_block":          `> <font color="info">昨日无上游报错</font>`,
+	}
 	if data == nil {
-		return ""
+		return vars
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "### Sub2API 昨日运营日报（%s）\n\n", data.ReportDate)
-
-	// 1. Yesterday's production & reliability (3 crisp lines)
-	b.WriteString("**一、产出与稳定性**\n")
-	fmt.Fprintf(&b, "> 官方产额：<font color=\"info\">**%s**</font> · 总 Token：**%s** · 缓存命中：**%s**\n",
-		formatWeComMoneyComma(data.StandardCost),
-		formatCompactTokensWeCom(data.TotalTokens),
-		formatWeComPercent(data.CacheHitRate),
-	)
-	fmt.Fprintf(&b, "> 请求总量：**%s**（成功 %s · 报错 <font color=\"warning\">%s</font>）\n",
-		formatWeComIntComma(data.TotalAttempts),
-		formatWeComIntComma(data.SuccessRequests),
-		formatWeComIntComma(data.ErrorTotal),
-	)
-	fmt.Fprintf(&b, "> 有效成功率（不含429）：<font color=\"info\">**%s**</font> · 上游总成功率：**%s**\n\n",
-		formatWeComPercent(data.EffectiveSuccessRate),
-		formatWeComPercent(data.TotalSuccessRate),
-	)
-
-	// 2. Pool health & changes (4 crisp lines, zero emails)
-	b.WriteString("**二、号池健康与变更**\n")
-	if planText := formatWeComPlanBreakdown(data.PlanCounts); planText != "" {
-		fmt.Fprintf(&b, "> 在役付费：**%d** 个（%s）\n", data.PaidActiveTotal, planText)
-	} else {
-		fmt.Fprintf(&b, "> 在役付费：**%d** 个\n", data.PaidActiveTotal)
-	}
-	normalPctText := ""
-	if data.PaidActiveTotal > 0 {
-		normalPctText = fmt.Sprintf("（%.1f%%）", float64(data.NormalCount)*100.0/float64(data.PaidActiveTotal))
-	}
-	fmt.Fprintf(&b, "> 当前智商：正常 <font color=\"info\">**%d**</font>%s · 微降智 **%d** · 降智 <font color=\"warning\">**%d**</font>\n",
-		data.NormalCount, normalPctText, data.MildCount, data.DegradedCount,
-	)
-	fmt.Fprintf(&b, "> 昨日变化：新增降智 **%d** · 恢复正常 **%d** · 到期转 Free **%d**\n",
-		data.YesterdayNewDegraded, data.YesterdayRecovered, data.YesterdayExpiredToFree,
-	)
 	expDays := data.ExpiringDays
 	if expDays <= 0 {
 		expDays = 3
@@ -493,29 +642,76 @@ func BuildWeComDailyReportMarkdown(data *WeComDailyReportData) string {
 	if upDays <= 0 {
 		upDays = 7
 	}
-	expDetail := ""
-	if data.ExpiringCount > 0 {
-		if planSub := formatWeComPlanBreakdownPlain(data.ExpiringPlanCounts); planSub != "" {
-			expDetail = fmt.Sprintf("（%s）", planSub)
+	planText := formatWeComPlanBreakdown(data.PlanCounts)
+	planParens := ""
+	if planText != "" {
+		planParens = fmt.Sprintf("（%s）", planText)
+	}
+	normalRate := "0.0%"
+	if data.PaidActiveTotal > 0 {
+		normalRate = fmt.Sprintf("%.1f%%", float64(data.NormalCount)*100.0/float64(data.PaidActiveTotal))
+	}
+	expPlan := formatWeComPlanBreakdownPlain(data.ExpiringPlanCounts)
+	expParens := ""
+	if data.ExpiringCount > 0 && expPlan != "" {
+		expParens = fmt.Sprintf("（%s）", expPlan)
+	}
+
+	vars["date"] = data.ReportDate
+	vars["standard_cost"] = formatWeComMoneyComma(data.StandardCost)
+	vars["user_cost"] = formatWeComMoneyComma(data.UserCost)
+	vars["total_tokens"] = formatCompactTokensWeCom(data.TotalTokens)
+	vars["cache_hit_rate"] = formatWeComPercent(data.CacheHitRate)
+	vars["total_requests"] = formatWeComIntComma(data.TotalAttempts)
+	vars["success_requests"] = formatWeComIntComma(data.SuccessRequests)
+	vars["error_total"] = formatWeComIntComma(data.ErrorTotal)
+	vars["non429_errors"] = formatWeComIntComma(data.Non429Errors)
+	vars["effective_success_rate"] = formatWeComPercent(data.EffectiveSuccessRate)
+	vars["total_success_rate"] = formatWeComPercent(data.TotalSuccessRate)
+	vars["paid_active_total"] = fmt.Sprintf("%d", data.PaidActiveTotal)
+	if planText != "" {
+		vars["plan_breakdown"] = planText
+	}
+	vars["plan_breakdown_parens"] = planParens
+	vars["normal_count"] = fmt.Sprintf("%d", data.NormalCount)
+	vars["normal_rate"] = normalRate
+	vars["mild_count"] = fmt.Sprintf("%d", data.MildCount)
+	vars["degraded_count"] = fmt.Sprintf("%d", data.DegradedCount)
+	vars["new_degraded"] = fmt.Sprintf("%d", data.YesterdayNewDegraded)
+	vars["recovered"] = fmt.Sprintf("%d", data.YesterdayRecovered)
+	vars["expired_to_free"] = fmt.Sprintf("%d", data.YesterdayExpiredToFree)
+	vars["expiring_days"] = fmt.Sprintf("%d", expDays)
+	vars["expiring_count"] = fmt.Sprintf("%d", data.ExpiringCount)
+	if expPlan != "" {
+		vars["expiring_plan_breakdown"] = expPlan
+	}
+	vars["expiring_plan_parens"] = expParens
+	vars["upgrade_days"] = fmt.Sprintf("%d", upDays)
+	vars["upgrade_count"] = fmt.Sprintf("%d", data.UpgradeCount)
+
+	if q := data.PoolQuota; q != nil && q.PricedCount > 0 {
+		maxU := formatQuotaMoneyWeCom(q.MaxUnlimited)
+		maxL := formatQuotaMoneyWeCom(q.MaxLimited)
+		remU := formatQuotaMoneyWeCom(q.RemainingUnlimited)
+		remL := formatQuotaMoneyWeCom(q.RemainingLimited)
+		vars["quota_max_unlimited"] = maxU
+		vars["quota_max_limited"] = maxL
+		vars["quota_remaining_unlimited"] = remU
+		vars["quota_remaining_limited"] = remL
+		if q.UseLimit {
+			vars["quota_summary_line"] = fmt.Sprintf(
+				"不限最大 **%s** · 按限最大 **%s** · 剩余(不限) **%s** · 剩余(按限) <font color=\"info\">**%s**</font>",
+				maxU, maxL, remU, remL,
+			)
+		} else {
+			vars["quota_summary_line"] = fmt.Sprintf(
+				"7天最大 **%s** · 剩余可用 <font color=\"info\">**%s**</font>",
+				maxU, remL,
+			)
 		}
 	}
-	expNumFmt := fmt.Sprintf("**%d**", data.ExpiringCount)
-	if data.ExpiringCount > 0 {
-		expNumFmt = fmt.Sprintf("<font color=\"warning\">**%d**</font>", data.ExpiringCount)
-	}
-	upNumFmt := fmt.Sprintf("**%d**", data.UpgradeCount)
-	if data.UpgradeCount > 0 {
-		upNumFmt = fmt.Sprintf("<font color=\"info\">**%d**</font>", data.UpgradeCount)
-	}
-	fmt.Fprintf(&b, "> 待关注：%d天内到期 %s 个%s · 可升级 Plus（≥%d天正常）%s 个\n\n",
-		expDays, expNumFmt, expDetail, upDays, upNumFmt,
-	)
 
-	// 3. Major error reasons (Top 3 actual error content, zero account names/emails)
-	b.WriteString("**三、主要报错（昨日 Top 3）**\n")
-	if data.ErrorTotal == 0 {
-		b.WriteString("> <font color=\"info\">昨日无上游报错</font>\n")
-	} else {
+	if data.ErrorTotal > 0 {
 		reasons := data.TopErrorReasons
 		if len(reasons) == 0 {
 			reasons = synthesizeFallbackErrorReasons(data)
@@ -523,7 +719,11 @@ func BuildWeComDailyReportMarkdown(data *WeComDailyReportData) string {
 		if len(reasons) > 3 {
 			reasons = reasons[:3]
 		}
-		for _, r := range reasons {
+		var eb strings.Builder
+		for i, r := range reasons {
+			if i > 0 {
+				eb.WriteByte('\n')
+			}
 			codeLabel := "异常"
 			if r.StatusCode > 0 {
 				codeLabel = fmt.Sprintf("%d", r.StatusCode)
@@ -532,17 +732,27 @@ func BuildWeComDailyReportMarkdown(data *WeComDailyReportData) string {
 			if share <= 0 && data.ErrorTotal > 0 {
 				share = float64(r.Count) * 100.0 / float64(data.ErrorTotal)
 			}
-			fmt.Fprintf(&b, "> `%s` %s：**%s** 次（%.1f%%）\n",
+			fmt.Fprintf(&eb, "> `%s` %s：**%s** 次（%.1f%%）",
 				codeLabel,
 				r.Summary,
 				formatWeComIntComma(r.Count),
 				share,
 			)
 		}
+		if eb.Len() > 0 {
+			vars["top_errors_block"] = eb.String()
+		}
 	}
+	return vars
+}
 
-	out := strings.TrimRight(b.String(), "\n")
-	// Enforce WeCom 4096-byte UTF-8 ceiling safely.
+// RenderWeComTemplate substitutes {{key}} placeholders and safely enforces WeCom's 4096-byte UTF-8 ceiling.
+func RenderWeComTemplate(tpl string, vars map[string]string) string {
+	out := tpl
+	for k, v := range vars {
+		out = strings.ReplaceAll(out, "{{"+k+"}}", v)
+	}
+	out = strings.TrimSpace(out)
 	if len(out) > wecomReportMaxBytes {
 		runes := []rune(out)
 		for len(string(runes)) > wecomReportMaxBytes-16 && len(runes) > 0 {
@@ -551,6 +761,31 @@ func BuildWeComDailyReportMarkdown(data *WeComDailyReportData) string {
 		out = string(runes) + "\n> ...(已截断)"
 	}
 	return out
+}
+
+// BuildWeComDailyReportMarkdownWithMode renders yesterday's report according to the chosen preset or custom template.
+func BuildWeComDailyReportMarkdownWithMode(data *WeComDailyReportData, mode, customTemplate string) string {
+	if data == nil {
+		return ""
+	}
+	vars := BuildWeComTemplateVars(data)
+	presets := WeComTemplatePresets()
+	normMode := normalizeWeComReportMode(mode)
+	tpl := presets[wecomReportModeExecutive]
+	switch normMode {
+	case wecomReportModeOpsDetail:
+		tpl = presets[wecomReportModeOpsDetail]
+	case wecomReportModeCustom:
+		if strings.TrimSpace(customTemplate) != "" {
+			tpl = customTemplate
+		}
+	}
+	return RenderWeComTemplate(tpl, vars)
+}
+
+// BuildWeComDailyReportMarkdown renders the default concise leadership WeCom Markdown daily summary (zero emails).
+func BuildWeComDailyReportMarkdown(data *WeComDailyReportData) string {
+	return BuildWeComDailyReportMarkdownWithMode(data, wecomReportModeExecutive, "")
 }
 
 func synthesizeFallbackErrorReasons(data *WeComDailyReportData) []WeComDailyReportErrorReason {
@@ -648,6 +883,7 @@ func (s *AccountLifecycleService) loadWeComConfig(ctx context.Context) (WeComDai
 	if cfg.UpgradeStreakDays <= 0 {
 		cfg.UpgradeStreakDays = 7
 	}
+	cfg.ReportMode = normalizeWeComReportMode(cfg.ReportMode)
 	return cfg, nil
 }
 
@@ -680,6 +916,17 @@ func yesterdayDateInBizTZ(now time.Time) time.Time {
 	return today.AddDate(0, 0, -1)
 }
 
+func (s *AccountLifecycleService) loadWeComReportData(ctx context.Context, reportDate time.Time, expiringDays, upgradeStreakDays int) (*WeComDailyReportData, error) {
+	data, err := s.repo.GetWeComDailyReportData(ctx, reportDate, expiringDays, upgradeStreakDays)
+	if err != nil || data == nil {
+		return data, err
+	}
+	if data.PoolQuota == nil && s.quotaSummaryProvider != nil {
+		data.PoolQuota = s.quotaSummaryProvider(ctx)
+	}
+	return data, nil
+}
+
 // GetWeComDailyReportConfig returns masked config, delivery status, and live preview of yesterday's report.
 func (s *AccountLifecycleService) GetWeComDailyReportConfig(ctx context.Context) (*WeComDailyReportConfigView, error) {
 	if s == nil || s.repo == nil {
@@ -692,8 +939,12 @@ func (s *AccountLifecycleService) GetWeComDailyReportConfig(ctx context.Context)
 	st := s.loadWeComStatus(ctx)
 	yDay := yesterdayDateInBizTZ(time.Now())
 	preview := ""
-	if data, dErr := s.repo.GetWeComDailyReportData(ctx, yDay, cfg.ExpiringDays, cfg.UpgradeStreakDays); dErr == nil && data != nil {
-		preview = BuildWeComDailyReportMarkdown(data)
+	var vars map[string]string
+	if data, dErr := s.loadWeComReportData(ctx, yDay, cfg.ExpiringDays, cfg.UpgradeStreakDays); dErr == nil && data != nil {
+		vars = BuildWeComTemplateVars(data)
+		preview = BuildWeComDailyReportMarkdownWithMode(data, cfg.ReportMode, cfg.CustomTemplate)
+	} else {
+		vars = BuildWeComTemplateVars(nil)
 	}
 	return &WeComDailyReportConfigView{
 		Enabled:           cfg.Enabled,
@@ -703,9 +954,14 @@ func (s *AccountLifecycleService) GetWeComDailyReportConfig(ctx context.Context)
 		ExpiringDays:      cfg.ExpiringDays,
 		UpgradeStreakDays: cfg.UpgradeStreakDays,
 		IncludePanorama:   cfg.IncludePanorama,
+		ReportMode:        cfg.ReportMode,
+		CustomTemplate:    cfg.CustomTemplate,
 		Status:            st,
 		PreviewMarkdown:   preview,
 		PreviewDate:       yDay.Format("2006-01-02"),
+		TemplateVars:      vars,
+		TemplatePresets:   WeComTemplatePresets(),
+		AvailableVars:     WeComAvailableTemplateVars(),
 	}, nil
 }
 
@@ -740,6 +996,12 @@ func (s *AccountLifecycleService) UpdateWeComDailyReportConfig(ctx context.Conte
 	if in.IncludePanorama != nil {
 		cfg.IncludePanorama = *in.IncludePanorama
 	}
+	if in.ReportMode != nil {
+		cfg.ReportMode = *in.ReportMode
+	}
+	if in.CustomTemplate != nil {
+		cfg.CustomTemplate = *in.CustomTemplate
+	}
 	normalized, err := normalizeWeComDailyReportConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -764,7 +1026,7 @@ func (s *AccountLifecycleService) UpdateWeComDailyReportConfig(ctx context.Conte
 }
 
 // SendWeComDailyReportNow renders yesterday's report and pushes it immediately (used by manual test button).
-func (s *AccountLifecycleService) SendWeComDailyReportNow(ctx context.Context, overrideWebhookURL string, expiringDays, upgradeStreakDays int, includePanorama *bool) (string, error) {
+func (s *AccountLifecycleService) SendWeComDailyReportNow(ctx context.Context, overrideWebhookURL string, expiringDays, upgradeStreakDays int, includePanorama *bool, overrideMode, overrideCustomTpl string) (string, error) {
 	if s == nil || s.repo == nil {
 		return "", fmt.Errorf("account lifecycle repository unavailable")
 	}
@@ -786,12 +1048,20 @@ func (s *AccountLifecycleService) SendWeComDailyReportNow(ctx context.Context, o
 	if includePanorama != nil {
 		attachImage = *includePanorama
 	}
+	mode := cfg.ReportMode
+	if strings.TrimSpace(overrideMode) != "" {
+		mode = normalizeWeComReportMode(overrideMode)
+	}
+	customTpl := cfg.CustomTemplate
+	if mode == wecomReportModeCustom && strings.TrimSpace(overrideCustomTpl) != "" {
+		customTpl = overrideCustomTpl
+	}
 	yDay := yesterdayDateInBizTZ(time.Now())
-	data, err := s.repo.GetWeComDailyReportData(ctx, yDay, expiringDays, upgradeStreakDays)
+	data, err := s.loadWeComReportData(ctx, yDay, expiringDays, upgradeStreakDays)
 	if err != nil {
 		return "", err
 	}
-	md := BuildWeComDailyReportMarkdown(data)
+	md := BuildWeComDailyReportMarkdownWithMode(data, mode, customTpl)
 	if err := SendWeComMarkdown(ctx, targetURL, md); err != nil {
 		return md, err
 	}
@@ -869,14 +1139,14 @@ func (s *AccountLifecycleService) maybeSendScheduledWeComReport(now time.Time) {
 	_, _ = s.Sync(ctx, false)
 
 	yDay := yesterdayDateInBizTZ(now)
-	data, err := s.repo.GetWeComDailyReportData(ctx, yDay, cfg.ExpiringDays, cfg.UpgradeStreakDays)
+	data, err := s.loadWeComReportData(ctx, yDay, cfg.ExpiringDays, cfg.UpgradeStreakDays)
 	if err != nil {
 		st.LastError = err.Error()
 		s.saveWeComStatus(ctx, st)
 		slog.Warn("wecom_daily_report_query_failed", "error", err)
 		return
 	}
-	md := BuildWeComDailyReportMarkdown(data)
+	md := BuildWeComDailyReportMarkdownWithMode(data, cfg.ReportMode, cfg.CustomTemplate)
 	if err := SendWeComMarkdown(ctx, cfg.WebhookURL, md); err != nil {
 		st.LastError = err.Error()
 		s.saveWeComStatus(ctx, st)

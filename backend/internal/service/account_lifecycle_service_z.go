@@ -394,8 +394,9 @@ type AccountLifecycleRepository interface {
 
 // AccountLifecycleService coordinates lifecycle rollups, event recording, and queries.
 type AccountLifecycleService struct {
-	repo         AccountLifecycleRepository
-	usageLogRepo UsageLogRepository
+	repo                 AccountLifecycleRepository
+	usageLogRepo         UsageLogRepository
+	quotaSummaryProvider func(context.Context) *WeComPoolQuotaSummary
 
 	eventQueue chan *AccountLifecycleEvent
 	ctx        context.Context
@@ -404,6 +405,15 @@ type AccountLifecycleService struct {
 	startOnce  sync.Once
 	stopOnce   sync.Once
 	syncMu     sync.Mutex
+}
+
+// SetQuotaSummaryProvider attaches an optional provider (from BuiltinAccountMonitorService)
+// returning the live normal-channel 7-day quota summary matching the /account-monitor/ header bar.
+func (s *AccountLifecycleService) SetQuotaSummaryProvider(fn func(context.Context) *WeComPoolQuotaSummary) {
+	if s == nil {
+		return
+	}
+	s.quotaSummaryProvider = fn
 }
 
 // NewAccountLifecycleService constructs an AccountLifecycleService.

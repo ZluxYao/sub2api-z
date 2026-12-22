@@ -4,6 +4,37 @@
 
 ---
 
+## 2026-12-23 · v0.2.31-z.13 企微日报接入 7 天额度容量与自定义模版模式 + 修复全景图产额与午夜刻度偏差
+
+- **需求**：
+  1. 在企微每日运营日报中补充「账号检测」顶部栏同款 4 项正常通道 7 天额度容量指标（`不限最大额度 / 按限制最大额度 / 剩余可用（不限） / 剩余可用（按限制）`）；
+  2. 为企微日报新增**模版模式（精简版 / 详细版 / 自定义）**，允许用户自由编排 Markdown 模版、点选变量插入并实时预览；
+  3. 排查并修复线上全景图在午夜后出现「历史早期柱子接近 `$0`」「`12-23` 刻度压在 `12-22` 柱子下方」「日均被未走完今日拉低且与右侧红点重叠」等偏差。
+- **具体改动与涉及文件**：
+  - **正常通道 7 天额度容量 1:1 复刻**：
+    - `backend/internal/builtinmonitor/builtin_runtime_z.go`：新增 `ExportQuotaConfigSnapshot()` 导出 `quota_stats`、`naming`、`account_healthy_groups` 与状态模式通道映射；
+    - `backend/internal/service/builtin_account_monitor_service_z.go`：新增 `ComputePoolQuotaSummary(ctx)` 严格复刻 `quota-stats.js` + `concurrency.js` + `standalone.js` 的 7 天已用/停调阈值/可用性与可选 7 天真实费用预估算法；
+    - `backend/internal/service/account_lifecycle_service_z.go`、`backend/internal/service/wire.go`：新增 `SetQuotaSummaryProvider` 并在 `ProvideAccountMonitorService` 无环注入。
+  - **企微日报三模版模式与自定义编排**：
+    - `backend/internal/service/account_lifecycle_wecom_z.go`、`backend/internal/handler/admin/account_lifecycle_handler_z.go`：新增 `report_mode`（`executive` 精简版 / `ops_detail` 详细版 / `custom` 自定义）、`custom_template`、`template_vars`、`template_presets` 与 `available_vars`；`POST /wecom-report/test` 支持直接按当前草稿模版发群测试；
+    - `frontend/src/components/account/AccountLifecycleWeComModal.vue`、`frontend/src/api/admin/accountLifecycle.ts`、`frontend/src/i18n/locales/{zh,en}/admin/accountLifecycle.ts`：新增「精简版 / 详细版 / 自定义」切换、4 组可点击插入变量胶囊、一键载入精简版/详细版预设与 0 延迟实时预览；修复 `vue-i18n` 占位文案中双花括号引发切换「自定义」闪退的问题。
+  - **全景图历史日产额、时区切日与午夜刻度修复**：
+    - `backend/internal/repository/account_lifecycle_repo_z.go`：`RollupDailyStats` 改为显式 `AT TIME ZONE $1`（默认 `Asia/Shanghai`）切自然日，消除 UTC PostgreSQL 下 8 小时偏移；`GetPanoramaData` 每日产额改为汇总全部有过付费历史的 OAuth 账号（含已到期/已归档历史号），还原真实历史日产额；
+    - `backend/internal/service/account_lifecycle_panorama_z.go`、`frontend/src/components/account/AccountLifecyclePanoramaModal.vue`：「日均」自动排除未走完的今日；刚过午夜（< 6 小时）最后日期刻度锚定在昨日整天柱子且隐藏 < 4px 今日残条；网页版 `日均` 标签挪至左侧避免压住右侧红点。
+  - **版本与单测**：`backend/cmd/server/VERSION` 递增至 `0.2.31-z.13`；扩展 `TestWeComDailyReportConfigAndMarkdown` 覆盖 4 项 7 天额度与自定义模版渲染断言。
+- **验证方法与结果**：
+  - `cd frontend && pnpm run build`：**`check:i18n` 3/3、`vue-tsc -b` 与 Vite 构建通过**；
+  - `cd backend && go test -v -tags unit -count=1 -run "TestWeComDailyReportConfigAndMarkdown|TestBuildAndRenderPanoramaPNG|AccountLifecycle" ./internal/service/... ./internal/handler/admin/...`：**全部通过**；
+  - `go vet ./internal/service/... ./internal/repository/... ./internal/handler/admin/... ./internal/server/... ./internal/builtinmonitor/...`：**通过（0 警告）**；
+  - `go build -tags embed -o /dev/null ./cmd/server`：**前后端一体单二进制编译通过**；
+  - 用户在本机预览（`http://127.0.0.1:18080/admin/account-lifecycle`）实测确认「精简版 / 详细版 / 自定义」与全景图修正无闪退、无遮挡。
+- **已知限制与未验证项**：
+  - 线上升级后需在「账号生命周期」页面点击一次右上角「同步」以按北京时间全量重算既有历史日汇总。
+- **版本与交付物**：
+  - `main-z` 分支已提交并推送 `v0.2.31-z.13` 标签，由 GitHub Actions 自动构建发布多架构二进制与 Docker 镜像。
+
+---
+
 ## 2026-12-22 · v0.2.31-z.12 企微领导版精简日报、报错内容聚合、禁止保存误发与内置中文字体
 
 - **需求**：用户上线实测 `v0.2.31-z.11` 企微日报后提出 4 项关键体验改进：
