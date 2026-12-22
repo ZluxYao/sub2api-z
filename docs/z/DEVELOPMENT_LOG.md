@@ -4,6 +4,36 @@
 
 ---
 
+## 2026-12-22 · v0.2.31-z.12 企微领导版精简日报、报错内容聚合、禁止保存误发与内置中文字体
+
+- **需求**：用户上线实测 `v0.2.31-z.11` 企微日报后提出 4 项关键体验改进：
+  1. 企微日报面向领导阅读，需精简篇幅、**彻底隐藏所有账号邮箱与账号名**；
+  2. 「主要报错」改为展示**实际报错内容**（次数与占比），不再点名账号邮箱；
+  3. 全景图 PNG 在 Linux 服务器开箱即显示高清中文，不依赖人工安装系统字体；
+  4. **保存配置后不要默认立即发一条到群里**，仅在点击「立即发送测试到群」或次日到达设定时间时发送。
+- **具体改动与涉及文件**：
+  - **禁止保存配置后立刻误发群**：
+    - `backend/internal/service/account_lifecycle_wecom_z.go`：为 `WeComDailyReportConfig` 新增 `armed_at` 生效时间锚点，并在 `shouldFireScheduledWeComReport` 引入严格 4 重校验（到达设定时间 + 仅限设定时间后 15 分钟窗口内 + `armed_at` 必须早于当日设定时间 + 按日去重），彻底杜绝在设定时间之后保存配置时立即补发的问题；同步更新 `frontend/src/i18n/locales/{zh,en}/admin/accountLifecycle.ts` 说明文案。
+  - **领导版精简日报与真实报错内容 Top 3**：
+    - `backend/internal/repository/account_lifecycle_repo_z.go`：`GetWeComDailyReportData` 改为直接从 `ops_error_logs` 聚合昨日非 `count_tokens` 报错的 `(状态码, 上游/网关错误消息, 错误码/类型)` Top 3 原因及占比，并统计即将到期账号的套餐构成（`ExpiringPlanCounts`），移除账号名/邮箱查询；
+    - `backend/internal/service/account_lifecycle_wecom_z.go`：新增 `SanitizeWeComErrorReason`（解包 JSON 错误体、剥离 HTML/邮箱/密钥/UUID/请求 ID 并归并常见上游故障为简明中文描述）与重构后的 `BuildWeComDailyReportMarkdown`（约 11 行一屏可读，零邮箱、零账号名）。
+  - **开箱即用高清中文全景图 PNG**：
+    - 新增 `backend/internal/service/fonts/panorama_cjk_subset_z.ttf`（67 KB，SIL OFL 1.1 开源 Noto Sans SC 精简子集，含完整 ASCII、全文件全部汉字及常见地区名，附 `OFL-NotoSansSC.txt` 许可文件）；
+    - `backend/internal/service/account_lifecycle_panorama_z.go`：通过 `//go:embed` 内置兜底中文字体，优先读取系统完整 CJK 字体，无系统字体时自动使用内置 Noto Sans SC 子集保证 100% 中文高清渲染，并移除首次失败永久缓存限制。
+  - **版本与单测**：`backend/cmd/server/VERSION` 递增至 `0.2.31-z.12`；扩展 `TestWeComDailyReportConfigAndMarkdown` 覆盖脱敏无邮箱断言、保存防误发 4 种时序边界、以及强制使用内置中文字体的 PNG 出图校验。
+- **验证方法与结果**：
+  - `cd frontend && pnpm run build`：**`check:i18n` 3/3、`vue-tsc -b` 与 Vite 构建全部通过**；
+  - `cd backend && PANORAMA_EMBEDDED_FONT_OUT=... go test -v -tags unit -count=1 -run "TestWeComDailyReportConfigAndMarkdown|TestBuildAndRenderPanoramaPNG|AccountLifecycle" ./internal/service/... ./internal/handler/admin/...`：**全部通过**；
+  - `go vet ./internal/service/... ./internal/repository/... ./internal/handler/admin/... ./internal/server/...`：**通过（0 警告）**；
+  - `go build -tags embed -o /dev/null ./cmd/server`：**前后端一体单二进制编译通过**；
+  - 实图视觉核验强制使用内置 67 KB 字库渲染的 `panorama_embedded_cjk.png`：标题、图例、泳道地区标签、峰值/当前/日均标签及页脚「至」字全部清晰无缺字方块。
+- **已知限制与未验证项**：
+  - 极少数生僻自定义地区名在未安装系统完整中文字体的 Linux 机器上可能缺字，安装 `fonts-wqy-zenhei` 即可自动覆盖全部汉字。
+- **版本与交付物**：
+  - `main-z` 分支已提交并推送 `v0.2.31-z.12` 标签，由 GitHub Actions 自动构建发布多架构二进制与 Docker 镜像。
+
+---
+
 ## 2026-12-22 · v0.2.31-z.11 默认按账号名称排序 + 内置企业微信群机器人每日运营日报
 
 - **需求**：

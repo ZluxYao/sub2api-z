@@ -111,7 +111,7 @@ export default {
     wecom: {
       title: 'WeCom Daily Ops Report',
       enableLabel: 'Enable Daily Scheduled Push',
-      enableHint: 'Automatically summarizes yesterday output, tokens, success rate, pool IQ distribution, top errors, and expiring/upgrade alerts',
+      enableHint: 'Automatically posts a concise executive daily report (no account emails) and Chinese panorama PNG at the scheduled time; saving never sends immediately — only clicking Test Send triggers a manual push',
       webhookLabel: 'WeCom Bot Webhook URL',
       webhookPlaceholder: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...',
       webhookKeepPlaceholder: 'Leave blank to keep saved webhook, or paste a new URL to replace',

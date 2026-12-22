@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -26,16 +27,22 @@ const (
 	wecomReportMaxBytes       = 3950
 )
 
-var wecomSendTimeRegexp = regexp.MustCompile(`^([01][0-9]|2[0-3]):([0-5][0-9])$`)
+var (
+	wecomSendTimeRegexp     = regexp.MustCompile(`^([01][0-9]|2[0-3]):([0-5][0-9])$`)
+	wecomEmailRedactRegexp  = regexp.MustCompile(`(?i)[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}`)
+	wecomSecretRedactRegexp = regexp.MustCompile(`(?i)\b(sk-[a-z0-9_\-]{8,}|bearer\s+[a-z0-9._\-]+|req_[a-z0-9_\-]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b`)
+	wecomSpaceCollapse      = regexp.MustCompile(`\s+`)
+)
 
 // WeComDailyReportConfig persists the WeCom webhook and schedule parameters.
 type WeComDailyReportConfig struct {
-	Enabled           bool   `json:"enabled"`
-	WebhookURL        string `json:"webhook_url"`
-	SendTime          string `json:"send_time"`           // "HH:MM" in Asia/Shanghai (default "09:00")
-	ExpiringDays      int    `json:"expiring_days"`       // default 3
-	UpgradeStreakDays int    `json:"upgrade_streak_days"` // default 7
-	IncludePanorama   bool   `json:"include_panorama"`    // default true: attach 30-day paid pool panorama PNG
+	Enabled           bool       `json:"enabled"`
+	WebhookURL        string     `json:"webhook_url"`
+	SendTime          string     `json:"send_time"`           // "HH:MM" in Asia/Shanghai (default "09:00")
+	ExpiringDays      int        `json:"expiring_days"`       // default 3
+	UpgradeStreakDays int        `json:"upgrade_streak_days"` // default 7
+	IncludePanorama   bool       `json:"include_panorama"`    // default true: attach 30-day paid pool panorama PNG
+	ArmedAt           *time.Time `json:"armed_at,omitempty"`  // UTC time when scheduled sending was armed/updated (prevents immediate blast on save)
 }
 
 // WeComDailyReportStatus tracks last delivery timestamp, date dedupe key, and error.
@@ -79,6 +86,14 @@ type WeComDailyReportAccountBrief struct {
 	Detail      string  `json:"detail"`
 }
 
+// WeComDailyReportErrorReason summarizes a top normalized error reason for executive visibility (no account emails).
+type WeComDailyReportErrorReason struct {
+	StatusCode int     `json:"status_code"`
+	Summary    string  `json:"summary"`
+	Count      int64   `json:"count"`
+	SharePct   float64 `json:"share_pct"`
+}
+
 // WeComDailyReportData aggregates all yesterday metrics + current pool health for WeCom delivery.
 type WeComDailyReportData struct {
 	ReportDate string // YYYY-MM-DD (yesterday in Asia/Shanghai)
@@ -114,18 +129,20 @@ type WeComDailyReportData struct {
 	DegradedCount   int64
 
 	// Yesterday's state changes
-	YesterdayNewDegraded  int64
-	YesterdayRecovered    int64
+	YesterdayNewDegraded   int64
+	YesterdayRecovered     int64
 	YesterdayExpiredToFree int64
 
-	// Actionable lists
-	ExpiringDays      int
-	ExpiringCount     int64
-	ExpiringTop       []WeComDailyReportAccountBrief
-	UpgradeStreakDays int
-	UpgradeCount      int64
-	UpgradeTop        []WeComDailyReportAccountBrief
-	TopErrorAccounts  []WeComDailyReportAccountBrief
+	// Executive actionable summary (counts & top error reasons — no raw emails in report)
+	ExpiringDays       int
+	ExpiringCount      int64
+	ExpiringPlanCounts map[string]int64
+	ExpiringTop        []WeComDailyReportAccountBrief
+	UpgradeStreakDays  int
+	UpgradeCount       int64
+	UpgradeTop         []WeComDailyReportAccountBrief
+	TopErrorAccounts   []WeComDailyReportAccountBrief
+	TopErrorReasons    []WeComDailyReportErrorReason
 }
 
 func defaultWeComDailyReportConfig() WeComDailyReportConfig {
@@ -268,31 +285,116 @@ func formatWeComIntComma(v int64) string {
 	return b.String()
 }
 
-// BuildWeComDailyReportMarkdown renders a compact, mobile-friendly WeCom Markdown daily summary.
-func BuildWeComDailyReportMarkdown(data *WeComDailyReportData) string {
-	if data == nil {
+func formatWeComMoneyComma(v float64) string {
+	neg := v < 0
+	if neg {
+		v = -v
+	}
+	whole := int64(v)
+	frac := fmt.Sprintf("%.2f", v-float64(whole))
+	if len(frac) >= 2 && frac[0] == '1' {
+		// Handle rounding carry like 99.999 -> 100.00
+		whole++
+		frac = "0.00"
+	}
+	dotPart := ".00"
+	if idx := strings.IndexByte(frac, '.'); idx >= 0 {
+		dotPart = frac[idx:]
+	}
+	prefix := "$"
+	if neg {
+		prefix = "-$"
+	}
+	return prefix + formatWeComIntComma(whole) + dotPart
+}
+
+// SanitizeWeComErrorReason normalizes an ops_error_logs message into a concise, privacy-safe executive summary.
+func SanitizeWeComErrorReason(statusCode int, rawMsg, providerCode, errorType string) string {
+	msg := strings.TrimSpace(rawMsg)
+	// Attempt to unwrap JSON {"error":{"message":"..."}} or {"message":"..."}
+	if strings.HasPrefix(msg, "{") {
+		var parsed map[string]any
+		if json.Unmarshal([]byte(msg), &parsed) == nil {
+			if errObj, ok := parsed["error"].(map[string]any); ok {
+				if inner, ok := errObj["message"].(string); ok && strings.TrimSpace(inner) != "" {
+					msg = inner
+				}
+			} else if inner, ok := parsed["message"].(string); ok && strings.TrimSpace(inner) != "" {
+				msg = inner
+			} else if inner, ok := parsed["detail"].(string); ok && strings.TrimSpace(inner) != "" {
+				msg = inner
+			}
+		}
+	}
+	// Strip HTML pages (e.g. Cloudflare 502/503 HTML)
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "<html") || strings.Contains(lower, "<!doctype") {
+		msg = ""
+	}
+	// Strip emails, tokens, UUIDs, request IDs
+	msg = wecomEmailRedactRegexp.ReplaceAllString(msg, "")
+	msg = wecomSecretRedactRegexp.ReplaceAllString(msg, "")
+	// Strip common noisy prefixes like "upstream error: status 502: "
+	if idx := strings.Index(msg, "\n"); idx >= 0 {
+		msg = msg[:idx]
+	}
+	msg = wecomSpaceCollapse.ReplaceAllString(strings.TrimSpace(msg), " ")
+	msg = strings.Trim(msg, ":-,;()[] ")
+
+	// Map well-known error messages to crisp Chinese executive descriptions
+	l := strings.ToLower(msg + " " + providerCode + " " + errorType)
+	switch {
+	case strings.Contains(l, "bad gateway") || statusCode == 502:
+		if msg == "" || strings.Contains(strings.ToLower(msg), "bad gateway") {
+			return "上游网关异常（Bad Gateway）"
+		}
+	case strings.Contains(l, "service unavailable") || strings.Contains(l, "overloaded") || strings.Contains(l, "high demand"):
+		return "上游服务过载 / 暂不可用"
+	case strings.Contains(l, "gateway timeout") || strings.Contains(l, "context deadline") || strings.Contains(l, "timeout") || statusCode == 504:
+		return "上游响应超时"
+	case strings.Contains(l, "rate limit") || strings.Contains(l, "too many requests") || strings.Contains(l, "usage limit") || strings.Contains(l, "quota"):
+		return "触发上游限流 / 额度受限"
+	case strings.Contains(l, "invalid_api_key") || strings.Contains(l, "unauthorized") || strings.Contains(l, "token expired") || strings.Contains(l, "invalid_grant") || statusCode == 401:
+		return "账号鉴权失效 / Token 过期"
+	case strings.Contains(l, "cloudflare") || strings.Contains(l, "cf-mitigated") || strings.Contains(l, "access denied") || strings.Contains(l, "forbidden"):
+		return "上游风控拦截 / 访问受限"
+	case strings.Contains(l, "connection reset") || strings.Contains(l, "eof") || strings.Contains(l, "broken pipe") || strings.Contains(l, "ws "):
+		return "上游连接中断"
+	}
+
+	if msg == "" {
+		return defaultWeComStatusReason(statusCode)
+	}
+	return truncateLifecycleText(msg, 40)
+}
+
+func defaultWeComStatusReason(code int) string {
+	switch {
+	case code == 502:
+		return "上游网关异常（Bad Gateway）"
+	case code == 503:
+		return "上游服务过载 / 暂不可用"
+	case code == 504:
+		return "上游响应超时"
+	case code >= 500:
+		return "上游服务内部错误"
+	case code == 429:
+		return "触发限流 / 额度受限"
+	case code == 401:
+		return "鉴权失效 / Token 过期"
+	case code == 403:
+		return "上游风控 / 访问受限"
+	case code == 400:
+		return "请求参数异常"
+	default:
+		return "上游请求异常"
+	}
+}
+
+func formatWeComPlanBreakdown(counts map[string]int64) string {
+	if len(counts) == 0 {
 		return ""
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "### Sub2API 昨日运营日报（%s）\n\n", data.ReportDate)
-
-	// 1. Yesterday's production & reliability
-	b.WriteString("**一、昨日产出与请求**\n")
-	fmt.Fprintf(&b, "> 官方产额：<font color=\"info\">**$%.2f**</font>（实扣 $%.2f）\n", data.StandardCost, data.UserCost)
-	fmt.Fprintf(&b, "> 总 Token：**%s** · 缓存命中率：**%s**\n", formatCompactTokensWeCom(data.TotalTokens), formatWeComPercent(data.CacheHitRate))
-	fmt.Fprintf(&b, "> 总请求数：**%s**（成功 %s · 报错 <font color=\"warning\">%s</font>，非429报错 %s）\n",
-		formatWeComIntComma(data.TotalAttempts),
-		formatWeComIntComma(data.SuccessRequests),
-		formatWeComIntComma(data.ErrorTotal),
-		formatWeComIntComma(data.Non429Errors),
-	)
-	fmt.Fprintf(&b, "> 有效成功率（不含429）：<font color=\"info\">**%s**</font> · 上游总成功率：**%s**\n\n",
-		formatWeComPercent(data.EffectiveSuccessRate),
-		formatWeComPercent(data.TotalSuccessRate),
-	)
-
-	// 2. Pool & IQ distribution
-	b.WriteString("**二、号池与智商分布**\n")
 	planOrder := []struct {
 		key   string
 		label string
@@ -306,103 +408,140 @@ func BuildWeComDailyReportMarkdown(data *WeComDailyReportData) string {
 		{"enterprise", "Enterprise"},
 		{"edu", "Edu"},
 	}
-	planParts := make([]string, 0, len(planOrder))
+	parts := make([]string, 0, len(planOrder))
 	for _, p := range planOrder {
-		if cnt := data.PlanCounts[p.key]; cnt > 0 {
-			planParts = append(planParts, fmt.Sprintf("%s: **%d**", p.label, cnt))
+		if cnt := counts[p.key]; cnt > 0 {
+			parts = append(parts, fmt.Sprintf("%s: **%d**", p.label, cnt))
 		}
 	}
-	if len(planParts) > 0 {
-		fmt.Fprintf(&b, "> 在役付费：**%d** 个（%s）\n", data.PaidActiveTotal, strings.Join(planParts, " · "))
+	return strings.Join(parts, " · ")
+}
+
+func formatWeComPlanBreakdownPlain(counts map[string]int64) string {
+	if len(counts) == 0 {
+		return ""
+	}
+	planOrder := []struct {
+		key   string
+		label string
+	}{
+		{"pro500", "Pro 500"},
+		{"pro200", "Pro 200"},
+		{"pro100", "Pro 100"},
+		{"plus", "Plus"},
+		{"team", "Team"},
+		{"go", "Go"},
+		{"enterprise", "Enterprise"},
+		{"edu", "Edu"},
+	}
+	parts := make([]string, 0, len(planOrder))
+	for _, p := range planOrder {
+		if cnt := counts[p.key]; cnt > 0 {
+			parts = append(parts, fmt.Sprintf("%s: %d", p.label, cnt))
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+// BuildWeComDailyReportMarkdown renders a concise, leadership-friendly WeCom Markdown daily summary (zero emails).
+func BuildWeComDailyReportMarkdown(data *WeComDailyReportData) string {
+	if data == nil {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "### Sub2API 昨日运营日报（%s）\n\n", data.ReportDate)
+
+	// 1. Yesterday's production & reliability (3 crisp lines)
+	b.WriteString("**一、产出与稳定性**\n")
+	fmt.Fprintf(&b, "> 官方产额：<font color=\"info\">**%s**</font> · 总 Token：**%s** · 缓存命中：**%s**\n",
+		formatWeComMoneyComma(data.StandardCost),
+		formatCompactTokensWeCom(data.TotalTokens),
+		formatWeComPercent(data.CacheHitRate),
+	)
+	fmt.Fprintf(&b, "> 请求总量：**%s**（成功 %s · 报错 <font color=\"warning\">%s</font>）\n",
+		formatWeComIntComma(data.TotalAttempts),
+		formatWeComIntComma(data.SuccessRequests),
+		formatWeComIntComma(data.ErrorTotal),
+	)
+	fmt.Fprintf(&b, "> 有效成功率（不含429）：<font color=\"info\">**%s**</font> · 上游总成功率：**%s**\n\n",
+		formatWeComPercent(data.EffectiveSuccessRate),
+		formatWeComPercent(data.TotalSuccessRate),
+	)
+
+	// 2. Pool health & changes (4 crisp lines, zero emails)
+	b.WriteString("**二、号池健康与变更**\n")
+	if planText := formatWeComPlanBreakdown(data.PlanCounts); planText != "" {
+		fmt.Fprintf(&b, "> 在役付费：**%d** 个（%s）\n", data.PaidActiveTotal, planText)
 	} else {
 		fmt.Fprintf(&b, "> 在役付费：**%d** 个\n", data.PaidActiveTotal)
 	}
-	fmt.Fprintf(&b, "> 智商分布：正常 <font color=\"info\">**%d**</font> · 微降智 <font color=\"warning\">**%d**</font> · 降智 <font color=\"warning\">**%d**</font>\n",
-		data.NormalCount, data.MildCount, data.DegradedCount,
+	normalPctText := ""
+	if data.PaidActiveTotal > 0 {
+		normalPctText = fmt.Sprintf("（%.1f%%）", float64(data.NormalCount)*100.0/float64(data.PaidActiveTotal))
+	}
+	fmt.Fprintf(&b, "> 当前智商：正常 <font color=\"info\">**%d**</font>%s · 微降智 **%d** · 降智 <font color=\"warning\">**%d**</font>\n",
+		data.NormalCount, normalPctText, data.MildCount, data.DegradedCount,
 	)
-	fmt.Fprintf(&b, "> 昨日变化：新增降智 **%d** · 恢复正常 **%d** · 到期转 Free **%d**\n\n",
+	fmt.Fprintf(&b, "> 昨日变化：新增降智 **%d** · 恢复正常 **%d** · 到期转 Free **%d**\n",
 		data.YesterdayNewDegraded, data.YesterdayRecovered, data.YesterdayExpiredToFree,
 	)
-
-	// 3. Major error breakdown
-	b.WriteString("**三、主要报错（昨日）**\n")
-	if data.ErrorTotal == 0 {
-		b.WriteString("> <font color=\"info\">昨日无上游报错</font>\n\n")
-	} else {
-		errParts := make([]string, 0, 6)
-		for _, item := range []struct {
-			label string
-			cnt   int64
-		}{
-			{"503", data.Error503},
-			{"5xx", data.Error5xx},
-			{"429", data.Error429},
-			{"403", data.Error403},
-			{"401", data.Error401},
-			{"其他", data.ErrorOther},
-		} {
-			if item.cnt > 0 {
-				errParts = append(errParts, fmt.Sprintf("`%s`: **%s**", item.label, formatWeComIntComma(item.cnt)))
-			}
-		}
-		if len(errParts) > 0 {
-			fmt.Fprintf(&b, "> 分布：%s\n", strings.Join(errParts, " · "))
-		}
-		if len(data.TopErrorAccounts) > 0 {
-			topParts := make([]string, 0, len(data.TopErrorAccounts))
-			for _, acct := range data.TopErrorAccounts {
-				topParts = append(topParts, fmt.Sprintf("`%s`(%s)", truncateLifecycleText(acct.AccountName, 26), acct.Detail))
-			}
-			fmt.Fprintf(&b, "> 报错最多：%s\n", strings.Join(topParts, "、"))
-		}
-		b.WriteString("\n")
-	}
-
-	// 4. Expiring & upgrade candidates
-	b.WriteString("**四、待关注提醒**\n")
 	expDays := data.ExpiringDays
 	if expDays <= 0 {
 		expDays = 3
 	}
-	if data.ExpiringCount == 0 {
-		fmt.Fprintf(&b, "> 即将到期（%d天内）：**0** 个\n", expDays)
-	} else {
-		names := make([]string, 0, len(data.ExpiringTop))
-		for _, a := range data.ExpiringTop {
-			names = append(names, fmt.Sprintf("`%s`(%s)", truncateLifecycleText(a.AccountName, 24), a.Detail))
-		}
-		suffix := ""
-		if len(names) > 0 {
-			suffix = "：" + strings.Join(names, "、")
-			if data.ExpiringCount > int64(len(names)) {
-				suffix += " 等"
-			}
-		}
-		fmt.Fprintf(&b, "> 即将到期（%d天内）：<font color=\"warning\">**%d**</font> 个%s\n", expDays, data.ExpiringCount, suffix)
-	}
-
 	upDays := data.UpgradeStreakDays
 	if upDays <= 0 {
 		upDays = 7
 	}
-	if data.UpgradeCount == 0 {
-		fmt.Fprintf(&b, "> 可升级候选（连续正常≥%d天 Plus）：**0** 个\n", upDays)
+	expDetail := ""
+	if data.ExpiringCount > 0 {
+		if planSub := formatWeComPlanBreakdownPlain(data.ExpiringPlanCounts); planSub != "" {
+			expDetail = fmt.Sprintf("（%s）", planSub)
+		}
+	}
+	expNumFmt := fmt.Sprintf("**%d**", data.ExpiringCount)
+	if data.ExpiringCount > 0 {
+		expNumFmt = fmt.Sprintf("<font color=\"warning\">**%d**</font>", data.ExpiringCount)
+	}
+	upNumFmt := fmt.Sprintf("**%d**", data.UpgradeCount)
+	if data.UpgradeCount > 0 {
+		upNumFmt = fmt.Sprintf("<font color=\"info\">**%d**</font>", data.UpgradeCount)
+	}
+	fmt.Fprintf(&b, "> 待关注：%d天内到期 %s 个%s · 可升级 Plus（≥%d天正常）%s 个\n\n",
+		expDays, expNumFmt, expDetail, upDays, upNumFmt,
+	)
+
+	// 3. Major error reasons (Top 3 actual error content, zero account names/emails)
+	b.WriteString("**三、主要报错（昨日 Top 3）**\n")
+	if data.ErrorTotal == 0 {
+		b.WriteString("> <font color=\"info\">昨日无上游报错</font>\n")
 	} else {
-		names := make([]string, 0, len(data.UpgradeTop))
-		for _, a := range data.UpgradeTop {
-			names = append(names, fmt.Sprintf("`%s`(%s)", truncateLifecycleText(a.AccountName, 24), a.Detail))
+		reasons := data.TopErrorReasons
+		if len(reasons) == 0 {
+			reasons = synthesizeFallbackErrorReasons(data)
 		}
-		suffix := ""
-		if len(names) > 0 {
-			suffix = "：" + strings.Join(names, "、")
-			if data.UpgradeCount > int64(len(names)) {
-				suffix += " 等"
+		if len(reasons) > 3 {
+			reasons = reasons[:3]
+		}
+		for _, r := range reasons {
+			codeLabel := "异常"
+			if r.StatusCode > 0 {
+				codeLabel = fmt.Sprintf("%d", r.StatusCode)
 			}
+			share := r.SharePct
+			if share <= 0 && data.ErrorTotal > 0 {
+				share = float64(r.Count) * 100.0 / float64(data.ErrorTotal)
+			}
+			fmt.Fprintf(&b, "> `%s` %s：**%s** 次（%.1f%%）\n",
+				codeLabel,
+				r.Summary,
+				formatWeComIntComma(r.Count),
+				share,
+			)
 		}
-		fmt.Fprintf(&b, "> 可升级候选（连续正常≥%d天 Plus）：<font color=\"info\">**%d**</font> 个%s\n", upDays, data.UpgradeCount, suffix)
 	}
 
-	out := b.String()
+	out := strings.TrimRight(b.String(), "\n")
 	// Enforce WeCom 4096-byte UTF-8 ceiling safely.
 	if len(out) > wecomReportMaxBytes {
 		runes := []rune(out)
@@ -410,6 +549,42 @@ func BuildWeComDailyReportMarkdown(data *WeComDailyReportData) string {
 			runes = runes[:len(runes)-1]
 		}
 		out = string(runes) + "\n> ...(已截断)"
+	}
+	return out
+}
+
+func synthesizeFallbackErrorReasons(data *WeComDailyReportData) []WeComDailyReportErrorReason {
+	if data == nil || data.ErrorTotal <= 0 {
+		return nil
+	}
+	type bucket struct {
+		code int
+		desc string
+		cnt  int64
+	}
+	buckets := []bucket{
+		{503, "上游服务过载 / 暂不可用", data.Error503},
+		{502, "上游 5xx 网关 / 内部错误", data.Error5xx},
+		{429, "触发限流 / 额度受限", data.Error429},
+		{403, "上游风控 / 访问受限", data.Error403},
+		{401, "鉴权失效 / Token 过期", data.Error401},
+		{0, "其他上游请求异常", data.ErrorOther},
+	}
+	sort.Slice(buckets, func(i, j int) bool { return buckets[i].cnt > buckets[j].cnt })
+	out := make([]WeComDailyReportErrorReason, 0, 3)
+	for _, bk := range buckets {
+		if bk.cnt <= 0 {
+			continue
+		}
+		out = append(out, WeComDailyReportErrorReason{
+			StatusCode: bk.code,
+			Summary:    bk.desc,
+			Count:      bk.cnt,
+			SharePct:   float64(bk.cnt) * 100.0 / float64(data.ErrorTotal),
+		})
+		if len(out) >= 3 {
+			break
+		}
 	}
 	return out
 }
@@ -543,6 +718,8 @@ func (s *AccountLifecycleService) UpdateWeComDailyReportConfig(ctx context.Conte
 		return nil, errors.New("empty config payload")
 	}
 	cfg, _ := s.loadWeComConfig(ctx)
+	prevEnabled := cfg.Enabled
+	prevSendTime := cfg.SendTime
 	if in.Enabled != nil {
 		cfg.Enabled = *in.Enabled
 	}
@@ -566,6 +743,15 @@ func (s *AccountLifecycleService) UpdateWeComDailyReportConfig(ctx context.Conte
 	normalized, err := normalizeWeComDailyReportConfig(cfg)
 	if err != nil {
 		return nil, err
+	}
+	// Never trigger an immediate scheduled send upon saving/enabling if today's SendTime already passed.
+	if normalized.Enabled {
+		if !prevEnabled || prevSendTime != normalized.SendTime || normalized.ArmedAt == nil {
+			nowUTC := time.Now().UTC()
+			normalized.ArmedAt = &nowUTC
+		}
+	} else {
+		normalized.ArmedAt = nil
 	}
 	raw, err := json.Marshal(normalized)
 	if err != nil {
@@ -634,25 +820,50 @@ func (s *AccountLifecycleService) runWeComReportLoop() {
 	}
 }
 
+func shouldFireScheduledWeComReport(cfg WeComDailyReportConfig, st WeComDailyReportStatus, now time.Time) bool {
+	if !cfg.Enabled || strings.TrimSpace(cfg.WebhookURL) == "" {
+		return false
+	}
+	parts := strings.Split(strings.TrimSpace(cfg.SendTime), ":")
+	if len(parts) != 2 {
+		return false
+	}
+	var hh, mm int
+	if _, err := fmt.Sscanf(cfg.SendTime, "%d:%d", &hh, &mm); err != nil {
+		return false
+	}
+	loc := timezone.Location()
+	localNow := now.In(loc)
+	todayKey := localNow.Format("2006-01-02")
+	if st.LastSentDate == todayKey {
+		return false
+	}
+	scheduledAt := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), hh, mm, 0, 0, loc)
+	// Must be at or after today's scheduled time, and within a 15-minute window (never blasts hours late).
+	if localNow.Before(scheduledAt) || localNow.Sub(scheduledAt) > 15*time.Minute {
+		return false
+	}
+	// If the user armed/updated the schedule at or after today's scheduledAt, do NOT send immediately; wait until tomorrow.
+	if cfg.ArmedAt != nil && !cfg.ArmedAt.In(loc).Before(scheduledAt) {
+		return false
+	}
+	return true
+}
+
 func (s *AccountLifecycleService) maybeSendScheduledWeComReport(now time.Time) {
 	ctx, cancel := context.WithTimeout(s.ctx, 45*time.Second)
 	defer cancel()
 
 	cfg, err := s.loadWeComConfig(ctx)
-	if err != nil || !cfg.Enabled || cfg.WebhookURL == "" {
-		return
-	}
-	loc := timezone.Location()
-	localNow := now.In(loc)
-	todayKey := localNow.Format("2006-01-02")
-	currentHHMM := localNow.Format("15:04")
-	if currentHHMM < cfg.SendTime {
+	if err != nil {
 		return
 	}
 	st := s.loadWeComStatus(ctx)
-	if st.LastSentDate == todayKey {
+	if !shouldFireScheduledWeComReport(cfg, st, now) {
 		return
 	}
+	loc := timezone.Location()
+	todayKey := now.In(loc).Format("2006-01-02")
 
 	// Ensure yesterday's rollup is fresh before building the report.
 	_, _ = s.Sync(ctx, false)

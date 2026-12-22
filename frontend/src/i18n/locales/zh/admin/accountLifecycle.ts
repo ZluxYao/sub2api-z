@@ -111,7 +111,7 @@ export default {
     wecom: {
       title: '企业微信每日运营日报',
       enableLabel: '开启每日定时推送',
-      enableHint: '每天按设定时间自动汇总昨日官方产额、Token、成功率、号池智商分布、主要报错及到期/升级提醒并推送到企微群',
+      enableHint: '每天到达设定时间自动推送昨日精简运营日报（不含账号邮箱）与中文全景图；保存配置不会立即发群，仅点击「立即发送测试到群」时才手动触发',
       webhookLabel: '企业微信机器人 Webhook 地址',
       webhookPlaceholder: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...',
       webhookKeepPlaceholder: '留空保持当前已保存的 Webhook，输入新地址将覆盖',

@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/stretchr/testify/require"
 )
 
@@ -169,11 +171,16 @@ func (r *stubAccountLifecycleRepo) GetWeComDailyReportData(_ context.Context, re
 		YesterdayExpiredToFree: 1,
 		ExpiringDays:           expiringDays,
 		ExpiringCount:          2,
+		ExpiringPlanCounts:     map[string]int64{"pro200": 1, "plus": 1},
 		ExpiringTop:            []WeComDailyReportAccountBrief{{AccountID: 1, AccountName: "04 plus exp@example.com", Detail: "12-24"}},
 		UpgradeStreakDays:      upgradeStreakDays,
 		UpgradeCount:           3,
 		UpgradeTop:             []WeComDailyReportAccountBrief{{AccountID: 2, AccountName: "04 plus up@example.com", Detail: "12天"}},
-		TopErrorAccounts:       []WeComDailyReportAccountBrief{{AccountID: 3, AccountName: "21 pro500 err@example.com", Detail: "38次·503:20"}},
+		TopErrorReasons: []WeComDailyReportErrorReason{
+			{StatusCode: 502, Summary: "上游网关异常（Bad Gateway）", Count: 120, SharePct: 50.0},
+			{StatusCode: 503, Summary: "上游服务过载 / 暂不可用", Count: 60, SharePct: 25.0},
+			{StatusCode: 429, Summary: "触发限流 / 额度受限", Count: 55, SharePct: 22.9},
+		},
 	}, nil
 }
 
@@ -510,13 +517,58 @@ func TestWeComDailyReportConfigAndMarkdown(t *testing.T) {
 	require.Equal(t, "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=1234****efgh", view.MaskedWebhookURL)
 	require.Equal(t, "09:30", view.SendTime)
 	require.Contains(t, view.PreviewMarkdown, "Sub2API 昨日运营日报")
-	require.Contains(t, view.PreviewMarkdown, "$1842.50")
+	require.Contains(t, view.PreviewMarkdown, "$1,842.50")
 	require.Contains(t, view.PreviewMarkdown, "2.65B")
 	require.Contains(t, view.PreviewMarkdown, "93.40%")
 	require.Contains(t, view.PreviewMarkdown, "99.35%")
 	require.Contains(t, view.PreviewMarkdown, "Pro 500: **12**")
-	require.Contains(t, view.PreviewMarkdown, "即将到期（3天内）")
-	require.Contains(t, view.PreviewMarkdown, "可升级候选（连续正常≥7天 Plus）")
+	require.Contains(t, view.PreviewMarkdown, "3天内到期")
+	require.Contains(t, view.PreviewMarkdown, "Pro 200: 1 · Plus: 1")
+	require.Contains(t, view.PreviewMarkdown, "可升级 Plus（≥7天正常）")
+	require.Contains(t, view.PreviewMarkdown, "主要报错（昨日 Top 3）")
+	require.Contains(t, view.PreviewMarkdown, "`502` 上游网关异常（Bad Gateway）：**120** 次（50.0%）")
+	// Leadership report MUST NOT leak raw account emails or account names
+	require.NotContains(t, view.PreviewMarkdown, "@example.com")
+	require.NotContains(t, view.PreviewMarkdown, "exp@example.com")
+	require.NotContains(t, view.PreviewMarkdown, "err@example.com")
+
+	// Sanitizer strips emails, JSON wrappers, and secret tokens cleanly
+	require.Equal(t, "上游网关异常（Bad Gateway）", SanitizeWeComErrorReason(502, `<html>502 Bad Gateway</html>`, "", ""))
+	require.NotContains(t, SanitizeWeComErrorReason(500, `{"error":{"message":"account user@secret.com failed req_1234567890"}}`, "", ""), "@secret.com")
+
+	// Scheduler guard: saving after today's SendTime MUST NOT auto-send immediately!
+	loc := timezone.Location()
+	armedLate := time.Date(2026, 12, 22, 23, 55, 0, 0, loc).UTC()
+	cfgLate := WeComDailyReportConfig{Enabled: true, WebhookURL: url, SendTime: "09:00", ArmedAt: &armedLate}
+	require.False(t, shouldFireScheduledWeComReport(cfgLate, WeComDailyReportStatus{}, armedLate.Add(time.Minute)))
+	// Even if armed at 09:00:30 for a 09:00 job, must NOT fire today
+	armedJustAfter := time.Date(2026, 12, 22, 9, 0, 30, 0, loc).UTC()
+	cfgJustAfter := WeComDailyReportConfig{Enabled: true, WebhookURL: url, SendTime: "09:00", ArmedAt: &armedJustAfter}
+	require.False(t, shouldFireScheduledWeComReport(cfgJustAfter, WeComDailyReportStatus{}, armedJustAfter.Add(time.Minute)))
+	// Tomorrow at 09:01 fires cleanly once, then deduped
+	tomorrow0901 := time.Date(2026, 12, 23, 9, 1, 0, 0, loc).UTC()
+	require.True(t, shouldFireScheduledWeComReport(cfgLate, WeComDailyReportStatus{}, tomorrow0901))
+	require.False(t, shouldFireScheduledWeComReport(cfgLate, WeComDailyReportStatus{LastSentDate: "2026-12-23"}, tomorrow0901.Add(time.Minute)))
+	// Hours after SendTime (>15m window) must NOT blast
+	tomorrow1400 := time.Date(2026, 12, 23, 14, 0, 0, 0, loc).UTC()
+	require.False(t, shouldFireScheduledWeComReport(cfgLate, WeComDailyReportStatus{}, tomorrow1400))
+
+	// Embedded SIL OFL Noto Sans SC subset MUST load & render crisp Chinese PNG without any system font
+	embFont, err := loadEmbeddedPanoramaCJKFont()
+	require.NoError(t, err)
+	require.NotNil(t, embFont)
+	embPNG, err := renderPanoramaPNGWithFont(BuildPanoramaData([]AccountLifecyclePanoramaAccount{
+		{
+			AccountID: 1, AccountName: "01 pro500 a@example.com", PlanType: "pro500", Region: "美区", MonitorStatus: AccountMonitorStatusNormal,
+			Segments: []AccountLifecycleDegradationSegment{{State: "normal", Start: armedLate.AddDate(0, 0, -20), Last: armedLate, Rounds: 20}},
+		},
+	}, []AccountLifecyclePanoramaDailyCost{{Date: "2026-12-21", Label: "12-21", StandardCost: 1200}}, 30, armedLate), embFont, true)
+	require.NoError(t, err)
+	require.Greater(t, len(embPNG), 4000)
+	require.Equal(t, []byte{0x89, 0x50, 0x4e, 0x47}, embPNG[:4])
+	if outDir := os.Getenv("PANORAMA_EMBEDDED_FONT_OUT"); outDir != "" {
+		_ = os.WriteFile(filepath.Join(outDir, "panorama_embedded_cjk.png"), embPNG, 0o644)
+	}
 }
 
 func TestBuildAndRenderPanoramaPNG(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -321,53 +322,79 @@ func samplePoolNormalRateAt(accounts []AccountLifecyclePanoramaAccount, sampleAt
 
 // --- Pure Go High-DPI PNG Renderer ---
 
+//go:embed fonts/panorama_cjk_subset_z.ttf
+var embeddedPanoramaCJKFont []byte
+
 var (
-	panoramaFontOnce  sync.Once
-	panoramaFont      *opentype.Font
-	panoramaHasCJK    bool
+	panoramaFontMu      sync.Mutex
+	panoramaFont        *opentype.Font
+	panoramaHasCJK      bool
+	panoramaUsingSystem bool
 )
 
+func loadEmbeddedPanoramaCJKFont() (*opentype.Font, error) {
+	if len(embeddedPanoramaCJKFont) == 0 {
+		return nil, fmt.Errorf("embedded CJK font is empty")
+	}
+	return opentype.Parse(embeddedPanoramaCJKFont)
+}
+
 func loadPanoramaFont() (*opentype.Font, bool) {
-	panoramaFontOnce.Do(func() {
-		candidates := []string{}
-		if custom := strings.TrimSpace(os.Getenv("SUB2API_PANORAMA_FONT")); custom != "" {
-			candidates = append(candidates, custom)
+	panoramaFontMu.Lock()
+	defer panoramaFontMu.Unlock()
+	// Once a full system CJK font is loaded, reuse it without re-probing disk.
+	if panoramaFont != nil && panoramaUsingSystem {
+		return panoramaFont, true
+	}
+	candidates := []string{}
+	if custom := strings.TrimSpace(os.Getenv("SUB2API_PANORAMA_FONT")); custom != "" {
+		candidates = append(candidates, custom)
+	}
+	// Prefer full system CJK fonts when installed (supports arbitrary custom region names).
+	candidates = append(candidates,
+		"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+		"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+		"/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+		"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+		"/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+		"/usr/share/fonts/opentype/source-han-sans/SourceHanSansCN-Regular.otf",
+		"/System/Library/Fonts/Hiragino Sans GB.ttc",
+		"/System/Library/Fonts/STHeiti Medium.ttc",
+		"/Library/Fonts/Arial Unicode.ttf",
+	)
+	for _, path := range candidates {
+		raw, err := os.ReadFile(path)
+		if err != nil || len(raw) == 0 {
+			continue
 		}
-		// Common open-source Linux CJK fonts & macOS system CJK fonts (never committed to repo).
-		candidates = append(candidates,
-			"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-			"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-			"/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-			"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-			"/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-			"/usr/share/fonts/opentype/source-han-sans/SourceHanSansCN-Regular.otf",
-			"/System/Library/Fonts/Hiragino Sans GB.ttc",
-			"/System/Library/Fonts/STHeiti Medium.ttc",
-			"/Library/Fonts/Arial Unicode.ttf",
-		)
-		for _, path := range candidates {
-			raw, err := os.ReadFile(path)
-			if err != nil || len(raw) == 0 {
-				continue
-			}
-			if f, err := opentype.Parse(raw); err == nil {
+		if f, err := opentype.Parse(raw); err == nil {
+			panoramaFont = f
+			panoramaHasCJK = true
+			panoramaUsingSystem = true
+			return panoramaFont, true
+		}
+		if col, err := opentype.ParseCollection(raw); err == nil && col.NumFonts() > 0 {
+			if f, fErr := col.Font(0); fErr == nil {
 				panoramaFont = f
 				panoramaHasCJK = true
-				return
-			}
-			if col, err := opentype.ParseCollection(raw); err == nil && col.NumFonts() > 0 {
-				if f, fErr := col.Font(0); fErr == nil {
-					panoramaFont = f
-					panoramaHasCJK = true
-					return
-				}
+				panoramaUsingSystem = true
+				return panoramaFont, true
 			}
 		}
-		if f, err := opentype.Parse(goregular.TTF); err == nil {
-			panoramaFont = f
-			panoramaHasCJK = false
-		}
-	})
+	}
+	// Built-in SIL OFL Noto Sans SC subset: guarantees crisp Chinese PNGs on bare Linux/Docker servers.
+	if panoramaFont != nil && panoramaHasCJK {
+		return panoramaFont, true
+	}
+	if f, err := loadEmbeddedPanoramaCJKFont(); err == nil {
+		panoramaFont = f
+		panoramaHasCJK = true
+		return panoramaFont, true
+	}
+	if f, err := opentype.Parse(goregular.TTF); err == nil {
+		panoramaFont = f
+		panoramaHasCJK = false
+	}
 	return panoramaFont, panoramaHasCJK
 }
 
@@ -433,6 +460,10 @@ func RenderPanoramaPNG(data *AccountLifecyclePanoramaData) ([]byte, error) {
 		return nil, fmt.Errorf("nil panorama data")
 	}
 	f, hasCJK := loadPanoramaFont()
+	return renderPanoramaPNGWithFont(data, f, hasCJK)
+}
+
+func renderPanoramaPNGWithFont(data *AccountLifecyclePanoramaData, f *opentype.Font, hasCJK bool) ([]byte, error) {
 	titleFace := makeFace(f, 24)
 	subFace := makeFace(f, 15)
 	labelFace := makeFace(f, 14)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -2293,52 +2294,66 @@ func (r *accountLifecycleRepository) GetWeComDailyReportData(ctx context.Context
 	out.EffectiveSuccessRate = m.EffectiveSuccessRate
 	out.TotalSuccessRate = m.TotalSuccessRate
 
-	// 2. Top 3 accounts with most errors yesterday.
+	// 2. Top error reasons yesterday from ops_error_logs (sanitized executive content, zero emails).
+	out.ExpiringPlanCounts = make(map[string]int64)
 	if errRows, err := r.db.QueryContext(ctx, `
 		SELECT
-			d.account_id,
-			COALESCE(NULLIF(a.name, ''), p.account_name, '#' || d.account_id::text),
-			COALESCE(p.plan_type, ''),
-			d.error_total,
-			d.error_503,
-			d.error_5xx,
-			d.error_429,
-			d.error_403,
-			d.error_401
-		FROM account_lifecycle_daily_stats d
-		LEFT JOIN account_lifecycle_profiles p ON p.account_id = d.account_id
-		LEFT JOIN accounts a ON a.id = d.account_id
-		WHERE d.stat_date = $1::date AND d.error_total > 0
-		ORDER BY d.error_total DESC, d.account_id ASC
-		LIMIT 3
-	`, dateStr); err == nil {
+			COALESCE(upstream_status_code, status_code, 0) AS eff_code,
+			COALESCE(NULLIF(BTRIM(upstream_error_message), ''), NULLIF(BTRIM(error_message), ''), '') AS raw_msg,
+			COALESCE(provider_error_code, '') AS prov_code,
+			COALESCE(error_type, '') AS err_type,
+			COUNT(*) AS cnt
+		FROM ops_error_logs
+		WHERE created_at >= $1 AND created_at < $2
+		  AND COALESCE(is_count_tokens, FALSE) = FALSE
+		GROUP BY 1, 2, 3, 4
+		ORDER BY cnt DESC
+		LIMIT 40
+	`, dayStart.UTC(), dayEnd.UTC()); err == nil {
 		defer func() { _ = errRows.Close() }()
+		type reasonKey struct {
+			code    int
+			summary string
+		}
+		merged := make(map[reasonKey]int64)
+		var totalOpsErr int64
 		for errRows.Next() {
-			var aid, errTot, e503, e5xx, e429, e403, e401 int64
-			var name, plan string
-			if errRows.Scan(&aid, &name, &plan, &errTot, &e503, &e5xx, &e429, &e403, &e401) == nil {
-				mainCode := fmt.Sprintf("%d次", errTot)
-				switch {
-				case e403 > 0 && e403 >= e503 && e403 >= e5xx && e403 >= e429:
-					mainCode = fmt.Sprintf("%d次·403:%d", errTot, e403)
-				case e401 > 0 && e401 >= e503 && e401 >= e5xx && e401 >= e429:
-					mainCode = fmt.Sprintf("%d次·401:%d", errTot, e401)
-				case e503 > 0 && e503 >= e5xx && e503 >= e429:
-					mainCode = fmt.Sprintf("%d次·503:%d", errTot, e503)
-				case e5xx > 0 && e5xx >= e429:
-					mainCode = fmt.Sprintf("%d次·5xx:%d", errTot, e5xx)
-				case e429 > 0:
-					mainCode = fmt.Sprintf("%d次·429:%d", errTot, e429)
-				}
-				out.TopErrorAccounts = append(out.TopErrorAccounts, service.WeComDailyReportAccountBrief{
-					AccountID:   aid,
-					AccountName: name,
-					PlanType:    plan,
-					Value:       float64(errTot),
-					Detail:      mainCode,
-				})
+			var code int
+			var rawMsg, provCode, errType string
+			var cnt int64
+			if errRows.Scan(&code, &rawMsg, &provCode, &errType, &cnt) == nil && cnt > 0 {
+				summary := service.SanitizeWeComErrorReason(code, rawMsg, provCode, errType)
+				merged[reasonKey{code: code, summary: summary}] += cnt
+				totalOpsErr += cnt
 			}
 		}
+		denom := out.ErrorTotal
+		if totalOpsErr > denom {
+			denom = totalOpsErr
+		}
+		reasons := make([]service.WeComDailyReportErrorReason, 0, len(merged))
+		for k, cnt := range merged {
+			share := 0.0
+			if denom > 0 {
+				share = float64(cnt) * 100.0 / float64(denom)
+			}
+			reasons = append(reasons, service.WeComDailyReportErrorReason{
+				StatusCode: k.code,
+				Summary:    k.summary,
+				Count:      cnt,
+				SharePct:   share,
+			})
+		}
+		sort.Slice(reasons, func(i, j int) bool {
+			if reasons[i].Count != reasons[j].Count {
+				return reasons[i].Count > reasons[j].Count
+			}
+			return reasons[i].StatusCode < reasons[j].StatusCode
+		})
+		if len(reasons) > 5 {
+			reasons = reasons[:5]
+		}
+		out.TopErrorReasons = reasons
 	}
 
 	// 3. Current paid-active pool plan & IQ distribution.
@@ -2423,6 +2438,7 @@ func (r *accountLifecycleRepository) GetWeComDailyReportData(ctx context.Context
 			var expAt time.Time
 			if expRows.Scan(&aid, &name, &plan, &expAt) == nil {
 				out.ExpiringCount++
+				out.ExpiringPlanCounts[service.NormalizeLifecyclePlan(plan)]++
 				if len(out.ExpiringTop) < 5 {
 					daysLeft := expAt.Sub(nowUTC).Hours() / 24.0
 					out.ExpiringTop = append(out.ExpiringTop, service.WeComDailyReportAccountBrief{
