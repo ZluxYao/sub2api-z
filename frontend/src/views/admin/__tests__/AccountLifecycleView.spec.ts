@@ -208,14 +208,16 @@ describe('AccountLifecycleView', () => {
     })
     await flushPromises()
 
-    expect(accountLifecycleAPI.list).toHaveBeenCalledWith(expect.objectContaining({ stage: 'active', range: 'all' }))
+    expect(accountLifecycleAPI.list).toHaveBeenCalledWith(
+      expect.objectContaining({ stage: 'paid_active', range: 'all', sort_by: 'email', sort_order: 'asc' })
+    )
     expect(wrapper.text()).toContain('plus-alpha@example.com')
     expect(wrapper.text()).toContain('95.00%')
     expect(wrapper.text()).toContain('4.4x')
     expect(wrapper.text()).toContain('降智 3 次 · 通过率 70.00%')
 
     // Switch to historical accounts tab
-    const archivedTab = wrapper.findAll('button').find((b) => b.text().trim() === '历史账号')
+    const archivedTab = wrapper.findAll('button').find((b) => b.text().includes('历史已删'))
     expect(archivedTab).toBeTruthy()
     await archivedTab!.trigger('click')
     await flushPromises()

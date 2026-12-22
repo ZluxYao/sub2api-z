@@ -41,7 +41,7 @@ func (h *AccountLifecycleHandler) List(c *gin.Context) {
 	}
 
 	filter := service.AccountLifecycleListFilter{
-		Stage:         c.DefaultQuery("stage", service.LifecycleStageActive),
+		Stage:         c.DefaultQuery("stage", service.LifecycleStagePaidActive),
 		Range:         c.DefaultQuery("range", service.LifecycleRangeAll),
 		StartDate:     startDate,
 		EndDate:       endDate,
@@ -53,7 +53,7 @@ func (h *AccountLifecycleHandler) List(c *gin.Context) {
 		SourceBatch:   c.Query("source_batch"),
 		Search:        c.Query("search"),
 		SortBy:        c.Query("sort_by"),
-		SortOrder:     c.DefaultQuery("sort_order", "desc"),
+		SortOrder:     c.Query("sort_order"),
 		Page:          page,
 		PageSize:      pageSize,
 	}

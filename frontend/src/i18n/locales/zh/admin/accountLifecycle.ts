@@ -3,9 +3,11 @@ export default {
     title: '账号生命周期',
     description: '查看在役与历史归档账号的全周期产出、Token、成功率、错误分布与复盘档案',
     tabs: {
+      paid_active: '在役付费',
+      expired_free: '已到期 / 免费',
       active: '当前使用',
-      archived: '历史账号',
-      all: '全部账号'
+      archived: '历史已删',
+      all: '全部'
     },
     ranges: {
       today: '今日',
@@ -60,6 +62,7 @@ export default {
       startDate: '开始日期',
       endDate: '结束日期',
       sortOptions: {
+        email: '按邮箱 (A→Z)',
         standard_cost: '按官方产额',
         user_cost: '按用户实扣',
         total_tokens: '按总 Token',
@@ -96,8 +99,10 @@ export default {
     },
     archiveDistribution: '历史归档死因分布',
     empty: {
+      paid_active: '当前筛选条件下暂无在役付费套餐账号',
+      expired_free: '暂无已到期或降回 Free 的账号',
       active: '当前筛选条件下暂无在役账号数据',
-      archived: '暂无历史归档账号（删除账号后会自动保留完整历史与分组快照）',
+      archived: '暂无历史已删账号（删除账号及历史产额记录会自动归档保留）',
       all: '暂无账号生命周期数据'
     },
     detail: {
@@ -175,12 +180,24 @@ export default {
         addPlanStage: '添加阶段',
         presetFreePlusPro: '预设 Free → Plus → Pro 200',
         presetFreePlusPro500: '预设 Free → Plus → Pro 500',
+        presetPlusToFree: '预设 Plus → 到期 Free',
         planNotePlaceholder: '备注（可选，如升级卡/续订）',
         planSaved: '套餐历程已保存',
         planSaveFailed: '保存套餐历程失败',
         planEmpty: '暂无套餐阶段记录（同步 OAuth 凭据后自动识别，也可点击右侧补录历史阶段）',
         currentTag: '当前',
-        processTitle: '正常 / 降智全过程时间轴',
+        stageRevenue: '阶段产额 ${cost}',
+        dailyHealthTitle: '双轨日历视图（上轨：套餐 · 下轨：每日智商）',
+        dailyNormal: '全天正常',
+        dailyMixed: '部分降智/波动',
+        dailyDegraded: '主要降智',
+        dailyNone: '未检测',
+        dailyReadout: '{date} · 套餐 {plan} · 正常 {normal} / 降智 {degraded} · 产额 ${cost}（{reqs} 次请求）',
+        dailyReadoutNone: '{date} · 套餐 {plan} · 当日无智商探测 · 产额 ${cost}（{reqs} 次请求）',
+        processTitle: '正常 / 降智主线阶段',
+        modeMerged: '主线视图（合并 <1h 抖动 · {count} 段）',
+        modeRaw: '原始明细（{count} 段）',
+        absorbedJitters: '含 {count} 次 <1h 短抖动',
         normalTotal: '累计正常时长',
         degradedTotal: '累计降智时长',
         normalRatio: '正常时长占比',

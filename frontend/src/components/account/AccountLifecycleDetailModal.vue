@@ -177,6 +177,7 @@
                   ]"
                 >
                   <div class="flex items-center gap-1.5">
+                    <span :class="['h-2 w-2 rounded-full', planDotClass(stage.plan)]" />
                     <span class="font-semibold">{{ formatPlanLabel(stage.plan) }}</span>
                     <span
                       v-if="stage.isCurrent"
@@ -187,9 +188,15 @@
                     <span v-if="stage.durationText" class="text-[11px] opacity-75">
                       {{ stage.durationText }}
                     </span>
+                    <span
+                      v-if="stage.standardCost > 0"
+                      class="font-semibold text-emerald-700 dark:text-emerald-400"
+                    >
+                      ${{ formatCost(stage.standardCost) }}
+                    </span>
                   </div>
                   <div class="mt-0.5 flex items-center gap-1.5 text-[10px] opacity-70">
-                    <span>{{ formatDateOnly(stage.at) }}</span>
+                    <span>{{ formatDateOnly(stage.at) }}{{ stage.end ? ` ~ ${formatDateOnly(stage.end)}` : '' }}</span>
                     <span v-if="stage.note" class="max-w-[140px] truncate" :title="stage.note">· {{ stage.note }}</span>
                   </div>
                 </div>
@@ -231,6 +238,13 @@
                   @click="applyPlanPreset(['free', 'plus', 'pro500'])"
                 >
                   {{ t('admin.accountLifecycle.detail.journey.presetFreePlusPro500') }}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-secondary h-7 px-2.5 text-[11px]"
+                  @click="applyPlanPreset(['plus', 'free'])"
+                >
+                  {{ t('admin.accountLifecycle.detail.journey.presetPlusToFree') }}
                 </button>
                 <button type="button" class="btn btn-secondary h-7 px-2.5 text-[11px]" @click="addPlanDraftRow">
                   + {{ t('admin.accountLifecycle.detail.journey.addPlanStage') }}
@@ -284,7 +298,85 @@
             </div>
           </div>
 
-          <!-- Part B: Normal / Degraded Full Process Timeline -->
+          <!-- Part B: Dual-Track Daily Health Grid (Plan Track + Daily IQ Cells, zero floating tooltip clutter) -->
+          <div
+            v-if="dailyHealthList.length > 0"
+            class="space-y-2 border-t border-gray-100 pt-3 dark:border-dark-700"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-medium text-gray-500 dark:text-gray-400">
+                {{ t('admin.accountLifecycle.detail.journey.dailyHealthTitle') }}
+              </span>
+              <span
+                v-if="activeDailyCell"
+                class="rounded-md bg-gray-100 px-2.5 py-1 text-[11px] font-medium text-gray-700 tabular-nums dark:bg-dark-800 dark:text-gray-200"
+              >
+                {{ formatDailyReadout(activeDailyCell) }}
+              </span>
+            </div>
+
+            <div class="space-y-1">
+              <!-- Upper thin plan ribbon aligned day-for-day -->
+              <div class="flex w-full gap-0.5">
+                <div
+                  v-for="cell in dailyHealthList"
+                  :key="`plan-${cell.date}`"
+                  :class="['h-1.5 flex-1 rounded-sm transition-opacity', planDotClass(cell.plan_type), hoveredDayDate === cell.date ? 'opacity-100 ring-1 ring-gray-400' : 'opacity-80']"
+                  @mouseenter="hoveredDayDate = cell.date"
+                  @click="hoveredDayDate = cell.date"
+                />
+              </div>
+              <!-- Lower daily IQ status bars (Uptime style) -->
+              <div class="flex w-full gap-0.5">
+                <button
+                  v-for="cell in dailyHealthList"
+                  :key="`iq-${cell.date}`"
+                  type="button"
+                  :aria-label="formatDailyReadout(cell)"
+                  :class="[
+                    'h-7 flex-1 rounded-sm transition-transform',
+                    dailyCellClass(cell.status),
+                    hoveredDayDate === cell.date ? 'scale-y-110 ring-2 ring-gray-900/30 dark:ring-white/50' : 'opacity-90 hover:opacity-100'
+                  ]"
+                  @mouseenter="hoveredDayDate = cell.date"
+                  @focus="hoveredDayDate = cell.date"
+                  @click="hoveredDayDate = cell.date"
+                />
+              </div>
+              <!-- Aligned Continuous Proportional Green/Red Bar (exact same day-axis as the cells above) -->
+              <div
+                v-if="alignedContinuousSpans.length > 0"
+                class="flex h-3 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-700"
+              >
+                <span
+                  v-for="(span, idx) in alignedContinuousSpans"
+                  :key="`aligned-bar-${timelineMode}-${idx}`"
+                  :style="{ width: `${span.pct}%` }"
+                  :title="span.tooltip"
+                  :class="[
+                    'h-full shrink-0 transition-opacity hover:opacity-85',
+                    span.state === 'degraded'
+                      ? 'bg-rose-500'
+                      : span.state === 'normal'
+                        ? 'bg-emerald-500'
+                        : 'bg-gray-200 dark:bg-dark-700'
+                  ]"
+                />
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-gray-400">
+                <span>{{ dailyHealthList[0].label }}</span>
+                <div class="flex flex-wrap items-center gap-3 text-[10px]">
+                  <span class="inline-flex items-center gap-1"><i class="inline-block h-2 w-2 rounded-sm bg-emerald-500" />{{ t('admin.accountLifecycle.detail.journey.dailyNormal') }}</span>
+                  <span class="inline-flex items-center gap-1"><i class="inline-block h-2 w-2 rounded-sm bg-amber-400" />{{ t('admin.accountLifecycle.detail.journey.dailyMixed') }}</span>
+                  <span class="inline-flex items-center gap-1"><i class="inline-block h-2 w-2 rounded-sm bg-rose-500" />{{ t('admin.accountLifecycle.detail.journey.dailyDegraded') }}</span>
+                  <span class="inline-flex items-center gap-1"><i class="inline-block h-2 w-2 rounded-sm bg-gray-200 dark:bg-dark-600" />{{ t('admin.accountLifecycle.detail.journey.dailyNone') }}</span>
+                </div>
+                <span>{{ dailyHealthList[dailyHealthList.length - 1].label }}</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Part C: Mainline Normal / Degraded Phase List (Default merges <1h jitters) -->
           <div class="space-y-3 border-t border-gray-100 pt-3 dark:border-dark-700">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex flex-wrap items-center gap-2">
@@ -304,25 +396,42 @@
                   {{ detail.degradation.region }}
                 </span>
               </div>
-              <span v-if="detail.degradation" class="text-xs text-gray-500 dark:text-gray-400">
-                {{
-                  t('admin.accountLifecycle.detail.degradation.runsMeta', {
-                    total: detail.degradation.total_probe_runs,
-                    degraded: detail.degradation.degraded_probe_runs,
-                    wobble: detail.degradation.wobble_probe_runs
-                  })
-                }}
-              </span>
+              <div v-if="rawProcessSegments.length > 0" class="inline-flex rounded-lg bg-gray-100 p-0.5 text-[11px] dark:bg-dark-800">
+                <button
+                  type="button"
+                  :class="[
+                    'rounded-md px-2 py-1 font-medium transition',
+                    timelineMode === 'merged'
+                      ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
+                      : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'
+                  ]"
+                  @click="timelineMode = 'merged'"
+                >
+                  {{ t('admin.accountLifecycle.detail.journey.modeMerged', { count: mergedProcessSegments.length }) }}
+                </button>
+                <button
+                  type="button"
+                  :class="[
+                    'rounded-md px-2 py-1 font-medium transition',
+                    timelineMode === 'raw'
+                      ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
+                      : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'
+                  ]"
+                  @click="timelineMode = 'raw'"
+                >
+                  {{ t('admin.accountLifecycle.detail.journey.modeRaw', { count: rawProcessSegments.length }) }}
+                </button>
+              </div>
             </div>
 
-            <template v-if="processSegments.length > 0">
-              <!-- Proportional Full-Lifetime Bar -->
-              <div class="space-y-1">
+            <template v-if="activeProcessSegments.length > 0">
+              <!-- Fallback Continuous Proportional Bar when daily_health grid is absent -->
+              <div v-if="dailyHealthList.length === 0" class="space-y-1">
                 <div class="flex h-3.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-700">
                   <span
-                    v-for="(seg, idx) in processSegments"
-                    :key="`bar-${idx}`"
-                    :style="{ flexGrow: seg.weight }"
+                    v-for="(seg, idx) in activeProcessSegments"
+                    :key="`fullbar-${timelineMode}-${idx}`"
+                    :style="{ flexGrow: seg.shareWeight }"
                     :title="seg.tooltip"
                     :class="[
                       'h-full transition-opacity hover:opacity-85',
@@ -332,7 +441,7 @@
                   />
                 </div>
                 <div class="flex items-center justify-between text-[11px] text-gray-400">
-                  <span>{{ formatShortDateTime(processSegments[0].start) }}</span>
+                  <span>{{ formatShortDateTime(activeProcessSegments[0].start) }}</span>
                   <span>
                     {{
                       detail.profile.archived_at
@@ -368,53 +477,58 @@
                   <div class="mt-0.5 text-sm font-bold text-gray-800 dark:text-gray-200">
                     {{
                       t('admin.accountLifecycle.detail.journey.transitionsValue', {
-                        switches: detail.degradation?.state_transitions || 0,
-                        segments: processSegments.length
+                        switches: Math.max(0, activeProcessSegments.length - 1),
+                        segments: activeProcessSegments.length
                       })
                     }}
                   </div>
                 </div>
               </div>
 
-              <!-- Chronological Alternating Segment Pills -->
-              <div class="flex flex-wrap items-center gap-1.5">
-                <template v-for="(seg, idx) in visibleProcessSegments" :key="`seg-${idx}`">
-                  <span v-if="idx > 0" class="text-xs text-gray-400">→</span>
-                  <div
-                    :class="[
-                      'inline-flex flex-col rounded-lg border px-2.5 py-1 text-xs',
-                      seg.state === 'degraded'
-                        ? 'border-rose-200 bg-rose-50/80 text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300'
-                        : 'border-emerald-200 bg-emerald-50/80 text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300'
-                    ]"
-                    :title="seg.tooltip"
-                  >
-                    <div class="flex items-center gap-1.5 font-semibold">
-                      <span>{{ seg.label }} {{ seg.durationText }}</span>
-                      <span
-                        v-if="seg.isCurrent"
-                        class="rounded bg-black/10 px-1 py-0.5 text-[10px] leading-none dark:bg-white/15"
-                      >
-                        {{ t('admin.accountLifecycle.detail.journey.currentTag') }}
-                      </span>
-                    </div>
-                    <span class="text-[10px] opacity-75">
-                      {{ formatShortDateTime(seg.start) }} ~ {{ seg.isCurrent ? t('admin.accountLifecycle.detail.journey.toNow') : formatShortDateTime(seg.end) }} · {{ seg.rounds }} 轮
+              <!-- Clean Vertical Phase List (replaces multi-row bubble wall) -->
+              <div class="max-h-64 divide-y divide-gray-100 overflow-y-auto rounded-lg border border-gray-100 dark:divide-dark-700 dark:border-dark-700">
+                <div
+                  v-for="(seg, idx) in activeProcessSegments"
+                  :key="`phase-${timelineMode}-${idx}`"
+                  class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-gray-50/80 dark:hover:bg-dark-800/60"
+                >
+                  <div class="flex items-center gap-2.5 min-w-[220px]">
+                    <span
+                      :class="[
+                        'inline-flex w-12 justify-center rounded-full py-0.5 text-[11px] font-semibold',
+                        seg.state === 'degraded'
+                          ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300'
+                          : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+                      ]"
+                    >
+                      {{ seg.label }}
+                    </span>
+                    <span class="font-mono text-[11px] text-gray-600 tabular-nums dark:text-gray-300">
+                      {{ formatShortDateTime(seg.start) }} ~ {{ seg.isCurrent ? t('admin.accountLifecycle.detail.journey.toNow') : formatShortDateTime(seg.end) }}
+                    </span>
+                    <span
+                      v-if="seg.isCurrent"
+                      class="rounded bg-indigo-600 px-1.5 py-0.5 text-[10px] font-medium leading-none text-white"
+                    >
+                      {{ t('admin.accountLifecycle.detail.journey.currentTag') }}
                     </span>
                   </div>
-                </template>
-                <button
-                  v-if="processSegments.length > 6"
-                  type="button"
-                  class="rounded-lg border border-gray-200 px-2.5 py-1 text-xs text-gray-600 hover:bg-gray-100 dark:border-dark-600 dark:text-gray-300 dark:hover:bg-dark-700"
-                  @click="showAllSegments = !showAllSegments"
-                >
-                  {{
-                    showAllSegments
-                      ? t('admin.accountLifecycle.detail.journey.collapseSegments')
-                      : t('admin.accountLifecycle.detail.journey.expandSegments', { count: processSegments.length })
-                  }}
-                </button>
+
+                  <div class="flex items-center gap-3">
+                    <div class="hidden h-1.5 w-24 overflow-hidden rounded-full bg-gray-100 sm:block dark:bg-dark-700">
+                      <div
+                        :style="{ width: `${Math.min(100, Math.max(8, Math.round(seg.weight * 100)))}%` }"
+                        :class="['h-full rounded-full', seg.state === 'degraded' ? 'bg-rose-500' : 'bg-emerald-500']"
+                      />
+                    </div>
+                    <span class="w-20 text-right font-semibold text-gray-800 tabular-nums dark:text-gray-100">
+                      {{ seg.durationText }}
+                    </span>
+                    <span class="min-w-[115px] text-right text-[11px] text-gray-500 dark:text-gray-400">
+                      {{ seg.rounds }} 轮<template v-if="seg.absorbed_jitters"> · {{ t('admin.accountLifecycle.detail.journey.absorbedJitters', { count: seg.absorbed_jitters }) }}</template>
+                    </span>
+                  </div>
+                </div>
               </div>
             </template>
             <div v-else class="text-xs text-gray-400">
@@ -935,7 +1049,8 @@ const editingPlanHistory = ref(false)
 const savingPlanHistory = ref(false)
 const planSaveError = ref('')
 const planHistoryDraft = ref<Array<{ plan: string; at: string; note: string }>>([])
-const showAllSegments = ref(false)
+const timelineMode = ref<'merged' | 'raw'>('merged')
+const hoveredDayDate = ref<string>('')
 const eventFilter = ref<'all' | 'plan' | 'degradation' | 'ops'>('all')
 
 const planTierOptions = [
@@ -971,6 +1086,18 @@ const filteredEvents = computed(() => {
 const planJourneyDisplay = computed(() => {
   const p = detail.value?.profile
   if (!p) return []
+  const stageMetrics = detail.value?.plan_stage_metrics || []
+  if (stageMetrics.length > 0) {
+    return stageMetrics.map((st, idx) => ({
+      plan: st.plan,
+      at: st.at,
+      end: st.end || null,
+      note: st.note || '',
+      isCurrent: idx === stageMetrics.length - 1 && p.lifecycle_stage !== 'archived',
+      durationText: st.duration_seconds > 0 ? formatShortSpan(st.duration_seconds) : '',
+      standardCost: st.standard_cost || 0
+    }))
+  }
   const raw = [...(p.plan_history || [])]
   if (raw.length === 0 && p.plan_type) {
     raw.push({ plan: p.plan_type, at: p.registered_at || p.created_at, source: 'auto' })
@@ -983,14 +1110,89 @@ const planJourneyDisplay = computed(() => {
     const durSec = Number.isFinite(startMs) && Number.isFinite(nextMs) ? Math.max(0, (nextMs - startMs) / 1000) : 0
     return {
       ...st,
+      end: idx + 1 < raw.length ? raw[idx + 1].at : null,
       isCurrent: idx === raw.length - 1 && p.lifecycle_stage !== 'archived',
-      durationText: durSec > 0 ? formatShortSpan(durSec) : ''
+      durationText: durSec > 0 ? formatShortSpan(durSec) : '',
+      standardCost: 0
     }
   })
 })
 
-const processSegments = computed(() => {
-  const segs = detail.value?.degradation?.timeline_segments || []
+const dailyHealthList = computed(() => detail.value?.daily_health || [])
+
+const activeDailyCell = computed(() => {
+  const list = dailyHealthList.value
+  if (!list.length) return null
+  if (hoveredDayDate.value) {
+    const hit = list.find((c) => c.date === hoveredDayDate.value)
+    if (hit) return hit
+  }
+  return list[list.length - 1]
+})
+
+function planDotClass(plan: string): string {
+  switch ((plan || '').toLowerCase()) {
+    case 'pro500':
+      return 'bg-violet-500'
+    case 'pro200':
+      return 'bg-indigo-500'
+    case 'pro100':
+      return 'bg-sky-500'
+    case 'plus':
+      return 'bg-blue-500'
+    case 'team':
+      return 'bg-teal-500'
+    case 'go':
+      return 'bg-cyan-500'
+    default:
+      return 'bg-gray-400 dark:bg-gray-500'
+  }
+}
+
+function dailyCellClass(status: string): string {
+  switch (status) {
+    case 'normal':
+      return 'bg-emerald-500'
+    case 'mixed':
+      return 'bg-amber-400'
+    case 'degraded':
+      return 'bg-rose-500'
+    default:
+      return 'bg-gray-200 dark:bg-dark-700'
+  }
+}
+
+function formatDailyReadout(cell: {
+  label: string
+  plan_type: string
+  status: string
+  normal_seconds: number
+  degraded_seconds: number
+  standard_cost: number
+  success_requests: number
+}): string {
+  const plan = formatPlanLabel(cell.plan_type || detail.value?.profile?.plan_type || 'free')
+  const cost = formatCost(cell.standard_cost || 0)
+  const reqs = formatNumber(cell.success_requests || 0)
+  if (cell.status === 'none') {
+    return t('admin.accountLifecycle.detail.journey.dailyReadoutNone', {
+      date: cell.label,
+      plan,
+      cost,
+      reqs
+    })
+  }
+  return t('admin.accountLifecycle.detail.journey.dailyReadout', {
+    date: cell.label,
+    plan,
+    normal: formatShortSpan(cell.normal_seconds || 0),
+    degraded: formatShortSpan(cell.degraded_seconds || 0),
+    cost,
+    reqs
+  })
+}
+
+function normalizeDisplaySegments(segs: Array<{ state: string; start: string; end?: string | null; rounds: number; absorbed_jitters?: number }>) {
   if (!segs.length) return []
   const archivedAt = detail.value?.profile?.archived_at
   const capMs = archivedAt ? Date.parse(archivedAt) : Date.now()
@@ -1016,18 +1218,69 @@ const processSegments = computed(() => {
       tooltip: `${label} ${durationText}（${formatShortDateTime(seg.start)} ~ ${isCurrent ? t('admin.accountLifecycle.detail.journey.toNow') : formatShortDateTime(endRaw || '')} · ${seg.rounds} 轮）`
     }
   })
-  const totalMs = items.reduce((sum, item) => sum + item.durMs, 0) || 1
+  const maxDurMs = items.reduce((mx, item) => Math.max(mx, item.durMs), 1)
+  const totalDurMs = items.reduce((sum, item) => sum + item.durMs, 0) || 1
   return items.map((item) => ({
     ...item,
-    weight: Math.max(item.durMs / totalMs, 0.02)
+    weight: item.durMs / maxDurMs,
+    shareWeight: Math.max(item.durMs / totalDurMs, 0.008)
   }))
+}
+
+const rawProcessSegments = computed(() => normalizeDisplaySegments(detail.value?.degradation?.timeline_segments || []))
+
+const mergedProcessSegments = computed(() => {
+  const merged = detail.value?.degradation?.merged_timeline_segments
+  if (merged && merged.length > 0) {
+    return normalizeDisplaySegments(merged)
+  }
+  return rawProcessSegments.value
 })
 
-const visibleProcessSegments = computed(() => {
-  if (showAllSegments.value || processSegments.value.length <= 6) {
-    return processSegments.value
+const activeProcessSegments = computed(() =>
+  timelineMode.value === 'merged' ? mergedProcessSegments.value : rawProcessSegments.value
+)
+
+// Align the continuous proportional green/red bar strictly onto the exact [day0 00:00, lastDay+1 00:00]
+// horizontal axis of dailyHealthList so every red/green transition lines up vertically with the daily bars above.
+const alignedContinuousSpans = computed(() => {
+  const days = dailyHealthList.value
+  const segs = activeProcessSegments.value
+  if (!days.length || !segs.length) return []
+  const parseLocalDayStart = (dateStr: string) => {
+    const [y, m, d] = dateStr.split('-').map(Number)
+    return new Date(y, (m || 1) - 1, d || 1, 0, 0, 0, 0).getTime()
   }
-  return processSegments.value.slice(-6)
+  const axisStart = parseLocalDayStart(days[0].date)
+  const axisEnd = parseLocalDayStart(days[days.length - 1].date) + 86400_000
+  const totalAxis = Math.max(1, axisEnd - axisStart)
+  const archivedAt = detail.value?.profile?.archived_at
+  const nowCap = archivedAt ? Date.parse(archivedAt) : Date.now()
+  const capMs = Number.isFinite(nowCap) ? Math.min(nowCap, axisEnd) : axisEnd
+
+  const out: Array<{ state: string; pct: number; tooltip: string }> = []
+  let cursor = axisStart
+  for (const seg of segs) {
+    const sRaw = Date.parse(seg.start)
+    const eRaw = seg.end ? Date.parse(seg.end) : capMs
+    if (!Number.isFinite(sRaw) || !Number.isFinite(eRaw)) continue
+    const s = Math.max(axisStart, sRaw)
+    const e = Math.min(capMs, eRaw)
+    if (e <= s) continue
+    if (s > cursor) {
+      out.push({ state: 'none', pct: ((s - cursor) / totalAxis) * 100, tooltip: '' })
+    }
+    out.push({
+      state: seg.state,
+      pct: ((e - s) / totalAxis) * 100,
+      tooltip: seg.tooltip
+    })
+    cursor = Math.max(cursor, e)
+  }
+  if (cursor < axisEnd) {
+    out.push({ state: 'none', pct: ((axisEnd - cursor) / totalAxis) * 100, tooltip: '' })
+  }
+  return out
 })
 
 function startEditPlanHistory() {
@@ -1349,7 +1602,8 @@ function switchAccount(id: number) {
   editingPlanHistory.value = false
   saveError.value = ''
   planSaveError.value = ''
-  showAllSegments.value = false
+  timelineMode.value = 'merged'
+  hoveredDayDate.value = ''
   eventFilter.value = 'all'
   activeAccountId.value = id
   loadDetail()
@@ -1373,7 +1627,8 @@ watch(
       editingPlanHistory.value = false
       saveError.value = ''
       planSaveError.value = ''
-      showAllSegments.value = false
+      timelineMode.value = 'merged'
+      hoveredDayDate.value = ''
       eventFilter.value = 'all'
       loadDetail()
     }

@@ -3,9 +3,11 @@ export default {
     title: 'Account Lifecycle',
     description: 'Track full-lifetime output, tokens, success rates, error profiles, and post-mortem archives for active and historical accounts',
     tabs: {
+      paid_active: 'Paid Active',
+      expired_free: 'Expired / Free',
       active: 'Active',
-      archived: 'Historical',
-      all: 'All Accounts'
+      archived: 'Deleted / Archived',
+      all: 'All'
     },
     ranges: {
       today: 'Today',
@@ -60,6 +62,7 @@ export default {
       startDate: 'Start date',
       endDate: 'End date',
       sortOptions: {
+        email: 'By Email (A→Z)',
         standard_cost: 'By Standard Cost',
         user_cost: 'By User Cost',
         total_tokens: 'By Total Tokens',
@@ -96,8 +99,10 @@ export default {
     },
     archiveDistribution: 'Historical Archive Reasons',
     empty: {
+      paid_active: 'No active paid subscription accounts match the current filters',
+      expired_free: 'No expired or downgraded Free accounts found',
       active: 'No active accounts match the current filters',
-      archived: 'No archived historical accounts yet (deleted accounts automatically preserve history and group snapshots)',
+      archived: 'No deleted or archived historical accounts yet',
       all: 'No account lifecycle records available'
     },
     detail: {
@@ -175,12 +180,24 @@ export default {
         addPlanStage: 'Add Stage',
         presetFreePlusPro: 'Preset Free → Plus → Pro 200',
         presetFreePlusPro500: 'Preset Free → Plus → Pro 500',
+        presetPlusToFree: 'Preset Plus → Expired Free',
         planNotePlaceholder: 'Note (optional, e.g. card / renewal)',
         planSaved: 'Plan history saved',
         planSaveFailed: 'Failed to save plan history',
         planEmpty: 'No plan stages yet (auto-detected from OAuth credentials or click Edit to backfill)',
         currentTag: 'Current',
-        processTitle: 'Normal / Degraded Full Process Timeline',
+        stageRevenue: 'Stage Output ${cost}',
+        dailyHealthTitle: 'Dual-Track Daily View (Top: Plan · Bottom: Daily IQ)',
+        dailyNormal: 'Normal',
+        dailyMixed: 'Mixed / Wobble',
+        dailyDegraded: 'Degraded',
+        dailyNone: 'No Data',
+        dailyReadout: '{date} · Plan {plan} · Normal {normal} / Degraded {degraded} · Output ${cost} ({reqs} reqs)',
+        dailyReadoutNone: '{date} · Plan {plan} · No IQ probes · Output ${cost} ({reqs} reqs)',
+        processTitle: 'Normal / Degraded Main Phases',
+        modeMerged: 'Mainline (merge <1h jitters · {count})',
+        modeRaw: 'Raw ({count})',
+        absorbedJitters: '{count} short <1h jitters merged',
         normalTotal: 'Total Normal Time',
         degradedTotal: 'Total Degraded Time',
         normalRatio: 'Normal Time Share',

@@ -4,6 +4,43 @@
 
 ---
 
+## 2026-12-22 · v0.2.31-z.10 账号生命周期体验重构：双轨日历、1 小时降噪主线、4 分栏默认在役付费、邮箱排序与到期自动改名首位 5
+
+- **需求**：用户实测 `v0.2.31-z.9` 线上「账号生命周期」详情页后提出 4 项具体优化：
+  1. 详情页 18 段彩色碎片方块太多太乱且悬浮提示遮挡文字，希望清晰直观，并按 **1 小时阈值**合并短抖动；
+  2. 套餐升级历程起点时间与完整历史变化要清晰准确（修复单段自动种子取成今天导致的 `6小时25分` 偏差），并体现订阅到期后自动归为 `Free`；
+  3. 账号生命周期主页默认聚焦「**在役付费**」套餐账号，同时兜底保留/捞回「**已到期 / 免费**」及「**已经不在面板上的历史已删**」账号；默认按 **邮箱 (A→Z)** 排序（账号检测页保持原样不改）；
+  4. 订阅到期转为 `Free` 的 OpenAI OAuth 账号，自动把账号名首位通道码改为 **`5`**（如 `04 plus xxx → 54 plus xxx`），并同步写入原版账号管理 `accounts.name`。
+- **具体改动与涉及文件**：
+  - **后端降噪主线、双轨日历、套餐分阶段统计、到期首位改 `5` 与历史删号捞回**：
+    - `backend/internal/service/account_lifecycle_service_z.go`：
+      - 新增分栏常量 `LifecycleStagePaidActive`（`paid_active`）与 `LifecycleStageExpiredFree`（`expired_free`），默认分栏切换为 `paid_active`，默认排序切换为 `email`（`asc`）；
+      - 新增 `MergeShortDegradationSegments(segments, 1h)`：默认合并 `< 1 小时` 已完成内部短抖动并累计 `absorbed_jitters`，同时保留完整原始段与当前实时段；
+      - 新增 `ExtractAccountLifecycleExpiresAt`、`IsAccountSubscriptionExpired`、`EffectiveAccountLifecyclePlan`（OpenAI OAuth 订阅到期自动按 `free` 结算）与 `RenameExpiredAccountLeadingFive`（正则 `^([012])([0-9]{1,3})(\s+.*)$` 安全将首位通道码改为 `5`）；
+      - 新增 `BuildLifecycleDailyHealth`（按日对齐最多 60 天的套餐 + 每日正常/波动/降智/未测状态 + 当日产额/请求数）与 `BuildLifecyclePlanStageMetrics`（按套餐阶段聚合停留时长、产额、Token、正常/降智时长）。
+    - `backend/internal/repository/account_lifecycle_repo_z.go`、`backend/internal/handler/admin/account_lifecycle_handler_z.go`：
+      - `SyncProfilesFromAccounts` 补查 `accounts.created_at` 与 `first_used_at`，修准套餐历史起点并对 `v0.2.31-z.9` 产生的单段晚时间自动种子自动回溯修正；
+      - 检测到 OpenAI OAuth 订阅到期或由付费掉回 `free` 时，自动更新 `accounts.name` 首位为 `5` 并写入 `expired` 生命周期事件；持久化 `subscription_expires_at` 至 `external_meta`；
+      - 自动归档已从 `accounts` 硬删除的活跃档案，并从 `usage_logs` / `account_monitor_runs` 自动捞回此前已删老账号建档到「历史已删」；
+      - `ListAccounts` 支持 `paid_active` / `expired_free` / `archived` / `all` 4 栏过滤、全局 4 栏计数与 `email` 排序；`GetDetail` 附加全周期 `daily_health` 与 `plan_stage_metrics`。
+  - **前端「账号生命周期」主页与详情弹窗清爽重构（不改动「账号检测」页）**：
+    - `frontend/src/api/admin/accountLifecycle.ts`、`frontend/src/i18n/locales/{zh,en}/admin/accountLifecycle.ts`：补齐 4 分栏、邮箱排序、双轨日历、1 小时主线/原始切换与阶段产额双语键；
+    - `frontend/src/views/admin/AccountLifecycleView.vue`：默认分栏改为「**在役付费**」+ 顶部 4 栏带实时数量角标（`在役付费 / 已到期·免费 / 历史已删 / 全部`）；默认排序改为「**按邮箱 (A→Z)**」；列表迷你绿/红条改用 1 小时降噪后的主线分段；
+    - `frontend/src/components/account/AccountLifecycleDetailModal.vue`：彻底移除 18 个碎片气泡墙，重构为清晰三段：① 套餐升级历程卡片（带套餐色点、起止日期、停留时长与**阶段产额**，内联编辑新增 `Plus → 到期 Free` 预设）；② **三轨严格对齐日历视图**（上轨细套餐色带 + 中轨 Uptime 风格每日智商竖条 + 下轨按同一自然日时间轴像素级对齐的连续绿/红比例条 + 顶部固定单行读数，消除上下起止时间不一致导致的错位，绝不弹浮层遮挡文字）；③ **纵向极简主线阶段列表**（随右上角「主线视图 · 合并 <1h 抖动 / 原始明细」同步切换，每行带时长比例条与合并抖动计数）。
+  - **版本与单测**：`backend/cmd/server/VERSION` 递增至 `0.2.31-z.10`；新增 `TestMergeShortDegradationSegmentsAndExpiredRename`（覆盖 1h 降噪合并、首位改 `5`、到期转 `free`、日历健康与阶段产额），同步更新 `AccountLifecycleView.spec.ts` 与 `docs/z/PROJECT.md`。
+- **验证方法与结果**（本机自动化测试、构建与浏览器模拟联调）：
+  - `go test -v -tags unit -count=1 -timeout 30s -run "AccountLifecycle|TestExtractAccountLifecycle|TestMergeShortDegradation|ComputeLifecycle|InferAccountArchiveReason" ./internal/service/... ./internal/handler/admin/...`：**全部通过（7/7）**；
+  - `go vet ./internal/service/... ./internal/repository/... ./internal/handler/admin/...`：**通过（0 警告）**；
+  - `cd frontend && pnpm run check:i18n && pnpm exec vitest run src/views/admin/__tests__/AccountMonitorView.spec.ts src/views/admin/__tests__/AccountLifecycleView.spec.ts src/components/account/__tests__/AccountLifecycleDetailModal.spec.ts && pnpm run build`：**i18n 3/3 通过、Vitest 3 文件 7/7 通过、`vue-tsc -b` + Vite 构建通过**；
+  - `cd backend && go build -tags embed -o /dev/null ./cmd/server`：**前后端一体单二进制编译通过**；
+  - 本机浏览器模拟联调（`http://127.0.0.1:18080/admin/account-lifecycle`，基于 `backend/internal/web/dist` 生产产物 + 模拟 18 段多抖动账号/到期首位变 5 账号/历史已删账号）：验证 4 分栏默认「在役付费 (3)」与邮箱 `A→Z` 排序、切「已到期 / 免费」见 `54 plus ...`、切「历史已删」见已删归档号、点开 `#116` 弹窗核对套餐阶段产额、双轨日历点击更新单行读数（无遮挡）、`主线视图（合并 <1h 抖动 · 6 段）` 与 `原始明细（18 段）` 一键切换，无新增错误、无错位遮挡。
+- **已知限制与未验证项**：
+  - 尚未在真实线上 PostgreSQL/Redis 环境实测订阅到期自动改名首位 `5` 及全量历史删号捞回，待用户本机预览确认并发布 `v0.2.31-z.10` 后上线核对。
+- **版本与交付物**：
+  - `main-z` 分支已完成 `0.2.31-z.10` 提交并推送至 `origin/main-z` 及发布标签 `v0.2.31-z.10`（由 GitHub Actions 自动构建发布多架构二进制与 Docker 镜像）。
+
+---
+
 ## 2026-12-22 · v0.2.31-z.9 全生命周期轨迹：套餐演进（Free → Plus → Pro）与正常/降智全过程可视化
 
 - **需求**：用户查看线上「账号生命周期」页面后反馈，希望在生命周期中**清晰明了地展示完整过程**——既包括每个账号从 `Free → Plus → Pro` 的完整套餐升级历程，也包括从头到尾「正常 ↔ 降智」的全过程轨迹；同时从线上截图发现既有 OpenAI OAuth 账号未显示套餐标签。

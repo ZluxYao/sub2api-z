@@ -19,6 +19,17 @@
               @click="switchStage(tab.value)"
             >
               <span>{{ tab.label }}</span>
+              <span
+                v-if="tab.count !== null"
+                :class="[
+                  'rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none',
+                  stage === tab.value
+                    ? 'bg-primary-100 text-primary-700 dark:bg-primary-900/40 dark:text-primary-300'
+                    : 'bg-gray-200/80 text-gray-600 dark:bg-dark-600 dark:text-gray-300'
+                ]"
+              >
+                {{ formatNumber(tab.count) }}
+              </span>
             </button>
           </div>
 
@@ -185,7 +196,7 @@
 
       <!-- Archive Reason Distribution Strip (visible when archived accounts exist) -->
       <div
-        v-if="archiveReasonBreakdown.length > 0 && stage !== 'active'"
+        v-if="archiveReasonBreakdown.length > 0 && (stage === 'archived' || stage === 'all')"
         class="card flex flex-wrap items-center gap-2 px-4 py-3"
       >
         <span class="text-xs font-semibold text-gray-600 dark:text-gray-300">
@@ -251,7 +262,7 @@
             <option value="unknown">{{ t('admin.accountLifecycle.detail.degradation.statuses.unknown') }}</option>
           </select>
 
-          <select v-if="stage !== 'active'" v-model="filters.archive_reason" class="input w-40 text-sm" @change="reload(true)">
+          <select v-if="stage === 'archived' || stage === 'all'" v-model="filters.archive_reason" class="input w-40 text-sm" @change="reload(true)">
             <option value="">{{ t('admin.accountLifecycle.filters.allArchiveReasons') }}</option>
             <option value="banned_403">{{ t('admin.accountLifecycle.archiveReasons.banned_403') }}</option>
             <option value="auth_invalid">{{ t('admin.accountLifecycle.archiveReasons.auth_invalid') }}</option>
@@ -261,7 +272,7 @@
             <option value="other">{{ t('admin.accountLifecycle.archiveReasons.other') }}</option>
           </select>
 
-          <select v-model="sortBy" class="input w-44 text-sm" @change="reload(true)">
+          <select v-model="sortBy" class="input w-44 text-sm" @change="handleSortByChange">
             <option v-for="opt in sortOptions" :key="opt.value" :value="opt.value">
               {{ opt.label }}
             </option>
@@ -440,7 +451,9 @@
                         t('admin.accountLifecycle.detail.journey.tableProcessSummary', {
                           normal: formatShortSpan(row.degradation.total_normal_seconds || 0),
                           degraded: formatShortSpan(row.degradation.total_degraded_seconds || 0),
-                          switches: row.degradation.state_transitions || 0
+                          switches: row.degradation.merged_timeline_segments?.length
+                            ? row.degradation.merged_transitions || 0
+                            : row.degradation.state_transitions || 0
                         })
                       }}
                     </span>
@@ -629,12 +642,12 @@ const { t } = useI18n()
 const route = useRoute()
 const appStore = useAppStore()
 
-const stage = ref<AccountLifecycleStage>('active')
+const stage = ref<AccountLifecycleStage>('paid_active')
 const range = ref<AccountLifecycleRange>('all')
 const customStart = ref('')
 const customEnd = ref('')
-const sortBy = ref('standard_cost')
-const sortOrder = ref<'asc' | 'desc'>('desc')
+const sortBy = ref('email')
+const sortOrder = ref<'asc' | 'desc'>('asc')
 const page = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
@@ -656,9 +669,26 @@ const showDetail = ref(false)
 const detailAccountId = ref<number | null>(null)
 
 const stageTabs = computed(() => [
-  { value: 'active' as const, label: t('admin.accountLifecycle.tabs.active') },
-  { value: 'archived' as const, label: t('admin.accountLifecycle.tabs.archived') },
-  { value: 'all' as const, label: t('admin.accountLifecycle.tabs.all') }
+  {
+    value: 'paid_active' as const,
+    label: t('admin.accountLifecycle.tabs.paid_active'),
+    count: overview.value?.paid_active_accounts ?? null
+  },
+  {
+    value: 'expired_free' as const,
+    label: t('admin.accountLifecycle.tabs.expired_free'),
+    count: overview.value?.expired_free_accounts ?? null
+  },
+  {
+    value: 'archived' as const,
+    label: t('admin.accountLifecycle.tabs.archived'),
+    count: overview.value?.archived_accounts ?? null
+  },
+  {
+    value: 'all' as const,
+    label: t('admin.accountLifecycle.tabs.all'),
+    count: overview.value?.all_accounts ?? null
+  }
 ])
 
 const rangeOptions = computed(() => [
@@ -670,6 +700,7 @@ const rangeOptions = computed(() => [
 ])
 
 const sortOptions = computed(() => [
+  { value: 'email', label: t('admin.accountLifecycle.filters.sortOptions.email') },
   { value: 'standard_cost', label: t('admin.accountLifecycle.filters.sortOptions.standard_cost') },
   { value: 'user_cost', label: t('admin.accountLifecycle.filters.sortOptions.user_cost') },
   { value: 'total_tokens', label: t('admin.accountLifecycle.filters.sortOptions.total_tokens') },
@@ -694,6 +725,8 @@ const archiveReasonBreakdown = computed(() => {
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
 
 const emptyMessage = computed(() => {
+  if (stage.value === 'paid_active') return t('admin.accountLifecycle.empty.paid_active')
+  if (stage.value === 'expired_free') return t('admin.accountLifecycle.empty.expired_free')
   if (stage.value === 'archived') return t('admin.accountLifecycle.empty.archived')
   if (stage.value === 'all') return t('admin.accountLifecycle.empty.all')
   return t('admin.accountLifecycle.empty.active')
@@ -711,7 +744,7 @@ async function reload(resetPage = false) {
       platform: filters.platform || undefined,
       status: stage.value !== 'archived' ? filters.status || undefined : undefined,
       monitor_status: filters.monitor_status || undefined,
-      archive_reason: stage.value !== 'active' ? filters.archive_reason || undefined : undefined,
+      archive_reason: stage.value === 'archived' || stage.value === 'all' ? filters.archive_reason || undefined : undefined,
       search: filters.search || undefined,
       sort_by: sortBy.value,
       sort_order: sortOrder.value,
@@ -734,11 +767,14 @@ function switchStage(next: AccountLifecycleStage) {
   stage.value = next
   if (next === 'archived') {
     filters.status = ''
-    if (sortBy.value === 'standard_cost') sortBy.value = 'archived_at'
-  } else if (next === 'active') {
+  } else if (next === 'paid_active' || next === 'expired_free' || next === 'active') {
     filters.archive_reason = ''
-    if (sortBy.value === 'archived_at') sortBy.value = 'standard_cost'
   }
+  reload(true)
+}
+
+function handleSortByChange() {
+  sortOrder.value = sortBy.value === 'email' ? 'asc' : 'desc'
   reload(true)
 }
 
@@ -894,7 +930,7 @@ function formatShortSpan(seconds: number): string {
 }
 
 function timelineBarItems(deg: AccountLifecycleDegradationSummary, archivedAt: string | null) {
-  const segs = deg.timeline_segments || []
+  const segs = deg.merged_timeline_segments?.length ? deg.merged_timeline_segments : deg.timeline_segments || []
   const capMs = archivedAt ? Date.parse(archivedAt) : Date.now()
   const nowMs = Number.isFinite(capMs) ? capMs : Date.now()
   const durations = segs.map((seg, idx) => {
@@ -915,7 +951,7 @@ function timelineBarItems(deg: AccountLifecycleDegradationSummary, archivedAt: s
 }
 
 function timelineTooltip(deg: AccountLifecycleDegradationSummary, archivedAt: string | null): string {
-  const segs = deg.timeline_segments || []
+  const segs = deg.merged_timeline_segments?.length ? deg.merged_timeline_segments : deg.timeline_segments || []
   if (!segs.length) return ''
   const capMs = archivedAt ? Date.parse(archivedAt) : Date.now()
   const nowMs = Number.isFinite(capMs) ? capMs : Date.now()

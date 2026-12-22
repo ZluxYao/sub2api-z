@@ -5,7 +5,7 @@
 import { apiClient } from '../client'
 import type { EndpointStat, ModelStat, PaginatedResponse } from '@/types'
 
-export type AccountLifecycleStage = 'active' | 'archived' | 'all'
+export type AccountLifecycleStage = 'paid_active' | 'expired_free' | 'active' | 'archived' | 'all'
 export type AccountLifecycleRange = 'today' | '7d' | '30d' | 'all' | 'custom'
 export type AccountArchiveReason =
   | ''
@@ -36,6 +36,33 @@ export interface AccountLifecycleDegradationSegment {
   rounds: number
   wobble?: number
   failures_503?: number
+  absorbed_jitters?: number
+}
+
+export interface AccountLifecycleDailyHealth {
+  date: string
+  label: string
+  plan_type: string
+  status: 'normal' | 'mixed' | 'degraded' | 'none' | string
+  normal_seconds: number
+  degraded_seconds: number
+  standard_cost: number
+  success_requests: number
+  total_tokens: number
+}
+
+export interface AccountLifecyclePlanStageMetric {
+  plan: string
+  at: string
+  end?: string | null
+  note?: string
+  source?: string
+  duration_seconds: number
+  standard_cost: number
+  total_tokens: number
+  success_requests: number
+  normal_seconds: number
+  degraded_seconds: number
 }
 
 export interface AccountLifecycleProfile {
@@ -119,10 +146,12 @@ export interface AccountLifecycleDegradationSummary {
   region: string
   stop_code: number
   timeline_segments?: AccountLifecycleDegradationSegment[]
+  merged_timeline_segments?: AccountLifecycleDegradationSegment[]
   total_normal_seconds?: number
   total_degraded_seconds?: number
   normal_time_ratio?: number | null
   state_transitions?: number
+  merged_transitions?: number
   recent_runs?: AccountMonitorRun[]
 }
 
@@ -135,7 +164,10 @@ export interface AccountLifecycleListItem {
 export interface AccountLifecycleOverview {
   total_accounts: number
   active_accounts: number
+  paid_active_accounts?: number
+  expired_free_accounts?: number
   archived_accounts: number
+  all_accounts?: number
   normal_monitor_accounts?: number
   mild_degraded_accounts?: number
   degraded_accounts?: number
@@ -217,6 +249,8 @@ export interface AccountLifecycleDetailResponse {
   summary: AccountLifecycleMetrics
   lifetime: AccountLifecycleMetrics
   daily_trend: AccountLifecycleDailyPoint[]
+  daily_health?: AccountLifecycleDailyHealth[]
+  plan_stage_metrics?: AccountLifecyclePlanStageMetric[]
   models: ModelStat[]
   endpoints: EndpointStat[]
   upstream_endpoints: EndpointStat[]

@@ -66,6 +66,7 @@ func (r *accountLifecycleRepository) SyncProfilesFromAccounts(ctx context.Contex
 			a.extra,
 			a.proxy_id,
 			COALESCE(pr.name, ''),
+			a.created_at,
 			a.expires_at,
 			a.deleted_at,
 			COALESCE((
@@ -96,6 +97,7 @@ func (r *accountLifecycleRepository) SyncProfilesFromAccounts(ctx context.Contex
 		extraJSON  []byte
 		proxyID    sql.NullInt64
 		proxyName  string
+		createdAt  time.Time
 		expiresAt  sql.NullTime
 		deletedAt  sql.NullTime
 		groupsJSON []byte
@@ -116,6 +118,7 @@ func (r *accountLifecycleRepository) SyncProfilesFromAccounts(ctx context.Contex
 			&item.extraJSON,
 			&item.proxyID,
 			&item.proxyName,
+			&item.createdAt,
 			&item.expiresAt,
 			&item.deletedAt,
 			&item.groupsJSON,
@@ -128,29 +131,31 @@ func (r *accountLifecycleRepository) SyncProfilesFromAccounts(ctx context.Contex
 		return err
 	}
 
-	// Load existing plan snapshots in one query so we can detect plan upgrades/changes (e.g. free -> plus -> pro200).
+	// Load existing plan snapshots in one query so we can detect plan upgrades/changes (e.g. free -> plus -> pro200 -> free).
 	type prevPlanSnap struct {
 		plan         string
 		createdAt    time.Time
+		firstUsedAt  sql.NullTime
 		registeredAt sql.NullTime
 		extMeta      map[string]any
 	}
 	prevMap := make(map[int64]prevPlanSnap, len(batch))
-	if pRows, pErr := r.db.QueryContext(ctx, `SELECT account_id, COALESCE(plan_type, ''), created_at, registered_at, external_meta FROM account_lifecycle_profiles`); pErr == nil {
+	if pRows, pErr := r.db.QueryContext(ctx, `SELECT account_id, COALESCE(plan_type, ''), created_at, first_used_at, registered_at, external_meta FROM account_lifecycle_profiles`); pErr == nil {
 		for pRows.Next() {
 			var (
-				aid   int64
-				p     string
-				cat   time.Time
-				rat   sql.NullTime
-				extB  []byte
+				aid  int64
+				p    string
+				cat  time.Time
+				fuat sql.NullTime
+				rat  sql.NullTime
+				extB []byte
 			)
-			if pRows.Scan(&aid, &p, &cat, &rat, &extB) == nil {
+			if pRows.Scan(&aid, &p, &cat, &fuat, &rat, &extB) == nil {
 				meta := map[string]any{}
 				if len(extB) > 0 {
 					_ = json.Unmarshal(extB, &meta)
 				}
-				prevMap[aid] = prevPlanSnap{plan: p, createdAt: cat, registeredAt: rat, extMeta: meta}
+				prevMap[aid] = prevPlanSnap{plan: p, createdAt: cat, firstUsedAt: fuat, registeredAt: rat, extMeta: meta}
 			}
 		}
 		_ = pRows.Close()
@@ -159,8 +164,37 @@ func (r *accountLifecycleRepository) SyncProfilesFromAccounts(ctx context.Contex
 	now := time.Now().UTC()
 	for _, item := range batch {
 		acc := buildSyntheticLifecycleAccount(item.id, item.name, item.platform, item.acctType, item.status, item.errMsg, item.tempReason, item.credsJSON, item.extraJSON, item.expiresAt)
+		prev, hasPrev := prevMap[item.id]
 		email := service.ExtractAccountLifecycleEmail(acc)
-		plan := service.ExtractAccountLifecyclePlan(acc)
+		subExpired := service.IsAccountSubscriptionExpired(acc, now)
+		plan := service.EffectiveAccountLifecyclePlan(acc, now)
+		subExp := service.ExtractAccountLifecycleExpiresAt(acc)
+
+		// Expired OpenAI OAuth accounts (either past subscription expiry or downgraded from paid to free):
+		// automatically replace leading channel digit (0/1/2) with 5 and sync to accounts.name.
+		wasPaidNowFree := hasPrev && service.IsLifecyclePaidPlan(prev.plan) && plan == "free"
+		if !item.deletedAt.Valid && item.platform == service.PlatformOpenAI && item.acctType == service.AccountTypeOAuth && (subExpired || wasPaidNowFree) {
+			if renamed, changed := service.RenameExpiredAccountLeadingFive(item.name); changed {
+				oldName := item.name
+				if _, updErr := r.db.ExecContext(ctx, `UPDATE accounts SET name = $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL`, renamed, item.id); updErr == nil {
+					item.name = renamed
+					_ = r.InsertEvent(ctx, &service.AccountLifecycleEvent{
+						AccountID: item.id,
+						EventType: service.LifecycleEventExpired,
+						Severity:  service.LifecycleSeverityWarning,
+						Source:    service.LifecycleSourceSystem,
+						Title:     fmt.Sprintf("订阅到期自动改名：%s → %s", oldName, renamed),
+						Detail:    "检测到 OpenAI 订阅已到期（转为 Free），已将账号首位通道码调整为 5",
+						Metadata: map[string]any{
+							"old_name": oldName,
+							"new_name": renamed,
+						},
+						OccurredAt: now,
+					})
+				}
+			}
+		}
+
 		stage := service.LifecycleStageActive
 		var archivedAt *time.Time
 		inferredReason := ""
@@ -204,17 +238,34 @@ func (r *accountLifecycleRepository) SyncProfilesFromAccounts(ctx context.Contex
 			return err
 		}
 
-		// Record initial plan stage or automatic plan transition (e.g. free -> plus -> pro200).
+		if subExp != nil {
+			r.persistSubscriptionExpiresMeta(ctx, item.id, *subExp)
+		}
+
+		// Record initial plan stage or automatic plan transition (e.g. free -> plus -> pro200 -> free).
 		if plan != "" {
-			prev, hasPrev := prevMap[item.id]
 			var existingStages []service.AccountLifecyclePlanStage
 			var anchorAt time.Time
+			pickEarlier := func(t time.Time) {
+				if t.IsZero() {
+					return
+				}
+				utc := t.UTC()
+				if anchorAt.IsZero() || utc.Before(anchorAt) {
+					anchorAt = utc
+				}
+			}
+			pickEarlier(item.createdAt)
 			if hasPrev {
 				existingStages = parsePlanHistoryFromMeta(prev.extMeta)
 				if prev.registeredAt.Valid {
-					anchorAt = prev.registeredAt.Time.UTC()
-				} else if !prev.createdAt.IsZero() {
-					anchorAt = prev.createdAt.UTC()
+					pickEarlier(prev.registeredAt.Time)
+				}
+				if prev.firstUsedAt.Valid {
+					pickEarlier(prev.firstUsedAt.Time)
+				}
+				for _, seg := range parseDegradationTimelineFromMeta(prev.extMeta) {
+					pickEarlier(seg.Start)
 				}
 			}
 			if anchorAt.IsZero() {
@@ -223,6 +274,58 @@ func (r *accountLifecycleRepository) SyncProfilesFromAccounts(ctx context.Contex
 			r.reconcileAutoPlanStage(ctx, item.id, existingStages, prev.plan, plan, anchorAt, now)
 		}
 	}
+
+	// Mark profiles whose underlying accounts row was hard-deleted as archived.
+	_, _ = r.db.ExecContext(ctx, `
+		UPDATE account_lifecycle_profiles p
+		SET lifecycle_stage = 'archived',
+		    archived_at = COALESCE(p.archived_at, NOW()),
+		    archive_reason = CASE WHEN p.archive_reason <> '' THEN p.archive_reason ELSE 'manual' END,
+		    archive_reason_auto = CASE WHEN p.archive_reason <> '' THEN p.archive_reason_auto ELSE TRUE END,
+		    updated_at = NOW()
+		WHERE p.lifecycle_stage = 'active'
+		  AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = p.account_id)
+	`)
+
+	// Rescue historical accounts that were already deleted from accounts table before lifecycle tracking existed
+	// (present in usage_logs or account_monitor_runs) so they remain reviewable under "Archived".
+	_, _ = r.db.ExecContext(ctx, `
+		INSERT INTO account_lifecycle_profiles (
+			account_id, account_name, platform, account_type, account_email, plan_type,
+			lifecycle_stage, archive_reason, archive_reason_auto,
+			first_used_at, archived_at, snapshot_status, created_at, updated_at
+		)
+		SELECT
+			orphan.account_id,
+			'已删除账号 #' || orphan.account_id::text,
+			COALESCE(orphan.platform, 'openai'),
+			'oauth',
+			'',
+			'',
+			'archived',
+			'manual',
+			TRUE,
+			orphan.first_at,
+			orphan.last_at,
+			'deleted',
+			COALESCE(orphan.first_at, NOW()),
+			NOW()
+		FROM (
+			SELECT
+				account_id,
+				MAX(platform) AS platform,
+				MIN(created_at) AS first_at,
+				MAX(created_at) AS last_at
+			FROM (
+				SELECT account_id, COALESCE(NULLIF(platform, ''), 'openai') AS platform, created_at FROM usage_logs WHERE account_id > 0
+				UNION ALL
+				SELECT account_id, 'openai' AS platform, created_at FROM account_monitor_runs WHERE account_id > 0
+			) src
+			GROUP BY account_id
+		) orphan
+		WHERE NOT EXISTS (SELECT 1 FROM account_lifecycle_profiles p WHERE p.account_id = orphan.account_id)
+		ON CONFLICT (account_id) DO NOTHING
+	`)
 
 	// Backfill first_used_at from usage_logs (earliest observed traffic).
 	_, err = r.db.ExecContext(ctx, `
@@ -628,10 +731,16 @@ func (r *accountLifecycleRepository) ListAccounts(ctx context.Context, filter se
 	}
 
 	// Build profile WHERE predicate.
+	const paidActiveCond = `(p.lifecycle_stage = 'active' AND p.account_type <> 'apikey' AND p.plan_type IN ('go','plus','team','pro100','pro200','pro500','enterprise','edu') AND COALESCE(a.status, p.snapshot_status) <> 'disabled' AND (a.expires_at IS NULL OR a.expires_at > NOW()))`
 	whereConds := []string{"1=1"}
-	if filter.Stage == service.LifecycleStageActive {
+	switch filter.Stage {
+	case service.LifecycleStagePaidActive:
+		whereConds = append(whereConds, paidActiveCond)
+	case service.LifecycleStageExpiredFree:
+		whereConds = append(whereConds, "(p.lifecycle_stage = 'active' AND p.account_type <> 'apikey' AND NOT "+paidActiveCond+")")
+	case service.LifecycleStageActive:
 		whereConds = append(whereConds, "p.lifecycle_stage = 'active'")
-	} else if filter.Stage == service.LifecycleStageArchived {
+	case service.LifecycleStageArchived:
 		whereConds = append(whereConds, "p.lifecycle_stage = 'archived'")
 	}
 	if filter.Platform != "" {
@@ -879,6 +988,23 @@ func (r *accountLifecycleRepository) ListAccounts(ctx context.Context, filter se
 	service.ComputeLifecycleDerivedMetrics(&overview.Metrics, ovDurSum, ovDurSamples, ovTTFTSum, ovTTFTSamples, nil)
 	overview.ArchiveReasonCounts = make(map[string]int64)
 
+	// Global tab counts (independent of current stage tab) so the 4 stage pills show live totals.
+	var tabPaidActive, tabExpiredFree, tabArchived, tabAll int64
+	if tabErr := r.db.QueryRowContext(ctx, `
+		SELECT
+			COUNT(CASE WHEN `+paidActiveCond+` THEN 1 END),
+			COUNT(CASE WHEN p.lifecycle_stage = 'active' AND p.account_type <> 'apikey' AND NOT `+paidActiveCond+` THEN 1 END),
+			COUNT(CASE WHEN p.lifecycle_stage = 'archived' THEN 1 END),
+			COUNT(*)
+		FROM account_lifecycle_profiles p
+		LEFT JOIN accounts a ON a.id = p.account_id
+	`).Scan(&tabPaidActive, &tabExpiredFree, &tabArchived, &tabAll); tabErr == nil {
+		overview.PaidActiveAccounts = tabPaidActive
+		overview.ExpiredFreeAccounts = tabExpiredFree
+		overview.ArchivedAccounts = tabArchived
+		overview.AllAccounts = tabAll
+	}
+
 	// Archive reason counts for filtered cohort.
 	reasonRows, err := r.db.QueryContext(ctx, ctePrefix+`
 		SELECT archive_reason, COUNT(*)
@@ -1097,15 +1223,25 @@ func (r *accountLifecycleRepository) GetDetail(ctx context.Context, accountID in
 		related = []service.AccountLifecycleRelatedAccount{}
 	}
 	degradation := r.getDegradationSummaryForAccount(ctx, accountID)
+	now := time.Now().UTC()
 	if degradation != nil && profile != nil {
 		segs := parseDegradationTimelineFromMeta(profile.ExternalMeta)
 		if len(segs) == 0 && len(degradation.RecentRuns) > 0 {
 			segs = buildFallbackSegmentsFromRuns(degradation.RecentRuns)
 		}
 		if len(segs) > 0 {
-			service.HydrateDegradationTimelineStats(degradation, segs, profile.ArchivedAt, time.Now().UTC())
+			service.HydrateDegradationTimelineStats(degradation, segs, profile.ArchivedAt, now)
 		}
 	}
+
+	lifetimeTrend := trend
+	if startDate != nil || endDate != nil {
+		if fullTrend, ftErr := r.getDailyTrendForAccount(ctx, accountID, nil, nil); ftErr == nil {
+			lifetimeTrend = fullTrend
+		}
+	}
+	dailyHealth := service.BuildLifecycleDailyHealth(profile, degradation, lifetimeTrend, now)
+	planStageMetrics := service.BuildLifecyclePlanStageMetrics(profile, degradation, lifetimeTrend, now)
 
 	startStr := ""
 	endStr := ""
@@ -1117,18 +1253,20 @@ func (r *accountLifecycleRepository) GetDetail(ctx context.Context, accountID in
 	}
 
 	return &service.AccountLifecycleDetailResponse{
-		Profile:         *profile,
-		Degradation:     degradation,
-		Range:           rangeKey,
-		StartDate:       startStr,
-		EndDate:         endStr,
-		Summary:         summary,
-		Lifetime:        lifetime,
-		DailyTrend:      trend,
-		Events:          events,
-		EventsTotal:     eventsTotal,
-		RelatedAccounts: related,
-		LastSyncedAt:    r.parseLastSyncedAt(ctx),
+		Profile:          *profile,
+		Degradation:      degradation,
+		Range:            rangeKey,
+		StartDate:        startStr,
+		EndDate:          endStr,
+		Summary:          summary,
+		Lifetime:         lifetime,
+		DailyTrend:       trend,
+		DailyHealth:      dailyHealth,
+		PlanStageMetrics: planStageMetrics,
+		Events:           events,
+		EventsTotal:      eventsTotal,
+		RelatedAccounts:  related,
+		LastSyncedAt:     r.parseLastSyncedAt(ctx),
 	}, nil
 }
 
@@ -1575,6 +1713,8 @@ func (r *accountLifecycleRepository) parseLastSyncedAt(ctx context.Context) *tim
 
 func resolveLifecycleOrderExpr(sortBy, stage string) string {
 	switch strings.ToLower(strings.TrimSpace(sortBy)) {
+	case "email":
+		return "LOWER(COALESCE(NULLIF(account_email, ''), account_name))"
 	case "standard_cost":
 		return "standard_cost"
 	case "account_cost":
@@ -1611,7 +1751,7 @@ func resolveLifecycleOrderExpr(sortBy, stage string) string {
 		if stage == service.LifecycleStageArchived {
 			return "archived_at"
 		}
-		return "standard_cost"
+		return "LOWER(COALESCE(NULLIF(account_email, ''), account_name))"
 	}
 }
 
@@ -1664,12 +1804,23 @@ func hydrateLifecycleProfileNulls(
 	if profile.ExternalMeta == nil {
 		profile.ExternalMeta = map[string]any{}
 	}
+	if profile.ExpiresAt == nil {
+		if rawExp, ok := profile.ExternalMeta["subscription_expires_at"].(string); ok && strings.TrimSpace(rawExp) != "" {
+			if parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(rawExp)); err == nil {
+				utc := parsed.UTC()
+				profile.ExpiresAt = &utc
+			}
+		}
+	}
 	profile.PlanType = service.NormalizeLifecyclePlan(profile.PlanType)
 	profile.PlanHistory = parsePlanHistoryFromMeta(profile.ExternalMeta)
 	if len(profile.PlanHistory) == 0 && profile.PlanType != "" {
 		anchor := profile.CreatedAt
-		if profile.RegisteredAt != nil && !profile.RegisteredAt.IsZero() {
+		if profile.RegisteredAt != nil && !profile.RegisteredAt.IsZero() && (anchor.IsZero() || profile.RegisteredAt.Before(anchor)) {
 			anchor = *profile.RegisteredAt
+		}
+		if profile.FirstUsedAt != nil && !profile.FirstUsedAt.IsZero() && (anchor.IsZero() || profile.FirstUsedAt.Before(anchor)) {
+			anchor = *profile.FirstUsedAt
 		}
 		if anchor.IsZero() {
 			anchor = now
@@ -1909,6 +2060,13 @@ func (r *accountLifecycleRepository) reconcileAutoPlanStage(
 	last := existingStages[len(existingStages)-1]
 	lastPlan := service.NormalizeLifecyclePlan(last.Plan)
 	if lastPlan == newPlan {
+		// Fix legacy v0.2.31-z.9 auto-seeded single stage whose timestamp was initialized to sync time instead of earliest history anchor.
+		if len(existingStages) == 1 && existingStages[0].Source == "auto" && !anchorAt.IsZero() && anchorAt.Before(existingStages[0].At.Add(-time.Hour)) {
+			fixed := []service.AccountLifecyclePlanStage{
+				{Plan: newPlan, At: anchorAt.UTC(), Note: existingStages[0].Note, Source: "auto"},
+			}
+			r.persistPlanHistoryMeta(ctx, accountID, fixed)
+		}
 		return
 	}
 	updated := append(append([]service.AccountLifecyclePlanStage(nil), existingStages...), service.AccountLifecyclePlanStage{
@@ -1921,6 +2079,19 @@ func (r *accountLifecycleRepository) reconcileAutoPlanStage(
 	}
 	r.persistPlanHistoryMeta(ctx, accountID, updated)
 	r.insertPlanChangedEvent(ctx, accountID, lastPlan, newPlan, now)
+}
+
+func (r *accountLifecycleRepository) persistSubscriptionExpiresMeta(ctx context.Context, accountID int64, expiresAt time.Time) {
+	raw, err := json.Marshal(expiresAt.UTC().Format(time.RFC3339))
+	if err != nil {
+		return
+	}
+	_, _ = r.db.ExecContext(ctx, `
+		UPDATE account_lifecycle_profiles
+		SET external_meta = jsonb_set(COALESCE(external_meta, '{}'::jsonb), '{subscription_expires_at}', $1::jsonb, true),
+		    updated_at = NOW()
+		WHERE account_id = $2
+	`, string(raw), accountID)
 }
 
 func (r *accountLifecycleRepository) persistPlanHistoryMeta(ctx context.Context, accountID int64, stages []service.AccountLifecyclePlanStage) {

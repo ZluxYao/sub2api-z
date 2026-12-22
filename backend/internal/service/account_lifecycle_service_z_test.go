@@ -299,3 +299,105 @@ func TestExtractAccountLifecyclePlanAndTimelineStats(t *testing.T) {
 	require.Equal(t, "plus", stages[1].Plan)
 	require.Equal(t, "pro200", stages[2].Plan)
 }
+
+func TestMergeShortDegradationSegmentsAndExpiredRename(t *testing.T) {
+	// 1. 1-hour jitter merging collapses short interior flickers into neighboring dominant phases.
+	base := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	mk := func(state string, startOff, endOff time.Duration, rounds int) AccountLifecycleDegradationSegment {
+		s := base.Add(startOff)
+		var ePtr *time.Time
+		last := base.Add(endOff)
+		if endOff > startOff {
+			e := base.Add(endOff)
+			ePtr = &e
+		}
+		return AccountLifecycleDegradationSegment{State: state, Start: s, End: ePtr, Last: last, Rounds: rounds}
+	}
+	now := base.Add(14 * 24 * time.Hour)
+	raw := []AccountLifecycleDegradationSegment{
+		mk("normal", 0, 19*time.Hour, 26),
+		mk("degraded", 19*time.Hour, 136*time.Hour, 3),
+		mk("normal", 136*time.Hour, 136*time.Hour+6*time.Minute, 1), // 6m flicker -> absorbed into degraded
+		mk("degraded", 136*time.Hour+6*time.Minute, 217*time.Hour, 23),
+		mk("normal", 217*time.Hour, 250*time.Hour, 51),
+		mk("degraded", 250*time.Hour, 250*time.Hour+5*time.Minute, 1), // 5m flicker -> absorbed into normal
+		mk("normal", 250*time.Hour+5*time.Minute, 300*time.Hour, 30),
+		{State: "degraded", Start: base.Add(300 * time.Hour), Last: now, Rounds: 40},
+	}
+	merged := MergeShortDegradationSegments(raw, time.Hour, nil, now)
+	require.Len(t, merged, 4)
+	require.Equal(t, "normal", merged[0].State)
+	require.Equal(t, "degraded", merged[1].State)
+	require.Equal(t, 1, merged[1].AbsorbedJitters)
+	require.Equal(t, "normal", merged[2].State)
+	require.Equal(t, 1, merged[2].AbsorbedJitters)
+	require.Equal(t, "degraded", merged[3].State)
+
+	// 2. Expired leading digit -> 5 rename rule.
+	r1, ok1 := RenameExpiredAccountLeadingFive("04 plus user@example.com")
+	require.True(t, ok1)
+	require.Equal(t, "54 plus user@example.com", r1)
+
+	r2, ok2 := RenameExpiredAccountLeadingFive("22 pro200 user@example.com")
+	require.True(t, ok2)
+	require.Equal(t, "52 pro200 user@example.com", r2)
+
+	r3, ok3 := RenameExpiredAccountLeadingFive("54 plus user@example.com")
+	require.False(t, ok3)
+	require.Equal(t, "54 plus user@example.com", r3)
+
+	_, ok4 := RenameExpiredAccountLeadingFive("custom-account")
+	require.False(t, ok4)
+
+	// 3. Expired OpenAI OAuth effective plan resolves to "free".
+	past := now.Add(-2 * time.Hour)
+	future := now.Add(48 * time.Hour)
+	expiredAcc := &Account{
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+		Name:     "04 plus user@example.com",
+		Credentials: map[string]any{
+			"plan_type":               "plus",
+			"subscription_expires_at": past.Format(time.RFC3339),
+		},
+	}
+	require.True(t, IsAccountSubscriptionExpired(expiredAcc, now))
+	require.Equal(t, "free", EffectiveAccountLifecyclePlan(expiredAcc, now))
+
+	activeAcc := &Account{
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+		Name:     "02 pro200 user@example.com",
+		Credentials: map[string]any{
+			"plan_type":               "pro",
+			"subscription_expires_at": future.Format(time.RFC3339),
+		},
+	}
+	require.False(t, IsAccountSubscriptionExpired(activeAcc, now))
+	require.Equal(t, "pro200", EffectiveAccountLifecyclePlan(activeAcc, now))
+
+	// 4. Daily health & per-plan stage metrics.
+	profile := &AccountLifecycleProfile{
+		AccountID: 77,
+		PlanType:  "pro200",
+		CreatedAt: base,
+		PlanHistory: []AccountLifecyclePlanStage{
+			{Plan: "plus", At: base, Source: "manual"},
+			{Plan: "pro200", At: base.Add(7 * 24 * time.Hour), Source: "auto"},
+		},
+	}
+	deg := &AccountLifecycleDegradationSummary{}
+	HydrateDegradationTimelineStats(deg, raw, nil, now)
+	trend := []AccountLifecycleDailyPoint{
+		{Date: base.Add(24 * time.Hour).Format("2006-01-02"), StandardCost: 35.5, TotalTokens: 1000, SuccessRequests: 10},
+		{Date: base.Add(9 * 24 * time.Hour).Format("2006-01-02"), StandardCost: 210.0, TotalTokens: 5000, SuccessRequests: 50},
+	}
+	daily := BuildLifecycleDailyHealth(profile, deg, trend, now)
+	require.NotEmpty(t, daily)
+	stageMetrics := BuildLifecyclePlanStageMetrics(profile, deg, trend, now)
+	require.Len(t, stageMetrics, 2)
+	require.Equal(t, "plus", stageMetrics[0].Plan)
+	require.Equal(t, 35.5, stageMetrics[0].StandardCost)
+	require.Equal(t, "pro200", stageMetrics[1].Plan)
+	require.Equal(t, 210.0, stageMetrics[1].StandardCost)
+}

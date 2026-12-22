@@ -17,9 +17,11 @@ import (
 // sub2api-z: 账号生命周期管理与历史复盘服务（独立模块，最小侵入）。
 
 const (
-	LifecycleStageActive   = "active"
-	LifecycleStageArchived = "archived"
-	LifecycleStageAll      = "all"
+	LifecycleStagePaidActive  = "paid_active"
+	LifecycleStageExpiredFree = "expired_free"
+	LifecycleStageActive      = "active"
+	LifecycleStageArchived    = "archived"
+	LifecycleStageAll         = "all"
 
 	ArchiveReasonBanned403   = "banned_403"
 	ArchiveReasonAuthInvalid = "auth_invalid"
@@ -89,13 +91,42 @@ type AccountLifecyclePlanStage struct {
 
 // AccountLifecycleDegradationSegment records one continuous normal or degraded segment in an account's IQ process.
 type AccountLifecycleDegradationSegment struct {
-	State       string     `json:"state"` // "normal" | "degraded"
-	Start       time.Time  `json:"start"`
-	End         *time.Time `json:"end,omitempty"`
-	Last        time.Time  `json:"last"`
-	Rounds      int        `json:"rounds"`
-	Wobble      int        `json:"wobble,omitempty"`
-	Failures503 int        `json:"failures_503,omitempty"`
+	State           string     `json:"state"` // "normal" | "degraded"
+	Start           time.Time  `json:"start"`
+	End             *time.Time `json:"end,omitempty"`
+	Last            time.Time  `json:"last"`
+	Rounds          int        `json:"rounds"`
+	Wobble          int        `json:"wobble,omitempty"`
+	Failures503     int        `json:"failures_503,omitempty"`
+	AbsorbedJitters int        `json:"absorbed_jitters,omitempty"`
+}
+
+// AccountLifecycleDailyHealth represents one calendar day in the Uptime-style dual-track health bar.
+type AccountLifecycleDailyHealth struct {
+	Date            string  `json:"date"`
+	Label           string  `json:"label"`
+	PlanType        string  `json:"plan_type"`
+	Status          string  `json:"status"` // "normal" | "mixed" | "degraded" | "none"
+	NormalSeconds   int64   `json:"normal_seconds"`
+	DegradedSeconds int64   `json:"degraded_seconds"`
+	StandardCost    float64 `json:"standard_cost"`
+	SuccessRequests int64   `json:"success_requests"`
+	TotalTokens     int64   `json:"total_tokens"`
+}
+
+// AccountLifecyclePlanStageMetric summarizes revenue, tokens, and IQ health within one plan phase.
+type AccountLifecyclePlanStageMetric struct {
+	Plan            string     `json:"plan"`
+	At              time.Time  `json:"at"`
+	End             *time.Time `json:"end,omitempty"`
+	Note            string     `json:"note,omitempty"`
+	Source          string     `json:"source,omitempty"`
+	DurationSeconds int64      `json:"duration_seconds"`
+	StandardCost    float64    `json:"standard_cost"`
+	TotalTokens     int64      `json:"total_tokens"`
+	SuccessRequests int64      `json:"success_requests"`
+	NormalSeconds   int64      `json:"normal_seconds"`
+	DegradedSeconds int64      `json:"degraded_seconds"`
 }
 
 // AccountLifecycleProfile holds durable metadata and pre-delete snapshot for an account.
@@ -179,12 +210,14 @@ type AccountLifecycleDegradationSummary struct {
 	ProbePassRate        *float64                             `json:"probe_pass_rate"`
 	Region               string                               `json:"region"`
 	StopCode             int                                  `json:"stop_code"`
-	TimelineSegments     []AccountLifecycleDegradationSegment `json:"timeline_segments,omitempty"`
-	TotalNormalSeconds   int64                                `json:"total_normal_seconds"`
-	TotalDegradedSeconds int64                                `json:"total_degraded_seconds"`
-	NormalTimeRatio      *float64                             `json:"normal_time_ratio"`
-	StateTransitions     int                                  `json:"state_transitions"`
-	RecentRuns           []AccountMonitorRun                  `json:"recent_runs,omitempty"`
+	TimelineSegments       []AccountLifecycleDegradationSegment `json:"timeline_segments,omitempty"`
+	MergedTimelineSegments []AccountLifecycleDegradationSegment `json:"merged_timeline_segments,omitempty"`
+	TotalNormalSeconds     int64                                `json:"total_normal_seconds"`
+	TotalDegradedSeconds   int64                                `json:"total_degraded_seconds"`
+	NormalTimeRatio        *float64                             `json:"normal_time_ratio"`
+	StateTransitions       int                                  `json:"state_transitions"`
+	MergedTransitions      int                                  `json:"merged_transitions"`
+	RecentRuns             []AccountMonitorRun                  `json:"recent_runs,omitempty"`
 }
 
 // AccountLifecycleListItem represents one row in the Account Lifecycle table.
@@ -198,7 +231,10 @@ type AccountLifecycleListItem struct {
 type AccountLifecycleOverview struct {
 	TotalAccounts          int64                   `json:"total_accounts"`
 	ActiveAccounts         int64                   `json:"active_accounts"`
+	PaidActiveAccounts     int64                   `json:"paid_active_accounts"`
+	ExpiredFreeAccounts    int64                   `json:"expired_free_accounts"`
 	ArchivedAccounts       int64                   `json:"archived_accounts"`
+	AllAccounts            int64                   `json:"all_accounts"`
 	NormalMonitorAccounts  int64                   `json:"normal_monitor_accounts"`
 	MildDegradedAccounts   int64                   `json:"mild_degraded_accounts"`
 	DegradedAccounts       int64                   `json:"degraded_accounts"`
@@ -304,6 +340,8 @@ type AccountLifecycleDetailResponse struct {
 	Summary           AccountLifecycleMetrics             `json:"summary"`
 	Lifetime          AccountLifecycleMetrics             `json:"lifetime"`
 	DailyTrend        []AccountLifecycleDailyPoint        `json:"daily_trend"`
+	DailyHealth       []AccountLifecycleDailyHealth       `json:"daily_health,omitempty"`
+	PlanStageMetrics  []AccountLifecyclePlanStageMetric   `json:"plan_stage_metrics,omitempty"`
 	Models            []usagestats.ModelStat              `json:"models"`
 	Endpoints         []usagestats.EndpointStat           `json:"endpoints"`
 	UpstreamEndpoints []usagestats.EndpointStat           `json:"upstream_endpoints"`
@@ -1192,19 +1230,18 @@ func HydrateDegradationTimelineStats(summary *AccountLifecycleDegradationSummary
 		return
 	}
 	summary.TimelineSegments = segments
+	summary.MergedTimelineSegments = MergeShortDegradationSegments(segments, time.Hour, endCap, now)
+	if len(summary.MergedTimelineSegments) > 1 {
+		summary.MergedTransitions = len(summary.MergedTimelineSegments) - 1
+	} else {
+		summary.MergedTransitions = 0
+	}
 	var normalSec, degradedSec int64
 	for i, seg := range segments {
 		if seg.Start.IsZero() {
 			continue
 		}
-		end := now
-		if seg.End != nil && !seg.End.IsZero() {
-			end = *seg.End
-		} else if i+1 < len(segments) && !segments[i+1].Start.IsZero() {
-			end = segments[i+1].Start
-		} else if endCap != nil && !endCap.IsZero() && endCap.Before(end) {
-			end = *endCap
-		}
+		end := resolveLifecycleSegmentEnd(segments, i, endCap, now)
 		dur := int64(end.Sub(seg.Start).Seconds())
 		if dur < 0 {
 			dur = 0
@@ -1226,6 +1263,412 @@ func HydrateDegradationTimelineStats(summary *AccountLifecycleDegradationSummary
 		ratio = float64(int64(ratio*10+0.5)) / 10
 		summary.NormalTimeRatio = &ratio
 	}
+}
+
+func resolveLifecycleSegmentEnd(segments []AccountLifecycleDegradationSegment, idx int, endCap *time.Time, now time.Time) time.Time {
+	seg := segments[idx]
+	end := now
+	if seg.End != nil && !seg.End.IsZero() {
+		end = *seg.End
+	} else if idx+1 < len(segments) && !segments[idx+1].Start.IsZero() {
+		end = segments[idx+1].Start
+	} else if endCap != nil && !endCap.IsZero() && endCap.Before(end) {
+		end = *endCap
+	}
+	if end.Before(seg.Start) {
+		return seg.Start
+	}
+	return end
+}
+
+// MergeShortDegradationSegments collapses completed interior segments shorter than minDuration (default 1h)
+// into neighboring dominant phases so 30-day timelines remain clean and scannable while preserving jitter counts.
+func MergeShortDegradationSegments(segments []AccountLifecycleDegradationSegment, minDuration time.Duration, endCap *time.Time, now time.Time) []AccountLifecycleDegradationSegment {
+	if len(segments) == 0 {
+		return nil
+	}
+	if minDuration <= 0 {
+		minDuration = time.Hour
+	}
+	// Clone and materialize explicit endpoints for interior segments.
+	work := make([]AccountLifecycleDegradationSegment, 0, len(segments))
+	for i, seg := range segments {
+		if seg.Start.IsZero() {
+			continue
+		}
+		cp := seg
+		if i < len(segments)-1 {
+			end := resolveLifecycleSegmentEnd(segments, i, endCap, now)
+			cp.End = &end
+		}
+		work = append(work, cp)
+	}
+	if len(work) <= 1 {
+		return work
+	}
+
+	merged := make([]AccountLifecycleDegradationSegment, 0, len(work))
+	for i, seg := range work {
+		isLast := i == len(work)-1
+		end := resolveLifecycleSegmentEnd(work, i, endCap, now)
+		dur := end.Sub(seg.Start)
+		// Absorb completed interior short jitters (< minDuration) into the previous dominant phase.
+		if !isLast && len(merged) > 0 && dur < minDuration {
+			prev := &merged[len(merged)-1]
+			prev.End = seg.End
+			if seg.Last.After(prev.Last) {
+				prev.Last = seg.Last
+			}
+			prev.Rounds += seg.Rounds
+			prev.Wobble += seg.Wobble
+			prev.Failures503 += seg.Failures503
+			prev.AbsorbedJitters += 1 + seg.AbsorbedJitters
+			continue
+		}
+		// Merge adjacent same-state phases (e.g. after absorbing a 5m jitter between two normal phases).
+		if len(merged) > 0 && merged[len(merged)-1].State == seg.State {
+			prev := &merged[len(merged)-1]
+			prev.End = seg.End
+			if seg.Last.After(prev.Last) {
+				prev.Last = seg.Last
+			}
+			prev.Rounds += seg.Rounds
+			prev.Wobble += seg.Wobble
+			prev.Failures503 += seg.Failures503
+			prev.AbsorbedJitters += seg.AbsorbedJitters
+			continue
+		}
+		merged = append(merged, seg)
+	}
+	// If the very first segment was a brief leading flicker (< minDuration) before a longer opposite phase, absorb it forward.
+	if len(merged) >= 2 {
+		firstEnd := resolveLifecycleSegmentEnd(merged, 0, endCap, now)
+		if firstEnd.Sub(merged[0].Start) < minDuration {
+			merged[1].Start = merged[0].Start
+			merged[1].Rounds += merged[0].Rounds
+			merged[1].Wobble += merged[0].Wobble
+			merged[1].Failures503 += merged[0].Failures503
+			merged[1].AbsorbedJitters += 1 + merged[0].AbsorbedJitters
+			merged = merged[1:]
+		}
+	}
+	return merged
+}
+
+// IsLifecyclePaidPlan reports whether a normalized plan represents an active paid subscription tier.
+func IsLifecyclePaidPlan(plan string) bool {
+	switch NormalizeLifecyclePlan(plan) {
+	case "go", "plus", "team", "pro100", "pro200", "pro500", "enterprise", "edu":
+		return true
+	default:
+		return false
+	}
+}
+
+var lifecycleLeadingChannelDigitRegexp = regexp.MustCompile(`^([012])([0-9]{1,3})(\s+.*)$`)
+
+// RenameExpiredAccountLeadingFive replaces the leading channel digit (0/1/2) with 5 for expired accounts
+// using the standard numeric prefix naming convention (e.g. "04 plus a@b.com" -> "54 plus a@b.com").
+func RenameExpiredAccountLeadingFive(name string) (string, bool) {
+	trimmed := strings.TrimSpace(name)
+	m := lifecycleLeadingChannelDigitRegexp.FindStringSubmatch(trimmed)
+	if len(m) != 4 {
+		return name, false
+	}
+	updated := "5" + m[2] + m[3]
+	if updated == trimmed {
+		return name, false
+	}
+	return updated, true
+}
+
+func parseLifecycleFlexibleTime(raw any) *time.Time {
+	switch v := raw.(type) {
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return nil
+		}
+		for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05", "2006-01-02"} {
+			if t, err := time.Parse(layout, s); err == nil {
+				utc := t.UTC()
+				return &utc
+			}
+		}
+	case float64:
+		if v > 1_000_000_000 {
+			t := time.Unix(int64(v), 0).UTC()
+			return &t
+		}
+	case int64:
+		if v > 1_000_000_000 {
+			t := time.Unix(v, 0).UTC()
+			return &t
+		}
+	}
+	return nil
+}
+
+// ExtractAccountLifecycleExpiresAt resolves subscription expiry from accounts.expires_at, credentials, or extra.
+func ExtractAccountLifecycleExpiresAt(acc *Account) *time.Time {
+	if acc == nil {
+		return nil
+	}
+	if acc.ExpiresAt != nil && !acc.ExpiresAt.IsZero() {
+		t := acc.ExpiresAt.UTC()
+		return &t
+	}
+	if acc.Credentials != nil {
+		for _, key := range []string{"subscription_expires_at", "chatgpt_subscription_active_until"} {
+			if t := parseLifecycleFlexibleTime(acc.Credentials[key]); t != nil {
+				return t
+			}
+		}
+	}
+	if acc.Extra != nil {
+		for _, key := range []string{"subscription_expires_at", "chatgpt_subscription_active_until"} {
+			if t := parseLifecycleFlexibleTime(acc.Extra[key]); t != nil {
+				return t
+			}
+		}
+	}
+	return nil
+}
+
+// IsAccountSubscriptionExpired reports whether an OpenAI OAuth account's paid subscription has expired.
+func IsAccountSubscriptionExpired(acc *Account, now time.Time) bool {
+	if acc == nil || acc.Platform != PlatformOpenAI || acc.Type != AccountTypeOAuth {
+		return false
+	}
+	exp := ExtractAccountLifecycleExpiresAt(acc)
+	return exp != nil && !exp.After(now)
+}
+
+// EffectiveAccountLifecyclePlan returns the effective plan at `now`: expired OpenAI OAuth subscriptions resolve to "free".
+func EffectiveAccountLifecyclePlan(acc *Account, now time.Time) string {
+	if IsAccountSubscriptionExpired(acc, now) {
+		return "free"
+	}
+	return ExtractAccountLifecyclePlan(acc)
+}
+
+func planAtTimestamp(stages []AccountLifecyclePlanStage, fallbackPlan string, at time.Time) string {
+	if len(stages) == 0 {
+		return NormalizeLifecyclePlan(fallbackPlan)
+	}
+	plan := NormalizeLifecyclePlan(stages[0].Plan)
+	for _, st := range stages {
+		if !st.At.After(at) {
+			plan = NormalizeLifecyclePlan(st.Plan)
+		} else {
+			break
+		}
+	}
+	return plan
+}
+
+// BuildLifecycleDailyHealth produces up to 60 calendar days of aligned plan + IQ health + revenue cells.
+func BuildLifecycleDailyHealth(profile *AccountLifecycleProfile, deg *AccountLifecycleDegradationSummary, trend []AccountLifecycleDailyPoint, now time.Time) []AccountLifecycleDailyHealth {
+	if profile == nil {
+		return nil
+	}
+	loc := timezone.Location()
+	endTime := now.In(loc)
+	if profile.ArchivedAt != nil && !profile.ArchivedAt.IsZero() && profile.ArchivedAt.Before(now) {
+		endTime = profile.ArchivedAt.In(loc)
+	}
+	endDay := time.Date(endTime.Year(), endTime.Month(), endTime.Day(), 0, 0, 0, 0, loc)
+
+	// Determine earliest meaningful start day: align strictly with timeline_segments[0].Start when present
+	// so the daily grid and continuous proportional bar share the exact same horizontal time axis.
+	earliest := endDay
+	consider := func(t time.Time) {
+		if t.IsZero() {
+			return
+		}
+		lt := t.In(loc)
+		d := time.Date(lt.Year(), lt.Month(), lt.Day(), 0, 0, 0, 0, loc)
+		if d.Before(earliest) {
+			earliest = d
+		}
+	}
+	if deg != nil && len(deg.TimelineSegments) > 0 && !deg.TimelineSegments[0].Start.IsZero() {
+		consider(deg.TimelineSegments[0].Start)
+	} else {
+		for _, st := range profile.PlanHistory {
+			consider(st.At)
+		}
+		if !profile.CreatedAt.IsZero() {
+			consider(profile.CreatedAt)
+		}
+		if profile.FirstUsedAt != nil {
+			consider(*profile.FirstUsedAt)
+		}
+	}
+	trendMap := make(map[string]AccountLifecycleDailyPoint, len(trend))
+	for _, pt := range trend {
+		trendMap[pt.Date] = pt
+		if deg == nil || len(deg.TimelineSegments) == 0 {
+			if parsed, err := time.ParseInLocation("2006-01-02", pt.Date, loc); err == nil {
+				consider(parsed)
+			}
+		}
+	}
+	// Cap daily grid to 90 days so cells remain crisp and readable while covering full 1-3 month lifecycles.
+	minStart := endDay.AddDate(0, 0, -89)
+	if earliest.Before(minStart) {
+		earliest = minStart
+	}
+
+	var segs []AccountLifecycleDegradationSegment
+	if deg != nil {
+		segs = deg.TimelineSegments
+	}
+	out := make([]AccountLifecycleDailyHealth, 0, 60)
+	for day := earliest; !day.After(endDay); day = day.AddDate(0, 0, 1) {
+		dayEnd := day.AddDate(0, 0, 1)
+		clipEnd := dayEnd
+		if endTime.Before(clipEnd) {
+			clipEnd = endTime
+		}
+		dateKey := day.Format("2006-01-02")
+		var normSec, degSec int64
+		for i, seg := range segs {
+			if seg.Start.IsZero() {
+				continue
+			}
+			sStart := seg.Start.In(loc)
+			sEnd := resolveLifecycleSegmentEnd(segs, i, profile.ArchivedAt, now).In(loc)
+			overlapStart := sStart
+			if day.After(overlapStart) {
+				overlapStart = day
+			}
+			overlapEnd := sEnd
+			if clipEnd.Before(overlapEnd) {
+				overlapEnd = clipEnd
+			}
+			if overlapEnd.After(overlapStart) {
+				sec := int64(overlapEnd.Sub(overlapStart).Seconds())
+				if seg.State == "degraded" {
+					degSec += sec
+				} else {
+					normSec += sec
+				}
+			}
+		}
+		status := "none"
+		totalSec := normSec + degSec
+		if totalSec > 0 {
+			if degSec == 0 || (degSec < 3600 && normSec >= degSec*3) {
+				status = "normal"
+			} else if normSec == 0 || float64(degSec)/float64(totalSec) >= 0.6 {
+				status = "degraded"
+			} else {
+				status = "mixed"
+			}
+		}
+		pt := trendMap[dateKey]
+		planSampleAt := clipEnd
+		if planSampleAt.Before(day) {
+			planSampleAt = day
+		}
+		out = append(out, AccountLifecycleDailyHealth{
+			Date:            dateKey,
+			Label:           day.Format("01-02"),
+			PlanType:        planAtTimestamp(profile.PlanHistory, profile.PlanType, planSampleAt.UTC()),
+			Status:          status,
+			NormalSeconds:   normSec,
+			DegradedSeconds: degSec,
+			StandardCost:    roundTo2(pt.StandardCost),
+			SuccessRequests: pt.SuccessRequests,
+			TotalTokens:     pt.TotalTokens,
+		})
+	}
+	return out
+}
+
+// BuildLifecyclePlanStageMetrics aggregates duration, revenue, tokens, and normal/degraded seconds per plan stage.
+func BuildLifecyclePlanStageMetrics(profile *AccountLifecycleProfile, deg *AccountLifecycleDegradationSummary, trend []AccountLifecycleDailyPoint, now time.Time) []AccountLifecyclePlanStageMetric {
+	if profile == nil || len(profile.PlanHistory) == 0 {
+		return nil
+	}
+	loc := timezone.Location()
+	capEnd := now
+	if profile.ArchivedAt != nil && !profile.ArchivedAt.IsZero() && profile.ArchivedAt.Before(capEnd) {
+		capEnd = *profile.ArchivedAt
+	}
+	var segs []AccountLifecycleDegradationSegment
+	if deg != nil {
+		segs = deg.TimelineSegments
+	}
+	out := make([]AccountLifecyclePlanStageMetric, 0, len(profile.PlanHistory))
+	for i, st := range profile.PlanHistory {
+		stageStart := st.At.UTC()
+		var stageEndPtr *time.Time
+		stageEnd := capEnd
+		if i+1 < len(profile.PlanHistory) {
+			e := profile.PlanHistory[i+1].At.UTC()
+			stageEndPtr = &e
+			stageEnd = e
+		}
+		if stageEnd.Before(stageStart) {
+			stageEnd = stageStart
+		}
+		durSec := int64(stageEnd.Sub(stageStart).Seconds())
+
+		// Aggregate daily trend points falling within this plan stage's date range.
+		startDay := stageStart.In(loc).Format("2006-01-02")
+		endDay := stageEnd.In(loc).Format("2006-01-02")
+		var stdCost float64
+		var tokens, reqs int64
+		for _, pt := range trend {
+			if pt.Date >= startDay && (i == len(profile.PlanHistory)-1 && pt.Date <= endDay || i < len(profile.PlanHistory)-1 && pt.Date < endDay) {
+				stdCost += pt.StandardCost
+				tokens += pt.TotalTokens
+				reqs += pt.SuccessRequests
+			}
+		}
+
+		// Aggregate normal / degraded duration within [stageStart, stageEnd].
+		var normSec, degSec int64
+		for j, seg := range segs {
+			if seg.Start.IsZero() {
+				continue
+			}
+			sEnd := resolveLifecycleSegmentEnd(segs, j, profile.ArchivedAt, now)
+			oStart := seg.Start
+			if stageStart.After(oStart) {
+				oStart = stageStart
+			}
+			oEnd := sEnd
+			if stageEnd.Before(oEnd) {
+				oEnd = stageEnd
+			}
+			if oEnd.After(oStart) {
+				sec := int64(oEnd.Sub(oStart).Seconds())
+				if seg.State == "degraded" {
+					degSec += sec
+				} else {
+					normSec += sec
+				}
+			}
+		}
+
+		out = append(out, AccountLifecyclePlanStageMetric{
+			Plan:            NormalizeLifecyclePlan(st.Plan),
+			At:              stageStart,
+			End:             stageEndPtr,
+			Note:            st.Note,
+			Source:          st.Source,
+			DurationSeconds: durSec,
+			StandardCost:    roundTo2(stdCost),
+			TotalTokens:     tokens,
+			SuccessRequests: reqs,
+			NormalSeconds:   normSec,
+			DegradedSeconds: degSec,
+		})
+	}
+	return out
 }
 
 func ExtractAccountLifecyclePlan(acc *Account) string {
@@ -1259,10 +1702,10 @@ func ExtractAccountLifecyclePlan(acc *Account) string {
 
 func normalizeLifecycleListFilter(filter AccountLifecycleListFilter) AccountLifecycleListFilter {
 	switch strings.ToLower(strings.TrimSpace(filter.Stage)) {
-	case LifecycleStageActive, LifecycleStageArchived, LifecycleStageAll:
+	case LifecycleStagePaidActive, LifecycleStageExpiredFree, LifecycleStageActive, LifecycleStageArchived, LifecycleStageAll:
 		filter.Stage = strings.ToLower(strings.TrimSpace(filter.Stage))
 	default:
-		filter.Stage = LifecycleStageActive
+		filter.Stage = LifecycleStagePaidActive
 	}
 	filter.Range, filter.StartDate, filter.EndDate = ResolveLifecycleDateRange(filter.Range, filter.StartDate, filter.EndDate)
 	filter.Platform = strings.TrimSpace(filter.Platform)
@@ -1271,6 +1714,10 @@ func normalizeLifecycleListFilter(filter AccountLifecycleListFilter) AccountLife
 	filter.ArchiveReason = strings.TrimSpace(filter.ArchiveReason)
 	filter.SourceBatch = strings.TrimSpace(filter.SourceBatch)
 	filter.Search = strings.TrimSpace(filter.Search)
+	filter.SortBy = strings.ToLower(strings.TrimSpace(filter.SortBy))
+	if filter.SortBy == "" {
+		filter.SortBy = "email"
+	}
 	if filter.Page <= 0 {
 		filter.Page = 1
 	}
@@ -1278,7 +1725,11 @@ func normalizeLifecycleListFilter(filter AccountLifecycleListFilter) AccountLife
 		filter.PageSize = 20
 	}
 	if filter.SortOrder != "asc" && filter.SortOrder != "desc" {
-		filter.SortOrder = "desc"
+		if filter.SortBy == "email" {
+			filter.SortOrder = "asc"
+		} else {
+			filter.SortOrder = "desc"
+		}
 	}
 	return filter
 }
