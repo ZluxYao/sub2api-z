@@ -28,6 +28,9 @@ func (s *Service) beginProbeUse(id int64, test TestCase) ProbeUse {
 	return use
 }
 func (s *Service) saveProbeUse(host pluginv1.HostServiceClient, id int64, use ProbeUse) {
+	if host == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	data, _ := json.Marshal(use)

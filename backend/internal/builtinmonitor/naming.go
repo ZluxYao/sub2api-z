@@ -56,25 +56,47 @@ const maxCarryGroups = 200
 // channel's own group and the groups it carries replace every group that
 // belongs to any channel; groups outside the rule stay as they are.
 func (r *NamingRule) channelGroups(current []int64, to string) []int64 {
+	return r.channelGroupsForAccount(current, to, nil)
+}
+
+// channelGroupsForAccount computes target groups for an account moving to channel `to`.
+// When customHealthy is non-empty:
+//   - Moving to normal ("0") restores customHealthy instead of default channels["0"] + carry["0"].
+//   - Moving to mild ("1") or degraded ("2") removes customHealthy along with default channel/carry groups.
+//   - Any unrelated group outside owned channel/carry/customHealthy sets is preserved untouched.
+func (r *NamingRule) channelGroupsForAccount(current []int64, to string, customHealthy []int64) []int64 {
 	owned := map[int64]bool{}
-	for _, id := range r.Channels {
-		owned[id] = true
+	if r != nil {
+		for _, id := range r.Channels {
+			owned[id] = true
+		}
+		for _, ids := range r.Carry {
+			for _, id := range ids {
+				owned[id] = true
+			}
+		}
 	}
-	for _, ids := range r.Carry {
-		for _, id := range ids {
+	for _, id := range customHealthy {
+		if id > 0 {
 			owned[id] = true
 		}
 	}
 	out, seen := []int64{}, map[int64]bool{}
 	add := func(id int64) {
-		if !seen[id] {
+		if id > 0 && !seen[id] {
 			seen[id] = true
 			out = append(out, id)
 		}
 	}
-	add(r.Channels[to])
-	for _, id := range r.Carry[to] {
-		add(id)
+	if to == channelNormal && len(customHealthy) > 0 {
+		for _, id := range customHealthy {
+			add(id)
+		}
+	} else if r != nil {
+		add(r.Channels[to])
+		for _, id := range r.Carry[to] {
+			add(id)
+		}
 	}
 	for _, id := range current {
 		if !owned[id] {

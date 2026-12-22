@@ -296,7 +296,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	accountLifecycleService := service.ProvideAccountLifecycleService(accountLifecycleRepository, usageLogRepository, adminService, rateLimitService, openAIGatewayService)
 	accountLifecycleHandler := admin.NewAccountLifecycleHandler(accountLifecycleService)
 	accountMonitorRepository := repository.NewAccountMonitorRepository(db)
-	accountMonitorService := service.ProvideAccountMonitorService(accountMonitorRepository, accountRepository, httpUpstream, openAIGatewayService, openAITokenProvider, accountLifecycleService, pluginManager, configConfig)
+	accountMonitorService := service.ProvideAccountMonitorService(accountMonitorRepository, accountRepository, httpUpstream, openAIGatewayService, openAITokenProvider, accountLifecycleService, pluginManager, settingService, userService, authService, configConfig)
 	accountMonitorHandler := admin.NewAccountMonitorHandler(accountMonitorService)
 	upstreamBillingProbeService := service.ProvideUpstreamBillingProbeService(accountRepository, accountTestService, settingService, leaderLockCache, db)
 	openCodeGoUsageService := service.ProvideOpenCodeGoUsageService(accountRepository, httpUpstream, settingService, leaderLockCache, db)

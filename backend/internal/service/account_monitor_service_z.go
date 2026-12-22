@@ -123,7 +123,10 @@ func (s *AccountMonitorService) Start() {
 	}
 	s.startOnce.Do(func() {
 		if s.builtin != nil {
+			// Built-in account-monitor owns all periodic checks and auto-dispatch;
+			// skip the superseded legacy scheduler ticker to avoid duplicate polling.
 			s.builtin.Start()
+			return
 		}
 		s.wg.Add(1)
 		go s.runSchedulerLoop()

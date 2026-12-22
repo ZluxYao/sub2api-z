@@ -54,152 +54,179 @@ func (s *Service) probeWithLimit(parent context.Context, host pluginv1.HostServi
 		r.DurationMS = time.Since(started).Milliseconds()
 		return r
 	}
-	// Supplier channel accounts are API key accounts the host does not hand
-	// out; they are tested with the upstream key against the supplier.
-	endpoint, token, model := s.probeURL, "", c.Model
-	var headers http.Header
-	var client *http.Client
-	fpCfg := s.fingerprintConfig()
-	resolved := fpCfg.resolveForAccount(a.ID)
-	var profile *DeviceProfile
-	applyCodexFP := false
-	if a.ID < 0 {
+	// sub2api-z built-in mode: route OpenAI OAuth probes directly through native codexwire
+	// + Linux Codex CLI transport so probes share identical TLS/UA/installation_id/proxy with business traffic.
+	const probeInstructions = "Answer the user's test question. Follow the requested answer format exactly."
+	var resp *http.Response
+	if a.ID > 0 && a.Supplier == nil && s.builtinMode && s.builtinOpts.DoNativeOAuthProbe != nil {
+		if ctx.Err() != nil {
+			return finish("检测已取消或超时，未发起请求")
+		}
+		use := s.beginProbeUse(a.ID, test)
+		defer s.saveProbeUse(host, a.ID, use)
 		var err error
-		token, err = s.siteToken(ctx, host, a.ID)
+		resp, err = s.builtinOpts.DoNativeOAuthProbe(ctx, a.ID, c.Model, c.Reasoning, probeInstructions, test.Prompt)
 		if err != nil {
-			return finish(err.Error())
-		}
-		endpoint, client, headers = s.siteURL()+"/responses", siteHTTP, http.Header{}
-		secrets = append(secrets, token)
-	} else if a.Supplier != nil {
-		target, err := s.supplierTarget(ctx, host, a, c.Model)
-		if err != nil {
-			if target.skip {
-				r.Status = "skipped"
+			r.Detail = err.Error()
+			if ctx.Err() == context.DeadlineExceeded {
+				r.Status = "timeout"
+				return finish("测试超时")
 			}
-			return finish(err.Error())
-		}
-		endpoint, token, model, client = target.url, target.token, target.model, target.client
-		r.Model = model
-		secrets = append(secrets, token)
-		headers = http.Header{}
-	} else {
-		identity, err := host.ResolveOutboundIdentity(ctx, &pluginv1.ResolveOutboundIdentityRequest{AccountId: a.ID})
-		if err != nil || !identity.GetFound() || identity.AccountId != a.ID || identity.Platform != "openai" || identity.AccountType != "oauth" || identity.Token == "" {
-			return finish("账号凭据不可用")
-		}
-		token = identity.Token
-		secrets = append(secrets, identity.Token)
-		for name, values := range identity.Headers {
-			if strings.EqualFold(name, "Authorization") || strings.EqualFold(name, "Cookie") || strings.EqualFold(name, "Proxy-Authorization") {
-				secrets = append(secrets, values.GetValues()...)
+			if strings.Contains(err.Error(), "凭据不可用") || strings.Contains(err.Error(), "no OAuth access token") {
+				return finish("账号凭据不可用")
 			}
+			return finish("网络或代理连接失败")
 		}
-		if proxy, e := url.Parse(identity.ProxyUrl); e == nil && proxy.User != nil {
-			secrets = append(secrets, proxy.User.String(), proxy.User.Username())
-			if password, ok := proxy.User.Password(); ok {
-				secrets = append(secrets, password)
-			}
-		}
-		headers = fromHeaders(identity.Headers)
-		if resolved.Active {
-			applyCodexFP = true
-			profile = s.fingerprints.getOrCreateForPlatform(ctx, host, a.ID, resolved.Platform)
-			client, err = s.pool.accountClient(a.ID, identity.ProxyUrl, resolved.Config.TLSProfile)
-		} else {
-			client, err = s.pool.client(identity.ProxyUrl)
-		}
-		if err != nil {
-			return finish("账号代理配置无效")
-		}
-	}
-	bodyObj := map[string]any{
-		"model": model, "stream": true, "store": false,
-		"instructions": "Answer the user's test question. Follow the requested answer format exactly.",
-		"reasoning":    map[string]string{"effort": c.Reasoning},
-		"input":        []any{map[string]any{"role": "user", "content": []any{map[string]string{"type": "input_text", "text": test.Prompt}}}},
-	}
-	var probeSessionID, probeReqID string
-	if applyCodexFP {
-		probeSessionID = randomUUIDv7()
-		probeReqID = probeSessionID
-		bodyObj["prompt_cache_key"] = probeSessionID
-	}
-	payload, _ := json.Marshal(bodyObj)
-	probeClientFeaturesApplied := false
-	if applyCodexFP && resolved.Config.ClientFeatures {
-		_, orig, _ := resolved.Config.resolveIdentity(profile, headers)
-		payload, _, _, _, probeClientFeaturesApplied = alignCodexRequestBody(payload, resolved.Config, profile, orig, probeSessionID, probeReqID, false)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return finish("测试地址无效")
-	}
-	if applyCodexFP {
-		req.Header = http.Header{}
-		applyCodexFingerprintHeaders(req.Header, headers, endpoint, resolved.Config, profile, codexHeaderHints{
-			Model:          model,
-			SessionID:      probeSessionID,
-			RequestID:      probeReqID,
-			WindowID:       probeSessionID + ":0",
-			ForceResponses: true,
-			Template:       resolved.Template,
-		})
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "text/event-stream")
-	} else {
-		req.Header = headers
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "text/event-stream")
-		req.Header.Set("OpenAI-Beta", "responses=experimental")
-	}
-	if a.ID > 0 && a.Supplier == nil && s.fpCapture.isOutboundArmed(a.ID) {
-		tplName, tlsMode, installID := "", "off", ""
-		if applyCodexFP {
-			tlsMode = resolved.Config.TLSProfile
-		}
-		if resolved.Template != nil {
-			tplName = resolved.Template.Name
-		}
-		if profile != nil {
-			installID = profile.InstallationID
-		}
-		s.fpCapture.recordOutbound(OutboundFingerprintCapture{
-			Source:                "probe",
-			Endpoint:              sanitizeEndpointForCapture(endpoint),
-			AccountID:             a.ID,
-			FingerprintActive:     applyCodexFP,
-			RuleSource:            resolved.Source,
-			Platform:              resolved.Platform,
-			TemplateName:          tplName,
-			TLSProfile:            tlsMode,
-			ClientFeaturesApplied: probeClientFeaturesApplied,
-			UserAgent:             req.Header.Get("User-Agent"),
-			Originator:            req.Header.Get("Originator"),
-			Version:               req.Header.Get("Version"),
-			InstallationID:        installID,
-			Headers:               sanitizeCapturedHeaders(req.Header),
-		})
-	}
-	if ctx.Err() != nil {
-		return finish("检测已取消或超时，未发起请求")
-	}
-	use := s.beginProbeUse(a.ID, test)
-	defer s.saveProbeUse(host, a.ID, use)
-	resp, err := client.Do(req)
-	if err != nil {
-		r.Detail = err.Error()
-		if ctx.Err() == context.DeadlineExceeded {
-			r.Status = "timeout"
-			return finish("测试超时")
-		}
-		return finish("网络或代理连接失败")
-	}
-	defer resp.Body.Close()
-	if applyCodexFP {
+		defer resp.Body.Close()
 		decodeCompressedResponse(resp)
+	} else {
+		// Supplier channel accounts are API key accounts the host does not hand
+		// out; they are tested with the upstream key against the supplier.
+		endpoint, token, model := s.probeURL, "", c.Model
+		var headers http.Header
+		var client *http.Client
+		fpCfg := s.fingerprintConfig()
+		resolved := fpCfg.resolveForAccount(a.ID)
+		var profile *DeviceProfile
+		applyCodexFP := false
+		if a.ID < 0 {
+			var err error
+			token, err = s.siteToken(ctx, host, a.ID)
+			if err != nil {
+				return finish(err.Error())
+			}
+			endpoint, client, headers = s.siteURL()+"/responses", siteHTTP, http.Header{}
+			secrets = append(secrets, token)
+		} else if a.Supplier != nil {
+			target, err := s.supplierTarget(ctx, host, a, c.Model)
+			if err != nil {
+				if target.skip {
+					r.Status = "skipped"
+				}
+				return finish(err.Error())
+			}
+			endpoint, token, model, client = target.url, target.token, target.model, target.client
+			r.Model = model
+			secrets = append(secrets, token)
+			headers = http.Header{}
+		} else {
+			identity, err := host.ResolveOutboundIdentity(ctx, &pluginv1.ResolveOutboundIdentityRequest{AccountId: a.ID})
+			if err != nil || !identity.GetFound() || identity.AccountId != a.ID || identity.Platform != "openai" || identity.AccountType != "oauth" || identity.Token == "" {
+				return finish("账号凭据不可用")
+			}
+			token = identity.Token
+			secrets = append(secrets, identity.Token)
+			for name, values := range identity.Headers {
+				if strings.EqualFold(name, "Authorization") || strings.EqualFold(name, "Cookie") || strings.EqualFold(name, "Proxy-Authorization") {
+					secrets = append(secrets, values.GetValues()...)
+				}
+			}
+			if proxy, e := url.Parse(identity.ProxyUrl); e == nil && proxy.User != nil {
+				secrets = append(secrets, proxy.User.String(), proxy.User.Username())
+				if password, ok := proxy.User.Password(); ok {
+					secrets = append(secrets, password)
+				}
+			}
+			headers = fromHeaders(identity.Headers)
+			if resolved.Active {
+				applyCodexFP = true
+				profile = s.fingerprints.getOrCreateForPlatform(ctx, host, a.ID, resolved.Platform)
+				client, err = s.pool.accountClient(a.ID, identity.ProxyUrl, resolved.Config.TLSProfile)
+			} else {
+				client, err = s.pool.client(identity.ProxyUrl)
+			}
+			if err != nil {
+				return finish("账号代理配置无效")
+			}
+		}
+		bodyObj := map[string]any{
+			"model": model, "stream": true, "store": false,
+			"instructions": probeInstructions,
+			"reasoning":    map[string]string{"effort": c.Reasoning},
+			"input":        []any{map[string]any{"role": "user", "content": []any{map[string]string{"type": "input_text", "text": test.Prompt}}}},
+		}
+		var probeSessionID, probeReqID string
+		if applyCodexFP {
+			probeSessionID = randomUUIDv7()
+			probeReqID = probeSessionID
+			bodyObj["prompt_cache_key"] = probeSessionID
+		}
+		payload, _ := json.Marshal(bodyObj)
+		probeClientFeaturesApplied := false
+		if applyCodexFP && resolved.Config.ClientFeatures {
+			_, orig, _ := resolved.Config.resolveIdentity(profile, headers)
+			payload, _, _, _, probeClientFeaturesApplied = alignCodexRequestBody(payload, resolved.Config, profile, orig, probeSessionID, probeReqID, false)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+		if err != nil {
+			return finish("测试地址无效")
+		}
+		if applyCodexFP {
+			req.Header = http.Header{}
+			applyCodexFingerprintHeaders(req.Header, headers, endpoint, resolved.Config, profile, codexHeaderHints{
+				Model:          model,
+				SessionID:      probeSessionID,
+				RequestID:      probeReqID,
+				WindowID:       probeSessionID + ":0",
+				ForceResponses: true,
+				Template:       resolved.Template,
+			})
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "text/event-stream")
+		} else {
+			req.Header = headers
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "text/event-stream")
+			req.Header.Set("OpenAI-Beta", "responses=experimental")
+		}
+		if a.ID > 0 && a.Supplier == nil && s.fpCapture.isOutboundArmed(a.ID) {
+			tplName, tlsMode, installID := "", "off", ""
+			if applyCodexFP {
+				tlsMode = resolved.Config.TLSProfile
+			}
+			if resolved.Template != nil {
+				tplName = resolved.Template.Name
+			}
+			if profile != nil {
+				installID = profile.InstallationID
+			}
+			s.fpCapture.recordOutbound(OutboundFingerprintCapture{
+				Source:                "probe",
+				Endpoint:              sanitizeEndpointForCapture(endpoint),
+				AccountID:             a.ID,
+				FingerprintActive:     applyCodexFP,
+				RuleSource:            resolved.Source,
+				Platform:              resolved.Platform,
+				TemplateName:          tplName,
+				TLSProfile:            tlsMode,
+				ClientFeaturesApplied: probeClientFeaturesApplied,
+				UserAgent:             req.Header.Get("User-Agent"),
+				Originator:            req.Header.Get("Originator"),
+				Version:               req.Header.Get("Version"),
+				InstallationID:        installID,
+				Headers:               sanitizeCapturedHeaders(req.Header),
+			})
+		}
+		if ctx.Err() != nil {
+			return finish("检测已取消或超时，未发起请求")
+		}
+		use := s.beginProbeUse(a.ID, test)
+		defer s.saveProbeUse(host, a.ID, use)
+		resp, err = client.Do(req)
+		if err != nil {
+			r.Detail = err.Error()
+			if ctx.Err() == context.DeadlineExceeded {
+				r.Status = "timeout"
+				return finish("测试超时")
+			}
+			return finish("网络或代理连接失败")
+		}
+		defer resp.Body.Close()
+		if applyCodexFP {
+			decodeCompressedResponse(resp)
+		}
 	}
 	if resp.StatusCode != http.StatusOK {
 		r.HTTPStatus = resp.StatusCode

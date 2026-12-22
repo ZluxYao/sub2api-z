@@ -17,11 +17,44 @@ import (
 
 // BuiltinOptions configures native in-process lifecycle and persistence hooks.
 type BuiltinOptions struct {
-	LoadConfig           func(ctx context.Context) ([]byte, error)
-	SaveConfig           func(ctx context.Context, raw []byte) error
-	IsLegacyPluginActive func(ctx context.Context) bool
-	OnRoundRecorded      func(accountID int64, round SyncRound, results []Result, model string)
-	OnStateSynced        func(states []BuiltinLifecycleSnapshot)
+	LoadConfig             func(ctx context.Context) ([]byte, error)
+	SaveConfig             func(ctx context.Context, raw []byte) error
+	IsLegacyPluginActive   func(ctx context.Context) bool
+	ResolveAdminCredential func(ctx context.Context) string
+	DoNativeOAuthProbe     func(ctx context.Context, accountID int64, model, reasoning, instructions, prompt string) (*http.Response, error)
+	OnRoundRecorded        func(accountID int64, round SyncRound, results []Result, model string)
+	OnStateSynced          func(states []BuiltinLifecycleSnapshot)
+}
+
+const builtinAutoAdminSentinel = "__builtin_internal_admin__"
+
+func (s *Service) ensureBuiltinAdminSentinelLocked() {
+	if !s.builtinMode {
+		return
+	}
+	if s.config.Dispatch == nil {
+		d := defaultDispatch()
+		s.config.Dispatch = &d
+	}
+	if strings.TrimSpace(s.config.Dispatch.AdminKey) == "" {
+		s.config.Dispatch.AdminKey = builtinAutoAdminSentinel
+	}
+}
+
+func (s *Service) resolveBuiltinAdminCredential(ctx context.Context, key string) string {
+	trimmed := strings.TrimSpace(key)
+	if trimmed != "" && trimmed != builtinAutoAdminSentinel {
+		return trimmed
+	}
+	if s.builtinMode && s.builtinOpts.ResolveAdminCredential != nil {
+		if resolved := strings.TrimSpace(s.builtinOpts.ResolveAdminCredential(ctx)); resolved != "" {
+			return resolved
+		}
+	}
+	if trimmed == builtinAutoAdminSentinel {
+		return ""
+	}
+	return trimmed
 }
 
 // BuiltinLifecycleSnapshot exports an account's monitor state and recent rounds for Account Lifecycle sync.
@@ -31,6 +64,7 @@ type BuiltinLifecycleSnapshot struct {
 	LastRoundResult   string // normal | wobble | degraded | error | ""
 	LastCheckedAt     *time.Time
 	StreakSince       *time.Time
+	HealthyGroupIDs   []int64
 	Region            string
 	RenewalOff        bool
 	StopCode          int
@@ -66,10 +100,14 @@ func (s *Service) StartBuiltin(ctx context.Context, host pluginv1.HostServiceCli
 			if applyErr == nil && (resp == nil || resp.Applied) {
 				s.mu.Lock()
 				s.builtinConfigRaw = append([]byte(nil), raw...)
+				s.ensureBuiltinAdminSentinelLocked()
 				s.mu.Unlock()
 			}
 		}
 	}
+	s.mu.Lock()
+	s.ensureBuiltinAdminSentinelLocked()
+	s.mu.Unlock()
 
 	// Always run one read-only refresh immediately so the UI shows live accounts and KV history at once.
 	go func() {
@@ -223,6 +261,7 @@ func (s *Service) serveBuiltinAPI(w http.ResponseWriter, r *http.Request, path s
 		}
 		s.mu.Lock()
 		s.builtinConfigRaw = append([]byte(nil), body...)
+		s.ensureBuiltinAdminSentinelLocked()
 		s.mu.Unlock()
 		_, _ = w.Write(body)
 		return true
@@ -297,12 +336,13 @@ func (s *Service) ExportLifecycleStates() []BuiltinLifecycleSnapshot {
 		}
 		seen[a.ID] = true
 		snap := BuiltinLifecycleSnapshot{
-			AccountID:     a.ID,
-			MonitorStatus: "unknown",
-			Region:        s.config.AccountRegions[fmt.Sprint(a.ID)],
-			RenewalOff:    renewalOff[a.ID],
-			RecentRounds:  append([]SyncRound(nil), s.rounds[a.ID]...),
-			RecentResults: append([]Result(nil), s.histories[a.ID]...),
+			AccountID:       a.ID,
+			MonitorStatus:   "unknown",
+			HealthyGroupIDs: s.config.healthyGroupsFor(a.ID),
+			Region:          s.config.AccountRegions[fmt.Sprint(a.ID)],
+			RenewalOff:      renewalOff[a.ID],
+			RecentRounds:    append([]SyncRound(nil), s.rounds[a.ID]...),
+			RecentResults:   append([]Result(nil), s.histories[a.ID]...),
 		}
 
 		// Determine status from dispatch/status/channel/timeline.

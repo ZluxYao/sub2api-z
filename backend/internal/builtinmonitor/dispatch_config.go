@@ -261,14 +261,8 @@ func (c *Config) validateDispatch() error {
 	}
 	slices.Sort(d.StopCodes)
 	d.StopCodes = slices.Compact(d.StopCodes)
-	if len(d.StopCodes) > 0 && d.AdminKey == "" {
-		return errors.New("按状态码停调需要填写管理员 Key")
-	}
 	if !d.Enabled {
 		return nil
-	}
-	if d.AdminKey == "" {
-		return errors.New("开启自动调度前请填写管理员 Key")
 	}
 	probe, verdict := false, false
 	for _, t := range c.QuestionBank {
@@ -459,6 +453,49 @@ func (r *NamingRule) channelCode(groups []int64) (string, bool) {
 		}
 	}
 	return code, code != ""
+}
+
+// channelCodeForAccount resolves an account's active channel, honoring per-account
+// bound healthy groups (recognized as normal channel "0" when not in channel "1" or "2").
+func (r *NamingRule) channelCodeForAccount(groups []int64, customHealthy []int64) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	if len(customHealthy) == 0 {
+		return r.channelCode(groups)
+	}
+	hasGroup := func(target int64) bool {
+		if target <= 0 {
+			return false
+		}
+		for _, g := range groups {
+			if g == target {
+				return true
+			}
+		}
+		return false
+	}
+	has0Main := hasGroup(r.Channels[channelNormal])
+	has1 := hasGroup(r.Channels[channelReview])
+	has2 := hasGroup(r.Channels[channelDown])
+	if (has1 && has2) || (has1 && has0Main) || (has2 && has0Main) {
+		return "", false
+	}
+	if has1 {
+		return channelReview, true
+	}
+	if has2 {
+		return channelDown, true
+	}
+	if has0Main {
+		return channelNormal, true
+	}
+	for _, h := range customHealthy {
+		if hasGroup(h) {
+			return channelNormal, true
+		}
+	}
+	return "", false
 }
 
 // generate mirrors monitorNaming.generate in the UI.

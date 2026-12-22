@@ -57,7 +57,7 @@ func (s *Service) channelLocked(a Account) (string, bool) {
 		code, ok := s.dispatch.status[a.ID]
 		return code, ok
 	}
-	return s.config.Naming.channelCode(a.GroupIDs)
+	return s.config.Naming.channelCodeForAccount(a.GroupIDs, s.config.healthyGroupsFor(a.ID))
 }
 
 // stampChannelsLocked copies the kept statuses onto the account list, which

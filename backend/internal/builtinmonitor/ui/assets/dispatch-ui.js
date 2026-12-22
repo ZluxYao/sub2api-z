@@ -13,7 +13,7 @@
   // turns the scheduling switch on or off and renames; groups are never changed.
   const modes = {
     group:{label:"换组（号池）", text:"三个通道各绑定一个分组，状态变化时把账号移到对应分组。分组就是账号状态时用。"},
-    status:{label:"状态标记（不改分组）", text:"状态记在插件里，状态变化时开关调度并改名，账号的分组不动。分组是对外套餐时用。"}};
+    status:{label:"状态标记（不改分组）", text:"状态记在内置调度里，状态变化时开关调度并改名，账号的分组不动。分组是对外套餐时用。"}};
   const isStatus = d => d?.mode === "status";
   // Wording that differs between the two modes.
   const words = d => isStatus(d) ? {noun:"状态", move:"改状态", policy:"检测策略", manual:"改状态", into:"改为", back:"改回正常"} : {noun:"通道", move:"换组", policy:"通道策略", manual:"移动", into:"移入", back:"放回正常通道"};
@@ -105,9 +105,7 @@
     }
     if (/\s/.test(d.admin_key) || d.admin_key.length > 512) throw Error("管理员 Key 格式无效。");
     if (!Array.isArray(d.stop_codes) || d.stop_codes.some(code => !Number.isInteger(code) || code < 400 || code > 599)) throw Error("停调状态码须为 400–599 的整数，多个用逗号或空格分隔。");
-    if (d.stop_codes.length && !d.admin_key.trim()) throw Error("按状态码停调需要填写管理员 Key。");
     if (!d.enabled) return;
-    if (!d.admin_key) throw Error("开启自动调度前请填写管理员 Key。");
     if ((d.count_other_503 || d.count_overloaded_503) && d.rules.some(r => r.action_503 === "retest_clear") && !(c.question_bank || []).some(t => t.id === d.probe_question && t.enabled)) throw Error("503 复测题不存在或已停用。");
     if (!verdictQuestions(c).length) throw Error("开启自动调度前，请在「题库」中至少把一道启用的题设为「答错时：判定为降智」。");
     for (const r of d.rules) if (r.obs_question && !verdictQuestions(c).some(t => t.id === r.obs_question)) throw Error(`调度规则「${r.name}」：503 观察复测题须为启用的降智判定题。`);
@@ -133,7 +131,7 @@
     return `${filterSummary(d)}规则「${r.name}」（${plans.length ? "用于 " + plans.join("、") : "暂无套餐使用"}）：${d.window_seconds} 秒内计入的 503 达到 ${r.threshold_503} 次${action}。判定题${names(verdict)}${many ? "任一" : ""}答错，${verdictMove}。`+
       `微降智账号${r.review_minutes ? `每 ${r.review_minutes} 分钟自动测一轮判定题（${w.policy}的定时结果也计入）` : `按${w.policy}定时检测`}，每轮${many ? "本轮测到的判定题全部答对才算正常、任一答错算答错" : "判定题答对算正常"}：连续 ${r.pass_rounds} 轮正常${w.back}，连续 ${r.fail_rounds} 轮答错${w.into}降智。`+
       `普通复查和冷却期满复测中，${retest503Rule}。`+
-      `降智首次冷却 ${r.cooldown_days} 天，之后每次 ${r.recool_days} 天，${r.cooldown_basis === "entered" ? "从进入冷却时起算" : "从最近使用时间起算（冷却期内被业务请求使用会顺延，插件自己的检测不算）"}；冷却期满${r.auto_retest ? `自动复测（每 ${r.retest_minutes} 分钟一轮）` : "等你手动检测"}，连续 ${r.retest_pass_rounds} 轮正常${r.recover_to === "0" ? `直接${w.back}` : `${w.into}微降智`}，任一轮答错再冷却。`+
+      `降智首次冷却 ${r.cooldown_days} 天，之后每次 ${r.recool_days} 天，${r.cooldown_basis === "entered" ? "从进入冷却时起算" : "从最近使用时间起算（冷却期内被业务请求使用会顺延，智商探针检测不算）"}；冷却期满${r.auto_retest ? `自动复测（每 ${r.retest_minutes} 分钟一轮）` : "等你手动检测"}，连续 ${r.retest_pass_rounds} 轮正常${r.recover_to === "0" ? `直接${w.back}` : `${w.into}微降智`}，任一轮答错再冷却。`+
       (r.recover_to === "0" ? "" : r.hold_recovered ? `冷却恢复进入微降智的账号停在微降智：不再自动复查或${w.move}，检测结果只记录，需要时人工${w.manual}。` : "冷却恢复进入微降智后照常复查，再回正常或降智。")+
       (isStatus(d) ? `状态标记：账号分组不变；正常账号开启调度开关，微降智${r.review_serving ? "继续接客" : "关闭调度开关"}，降智关闭调度开关；状态变化时按统一命名改名。` : "");
   }
@@ -206,10 +204,11 @@
     const channelRow = make("div", undefined, "dispatch-channel-row"); channelRow.append(channels, link(status ? "名称格式在统一命名中修改" : "通道和携带分组在统一命名中修改", "naming"));
 
     const keyLabel = make("label", "管理员 Key"), key = make("input");
-    key.type = "password"; key.autocomplete = "off"; key.spellcheck = false; key.value = d.admin_key; key.placeholder = "粘贴 sub2api 管理员 API Key";
+    key.type = "password"; key.autocomplete = "off"; key.spellcheck = false; key.value = d.admin_key; key.placeholder = "内置通道自动接管，无需填写";
     key.addEventListener("input", () => { d.admin_key = key.value.trim(); commit(); });
     keyLabel.append(key);
-    const keyHint = make("p", `用于读取上游日志和套餐、修改调度开关${status ? "" : "和分组"}、更新名称。按状态码停调和 503 用户统计也使用此 Key。仅保存在加密配置中。`, "field-hint");
+    keyLabel.hidden = true;
+    const keyHint = make("p", `已自动接入 sub2api-z 内置管理员通道（无需手动填写管理员 Key），可直接开启自动调度、按状态码停调、503 统计与供应商管理。`, "field-hint");
 
     const stopBox = make("fieldset", undefined, "dispatch-group dispatch-stop");
     const stopLine = make("div", undefined, "stop-line"), stopInput = make("input");
@@ -246,7 +245,7 @@
     showCodes();
     stopLine.append(stopInput, quick);
     stopBox.append(make("legend","按状态码停调"), stopLine, stopHint,
-      make("p","所有自有 OAuth 账号适用。插件检测或上游日志命中一次，就关闭该账号的调度和自动检测。处理后手动恢复，临时停调到期也不会自动开启。","field-hint"));
+      make("p","所有自有 OAuth 账号适用。探针检测或上游日志命中一次，就关闭该账号的调度和自动检测。处理后手动恢复，临时停调到期也不会自动开启。","field-hint"));
 
     const questions = make("div", undefined, "form-grid");
     // Same setting as「答错时」in the bank, offered here as a multi-select.
@@ -450,8 +449,8 @@
     const redraw = () => { editor(container, draft, changed, {...options, current}); };
     renderAll();
     const hint = make("p", (status
-      ? "所有账号默认自动：新账号按名称里的通道码接管，认不出的算正常，接管时不动调度开关。想自己掌控的账号，在账号表「检测策略」列关掉「自动检测」，插件就不再定时检测、复查或改它的状态。自动账号的调度开关由插件按状态维护，你手动改的开关会在下次状态变化时被覆盖。人工改状态在账号表「状态 / 分组」列或账号设置里选。复查间隔设为 0 时只用检测策略的定时结果。熔断：较多正常账号同时频繁 503 时暂停 10 分钟 503 处理，设为 0 关闭。"
-      : "三个通道里的账号默认全部自动；想自己测试的账号，点账号表「分组」列的标签改为手动，自动调度就不会测试或换组它。复查间隔设为 0 时只用通道策略的定时结果。熔断：较多正常账号同时频繁 503 时暂停 10 分钟 503 换组，设为 0 关闭。") + "降智冷却：按最近使用时间起算时，冷却期内账号每被业务请求使用一次，就从那次使用重新计满天数（插件自己的检测不算）；期满后不再顺延，回到正常" + w.noun + "后重新从首次算。", "field-hint");
+      ? "所有账号默认自动：新账号按名称里的通道码接管，认不出的算正常，接管时不动调度开关。想自己掌控的账号，在账号表「检测策略」列关掉「自动调度」，系统就不再定时检测、复查或改它的状态。自动账号的调度开关由自动调度按状态维护，你手动改的开关会在下次状态变化时被覆盖。人工改状态在账号表「状态 / 分组」列或账号设置里选。复查间隔设为 0 时只用检测策略的定时结果。熔断：较多正常账号同时频繁 503 时暂停 10 分钟 503 处理，设为 0 关闭。"
+      : "三个通道（含已绑定专属健康分组）的账号默认全部自动；想自己测试的账号，点账号表「分组」列的标签改为手动，自动调度就不会测试或换组它。复查间隔设为 0 时只用通道策略的定时结果。熔断：较多正常账号同时频繁 503 时暂停 10 分钟 503 换组，设为 0 关闭。") + "降智冷却：按最近使用时间起算时，冷却期内账号每被业务请求使用一次，就从那次使用重新计满天数（智商探针检测不算）；期满后不再顺延，回到正常" + w.noun + "后重新从首次算。", "field-hint");
     const info = make("p", summary(d, draft, current), "info-box dispatch-summary");
     container.replaceChildren(head, modeBox, channelRow, keyLabel, keyHint, stopBox, verdictBox, questions, review, base, rulesBox, assignBox, hint, info, syncSection(draft, make, changed), timelineSection(draft, make, changed));
   }

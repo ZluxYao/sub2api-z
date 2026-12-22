@@ -4,6 +4,45 @@
 
 ---
 
+## 2026-12-22 · v0.2.31-z.8 内置账号检测深度原生化、免管理员 Key 与单账号健康分组恢复
+
+- **需求**：用户上线 `v0.2.31-z.7` 后依次确认并提出本版优化目标：
+  1. 清理旧插件遗留无用入口（「插件日志」「请求指纹」「请求内容 (ctx503)」及旧文案）；
+  2. 自动调度、停调、503 统计、供应商、真实利润与 API Key 测题不再手工填写「管理员 Key」；
+  3. 支持「每个账号可单独绑定正常时的健康分组，恢复正常自动回到对应分组，同时保留一套默认正常通道设置作为未绑定账号的兜底」；
+  4. 智商探针直接复用 `sub2api-z` 原生 `codexwire` + Linux Codex CLI 传输，添加账号与重新授权改走原生 OpenAI OAuth 通道并对齐 Z-03 默认参数，账号表增加「生命周期」直达入口并清理无用死代码。
+- **具体改动与涉及文件**：
+  - **免「管理员 Key」宿主内置管理员通道**：
+    - `backend/internal/service/builtin_account_monitor_service_z.go`、`backend/internal/service/wire.go`、`backend/cmd/server/wire_gen.go`：注入 `SettingService`、`UserService` 与 `AuthService`，提供 `resolveAdminCredential(ctx)`（优先复用宿主 `AdminAPIKey`，未配置时内存自动签发 10 分钟短时管理员 JWT，不落库、不回传浏览器）；
+    - `backend/internal/builtinmonitor/{builtin_runtime_z,dispatch_config,admin,apikey_accounts}.go`：内置模式下内存以哨兵占位 `Dispatch.AdminKey`，发起本机回环管理调用前动态解析宿主凭据（自动兼容 `x-api-key` 与 `Bearer` JWT），移除 `admin_key` 必填校验；
+    - `backend/internal/builtinmonitor/ui/assets/{dispatch-ui,supplier-editor}.js`：隐藏「管理员 Key」输入框并明示已接入内置管理员通道。
+  - **单账号专属「正常恢复分组（健康分组）」+ 全局默认正常分组兜底**：
+    - `backend/internal/builtinmonitor/{config,naming,dispatch_config,dispatch_status,dispatch_actions,dispatch_carry,builtin_runtime_z}.go`：在 `Config` 中新增 `account_healthy_groups`（`map[string][]int64`）与校验（去重排序、禁止将微降智 `1` / 降智 `2` 主通道绑定为健康分组）；新增 `channelCodeForAccount` 与 `channelGroupsForAccount`，未绑定账号沿用「统一命名」中的默认 `0` 通道+携带分组，已绑定账号在降智/微降智时移出专属健康分组、恢复正常时自动回到专属健康分组（无关分组全程保留），并将健康分组同步至账号生命周期状态；
+    - `backend/internal/builtinmonitor/ui/{index.html,assets/naming.js,assets/app.js,assets/bulk-naming.js}`：在单账号「设置」弹窗新增「正常恢复分组（健康分组）」多选区，提供「设为当前分组」与「恢复默认」快捷按钮（随右下角「保存并完成」提交），主表「通道 / 分组」列清晰展示 `健康组已绑` 或降智时的 `恢复→目标组名`，统一命名页说明默认携带分组与单号健康分组的兜底关系，删号时同步清理 `account_healthy_groups`。
+  - **智商探针复用 `sub2api-z` 原生 `codexwire` OAuth 传输**：
+    - `backend/internal/builtinmonitor/{builtin_runtime_z,probe,activity}.go`、`backend/internal/service/{builtin_account_monitor_service_z,wire}.go`：为 `BuiltinOptions` 增加 `DoNativeOAuthProbe` 钩子；内置模式下 OpenAI OAuth 探针直接调用 `OpenAIGatewayService.doOpenAIHTTPTransport` + `OpenAITokenProvider` + `enforceCodexIdentityHeadersWithUA` + 账号代理，与业务流量共享完全一致的 Linux Codex CLI TLS/UA/代理，同时被动刷新 5h/7d 额度头并保留原有 SSE 判题与 503 分类；`saveProbeUse` 补充 `host == nil` 空指针保护。
+  - **添加账号 / 重新授权对齐原生 OpenAI OAuth 与 Z-03 默认参数**：
+    - `backend/internal/builtinmonitor/ui/assets/{add-account,standalone,app}.js`、`ui/index.html`：添加账号默认 `ws_mode` 改为 `ctx_pool`，建号 `extra` 默认显式写入 `codex_fingerprint_mode: "full"` 与 `codex_experimental_fingerprint_convergence: true`（对齐 Z-03）；授权链接生成与换票改走原生 `/api/v1/admin/openai/generate-auth-url` 与 `/api/v1/admin/openai/exchange-code`。
+  - **清理无用入口、遗留文案、死代码与新增生命周期直达**：
+    - `backend/internal/builtinmonitor/ui/{index.html,assets/app.js,assets/dispatch-ui.js,assets/profit.js,assets/suppliers.js}`：隐藏「插件日志」「请求指纹」「请求内容 (ctx503)」及旧指纹徽章，统一清理遗留「插件」「管理员 Key」界面文案；主表操作列新增「生命周期」直达链接（`/admin/account-lifecycle?account_id=<id>`，`target="_top"`）；
+    - `frontend/src/views/admin/AccountLifecycleView.vue` 与 `AccountLifecycleView.spec.ts`：支持读取 `?account_id=<id>` 自动展开该账号生命周期档案弹窗；
+    - `backend/internal/service/account_monitor_service_z.go`：已挂载 `builtinmonitor` 时不再启动旧版 30s `runSchedulerLoop` 重复定时器；删除不再使用的 `frontend/src/components/account/AccountMonitorSettingsModal.vue`。
+  - **版本与新增单测**：`backend/cmd/server/VERSION` 递增至 `0.2.31-z.8`；新增 `backend/internal/builtinmonitor/healthy_groups_z_test.go`（覆盖默认兜底、单号健康分组 `正常→微降智→降智→正常` 往返与无关组保留、非法绑定微降智/降智组拦截、原生 OAuth 探针回调判题），更新 `builtin_account_monitor_service_z_test.go` 与 `AccountLifecycleView.spec.ts`。
+- **验证方法与结果**（本机自动化测试、JS 语法检查、静态检查与前后端一体构建）：
+  - `node --check` 遍历 `backend/internal/builtinmonitor/ui/assets/*.js`（全部 JS 资源）：**全部通过（`ALL_JS_OK`）**；
+  - `go test -tags unit -count=1 ./internal/builtinmonitor/... ./migrations/... ./internal/handler/admin/... ./internal/web/...`：**全部通过**；
+  - `go test -tags unit -count=1 -run "TestProvide" ./cmd/server/...`：**通过**；
+  - `go test -v -tags unit -count=1 -timeout 30s -run "TestBuiltinAccountMonitor|TestLegacyPlugin|TestAccountMonitor|AccountLifecycle" ./internal/service/...`：**6/6 通过**；
+  - `go vet ./internal/builtinmonitor/... ./migrations/... ./internal/repository/... ./internal/service/... ./internal/handler/... ./internal/server/... ./internal/web/... ./cmd/server/...`：**通过（0 警告）**；
+  - `cd frontend && pnpm run check:i18n && pnpm exec vitest run src/views/admin/__tests__/AccountMonitorView.spec.ts src/views/admin/__tests__/AccountLifecycleView.spec.ts src/components/account/__tests__/AccountLifecycleDetailModal.spec.ts && pnpm run build`：**i18n 3/3 通过、Vitest 3 文件 6/6 通过、Vite 生产构建通过**；
+  - `cd backend && go build -tags embed -o /dev/null ./cmd/server`：**前后端一体单二进制编译通过**。
+- **已知限制与未验证项**：
+  - 尚未在真实线上服务器（真实 PostgreSQL/Redis 与真实浏览器）实测本次 4 项新能力（单号专属健康分组实际调组往返、原生 `codexwire` 探针真实出网、原生 OAuth 添加/重授权弹窗全流程与宽/窄屏渲染效果）。
+- **版本与交付物**：
+  - `main-z` 分支已完成 `0.2.31-z.8` 提交并推送至 `origin/main-z` 及发布标签 `v0.2.31-z.8`（由 GitHub Actions 自动构建发布多架构二进制与 Docker 镜像）。
+
+---
+
 ## 2026-12-22 · v0.2.31-z.7 原生内置完整 `account-monitor`（v0.5.113）引擎与原版独立界面（Z-07）
 
 - **需求**：用户实测 `v0.2.31-z.6` 简化版监控页面后，明确要求直接把现有 `sub2api/plugins/account-monitor`（v0.5.113）的**完全相同界面与全部功能**原生搬进 `sub2api-z`，作为独立页面运行（不修改原版 `AccountsView.vue`），保留付费/正常/降智/额度汇总、5h/7d 进度条、30 轮每题独立色条、状态时长时间线、连续正常、首字统计、添加账号、批量改名、按套餐应用、供应商+融合调度+真实利润+模型对比、503 统计、插件日志、全屏与独立打开等全部能力。

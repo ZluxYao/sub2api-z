@@ -9,6 +9,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/builtinmonitor"
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
 	"github.com/stretchr/testify/require"
 )
 
@@ -19,15 +20,26 @@ func TestBuiltinAccountMonitorHandlerAndLifecycleSync(t *testing.T) {
 	lcSvc.Start()
 	defer lcSvc.Stop()
 
-	svc := NewBuiltinAccountMonitorService(repo, nil, lcSvc, &config.Config{})
+	svc := NewBuiltinAccountMonitorService(repo, nil, lcSvc, nil, nil, nil, &config.Config{})
 
-	// 1. Static UI HTML is served at /account-monitor/ with SAMEORIGIN framing allowed.
+	// 1. Static UI HTML is served at /account-monitor/ with SAMEORIGIN framing allowed,
+	//    and legacy plugin-only tabs (fingerprint / context503 / diag) are hidden.
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/account-monitor/", nil)
 	svc.Handler().ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "SAMEORIGIN", rec.Header().Get("X-Frame-Options"))
 	require.Contains(t, rec.Body.String(), "账号检测")
+	require.Contains(t, rec.Body.String(), `id="tab-fingerprint"`)
+	require.Contains(t, rec.Body.String(), `data-tab="fingerprint" hidden`)
+	require.Contains(t, rec.Body.String(), `data-tab="context503" hidden`)
+
+	// 1b. Auto-dispatch config validates cleanly WITHOUT requiring manual admin_key.
+	vResp, err := svc.engine.ValidateConfig(context.Background(), &pluginv1.ValidateConfigRequest{
+		ConfigJson: []byte(`{"dispatch":{"enabled":true,"mode":"status","admin_key":"","stop_codes":[401,403]}}`),
+	})
+	require.NoError(t, err)
+	require.True(t, vResp.GetValid(), "expected zero-key auto-dispatch config to be valid, got: %s", vResp.GetMessage())
 
 	// 2. Built-in standalone.js and defaults.js are served cleanly.
 	recJS := httptest.NewRecorder()

@@ -244,12 +244,12 @@
     const quality=wrap("sp-section",e("h3","缓存、延迟与上游报错"));
     const cache=cacheView(p,ch,row,ctx.day);
     quality.append(pair("今日本地缓存命中率",cache.note,cache.cls),
-      hint("缓存读取 ÷（未缓存输入 + 缓存写入 + 缓存读取）。按本地账号统计，不含插件直连测试。满 "+minCache+" 次请求后才判断是否低于下限。"),
+      hint("缓存读取 ÷（未缓存输入 + 缓存写入 + 缓存读取）。按本地账号统计，不含探针直连测试。满 "+minCache+" 次请求后才判断是否低于下限。"),
       ...(d?.day===ctx.day?[pair("上游账单缓存率",pct(d.cache)+" · "+d.requests+" 次（含测试，仅供参考）")]:[]),
       ...(row.speed?[pair("平均首字 · 近 1 小时",delay(row.speed.ttft_1h)+" · "+row.speed.ttft_1h_n+" 次"),pair("平均首字 · 近 1 天",delay(row.speed.ttft_1d)+" · "+row.speed.ttft_1d_n+" 次"),
         pair("平均输出 TPS · 近 1 小时 / 1 天",tps(row.speed.tps_1h)+" / "+tps(row.speed.tps_1d)),
         hint("本地账号的真实请求，由原版网关计时（含网络）：首字只统计流式请求；TPS = 输出 Token ÷ 总耗时，按请求平均，与原版运维看板口径一致。每次同步增量读取，按 5 分钟归档，更新于 "+stamp(row.speed.at)+"。"+(row.speed.partial?"近一天有一次读取超过 2000 条上限，部分请求未计入。":""))]
-        :[pair("平均首字 · 上游最近 "+(row.first_count||0)+" 条",delay(row.first)),row.error?.includes("速度读取失败")?e("p","本地首字与输出速度读取失败，请检查管理员 Key 权限，下次同步重试。","sp-hint sp-loss"):hint(ch.account_id?"等待同步本地请求记录；需设置管理员 Key。":"建号后显示本地用户近 1 小时 / 1 天的平均首字和 TPS。")]),
+        :[pair("平均首字 · 上游最近 "+(row.first_count||0)+" 条",delay(row.first)),row.error?.includes("速度读取失败")?e("p","本地首字与输出速度读取失败，下次同步自动重试。","sp-hint sp-loss"):hint(ch.account_id?"等待同步本地请求记录。":"建号后显示本地用户近 1 小时 / 1 天的平均首字和 TPS。")]),
       pair("今日平均耗时",delay(d?.duration)),
       pair("上游报错率",err.value,err.cls),hint(err.note+(errors?.errors?" · 5xx "+errors.server+" · 429 "+errors.limited+" · 超时 "+errors.timeout+" · 其他 "+errors.other:"")+"。只统计原版判定为上游责任的报错，含重试。"));
     const bill=wrap("sp-section",e("h3","成本和毛利"+(d?" · "+d.day:"")));
@@ -557,7 +557,7 @@
       try{
         await bridge.request("account.schedule",{account_id:a.id,enabled,original_enabled:a.schedulable});
         a.schedulable=enabled;
-        showNotice("已"+(enabled?"开启":"关闭")+"「"+ch.name+"」参与调度"+(enabled?"。":"，插件不会自动开启。"),true);
+        showNotice("已"+(enabled?"开启":"关闭")+"「"+ch.name+"」参与调度"+(enabled?"。":"，系统不会自动开启。"),true);
         lastPool=0;await load(false);
       }catch(err){showNotice(err.message);}
     }
@@ -609,7 +609,7 @@
           const more=()=>detail(p,ch,r,row,route,{editAt,recover,cells,bridge,mix,day:data.day},policy,account);
           const err=errorView(p,row.errors), rate=rateView(route?.settings,row);
           const cache=cacheView(p,ch,row,data.day), cacheValue=e("b",cache.value,cache.cls);
-          cacheValue.title="今日本地缓存命中率 · "+cache.note+"（不含插件直连测试）";
+          cacheValue.title="今日本地缓存命中率 · "+cache.note+"（不含探针直连测试）";
           const td=(label,...children)=>{const c=e("td");c.dataset.label=label;c.append(...children.filter(Boolean));return c;};
           const name=button(ch.name,more,"sp-name");name.title="查看通道明细";
           const tr=e("tr");
@@ -621,7 +621,7 @@
             const known=typeof a.schedulable==="boolean", toggle=e("button",null,"account-switch");
             toggle.type="button";toggle.setAttribute("role","switch");toggle.setAttribute("aria-checked",String(a.schedulable===true));
             toggle.setAttribute("aria-label","通道 "+ch.name+" 参与调度");toggle.dataset.available=String(known);toggle.disabled=p.paused;
-            toggle.title=route?.open?(route.kind==="funds"?"余额不足：充值后自动恢复，也可打开即人工恢复":"熔断中：打开即人工恢复调度"):"同步原版账号管理的参与调度开关；手动关闭后插件不会自动开启";
+            toggle.title=route?.open?(route.kind==="funds"?"余额不足：充值后自动恢复，也可打开即人工恢复":"熔断中：打开即人工恢复调度"):"同步原版账号管理的参与调度开关；手动关闭后系统不会自动开启";
             toggle.append(e("span"));toggle.addEventListener("click",()=>schedule(ch,a,!a.schedulable));
             const load=e("span",null,"conc-badge");load.dataset.concId=String(ch.account_id);
             status.append(toggle,e("div",!known?"状态待同步":a.schedulable?"调度开启":route?.open?(route.kind==="funds"?"余额不足停调":"熔断停调"):"手动暂停","meta"),load);

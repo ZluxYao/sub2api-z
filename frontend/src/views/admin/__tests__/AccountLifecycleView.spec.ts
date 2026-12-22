@@ -7,6 +7,11 @@ import { accountLifecycleAPI } from '@/api/admin/accountLifecycle'
 
 const showSuccessMock = vi.fn()
 const showErrorMock = vi.fn()
+const routeQueryMock = { account_id: '' as string | undefined }
+
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ query: routeQueryMock })
+}))
 
 vi.mock('@/stores', () => ({
   useAppStore: () => ({
@@ -188,6 +193,7 @@ const mockListResp = {
 describe('AccountLifecycleView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    routeQueryMock.account_id = undefined
     vi.mocked(accountLifecycleAPI.list).mockResolvedValue(mockListResp as any)
     vi.mocked(accountLifecycleAPI.triggerSync).mockResolvedValue({
       full_backfill: false,
@@ -224,6 +230,15 @@ describe('AccountLifecycleView', () => {
     // Open detail modal
     const detailBtn = wrapper.findAll('button').find((b) => b.text().trim() === '生命周期档案')
     await detailBtn!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="detail-modal"]').text()).toContain('detail:21')
+  })
+
+  it('auto-opens detail modal when account_id query param is provided', async () => {
+    routeQueryMock.account_id = '21'
+    const wrapper = mount(AccountLifecycleView, {
+      global: { plugins: [i18n] }
+    })
     await flushPromises()
     expect(wrapper.find('[data-testid="detail-modal"]').text()).toContain('detail:21')
   })

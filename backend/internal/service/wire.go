@@ -509,12 +509,17 @@ func ProvideAccountMonitorService(
 	openAITokenProvider *OpenAITokenProvider,
 	lifecycleService *AccountLifecycleService,
 	pluginManager *PluginManager,
+	settingService *SettingService,
+	userService *UserService,
+	authService *AuthService,
 	cfg *config.Config,
 ) *AccountMonitorService {
 	runner := newNativeAccountMonitorProbeRunner(accountRepo, httpUpstream, openAIGateway, openAITokenProvider)
 	svc := NewAccountMonitorService(repo, accountRepo, runner, lifecycleService)
 	svc.SetLegacyPluginSource(pluginManager)
-	svc.SetBuiltinMonitor(NewBuiltinAccountMonitorService(repo, pluginManager, lifecycleService, cfg))
+	builtin := NewBuiltinAccountMonitorService(repo, pluginManager, lifecycleService, settingService, userService, authService, cfg)
+	builtin.SetNativeOAuthTransport(accountRepo, httpUpstream, openAIGateway, openAITokenProvider)
+	svc.SetBuiltinMonitor(builtin)
 	svc.Start()
 	return svc
 }

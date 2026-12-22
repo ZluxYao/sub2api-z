@@ -37,7 +37,7 @@
     const sum=wrap("sp-compare-sum"), parts=wrap("sp-profit-parts"), usage=wrap("sp-profit-usage"), days=wrap("sp-table-wrap"), notes=wrap("sp-compare-notes");
     body.append(picker,sum,parts,usage,days,notes);
     const setFees=button("设置账号月费",()=>editFees(ctx,last?.fees?.groups||[],()=>load()));
-    foot.append(hint("按原版支付订单和插件记录的通道账单计算，只读"),wrap("",setFees,button("重新读取",()=>load()),button("关闭",()=>dialog.close(),"primary")));
+    foot.append(hint("按原版支付订单和通道账单记录计算，只读"),wrap("",setFees,button("重新读取",()=>load()),button("关闭",()=>dialog.close(),"primary")));
     async function load(){
       const mine=++seq;fail("");busy(true);
       for(const b of tabs)b.setAttribute("aria-pressed",String(b.dataset.range===span));

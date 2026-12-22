@@ -280,7 +280,7 @@
     if (onlyAvailable && unknown) { total.textContent = "额度阈值待确认"; total.dataset.tone = ""; }
     note.textContent = conc.error ? "更新失败 · 上次数据" : unknown ? `${unknown} 个待确认 · 请刷新` : excluded ? `${excluded} 个不可用` + (quotaBlocked ? `（额度 ${quotaBlocked}）` : "") : "";
     note.dataset.error = String(conc.error || unknown > 0);
-    summary.title = `${scope} · 仅统计本插件的 OpenAI OAuth 账号；跨组账号在全部分组中只计一次。\n` +
+    summary.title = `${scope} · 仅统计当前检测目录的 OpenAI OAuth 账号；跨组账号在全部分组中只计一次。\n` +
       (onlyAvailable ? "可用账号的占用 ÷ 可用账号的并发上限；排除暂停、异常、限流、过载冷却、临时不可调度、过期自动暂停及达到 5h / 周额度停调阈值的账号。阈值按账号手动值优先、否则继承系统默认；尊重单窗口关闭停调及自动重置卡规则。占满的账号仍计入容量。" : "组内全部账号的占用 ÷ 全部账号的并发上限，包含不可用账号。") +
       `\n确认可用 ${available.length} / 全部 ${rows.length} 个账号；不受搜索、检测结果筛选或分页影响。\n更新于 ${time(conc.at)}`;
     total.title = "";
@@ -494,6 +494,12 @@
   }
   function fingerprintOptions() {
     const select = $("fingerprint-filter");
+    if (select) { select.value = "all"; select.hidden = true; }
+    filters.fingerprint = "all";
+    return;
+  }
+  function _unusedLegacyFingerprintOptions() {
+    const select = $("fingerprint-filter");
     const fpApi = window.monitorFingerprint;
     if (!select || !fpApi) return;
     const fpCfg = fpApi.normalized(state.saved?.fingerprint);
@@ -531,6 +537,20 @@
     if (current !== original && current !== region) throw Error("充值地区已被其他页面修改，请打开账号设置核对。");
     if (region) regions[id] = region; else delete regions[id];
     if (Object.keys(regions).length) config.account_regions = regions; else delete config.account_regions;
+  }
+  function accountHealthyGroups(config, id) {
+    const ids = config?.account_healthy_groups?.[String(id)];
+    return Array.isArray(ids) ? ids.filter(v => Number.isSafeInteger(v) && v > 0) : [];
+  }
+  function setAccountHealthyGroups(config, id, original, nextIDs) {
+    const map = {...(config.account_healthy_groups || {})};
+    const key = String(id), current = accountHealthyGroups(config, id);
+    if (!model.sameIDs(current, original) && !model.sameIDs(current, nextIDs)) {
+      throw Error("账号健康分组已被其他页面修改，请打开账号设置核对。");
+    }
+    const clean = [...new Set(nextIDs || [])].filter(v => Number.isSafeInteger(v) && v > 0).sort((a, b) => a - b);
+    if (clean.length) map[key] = clean; else delete map[key];
+    if (Object.keys(map).length) config.account_healthy_groups = map; else delete config.account_healthy_groups;
   }
   function setAccountFingerprint(config, id, original, rule) {
     const fpApi = window.monitorFingerprint;
@@ -642,7 +662,7 @@
   cancelDelete.addEventListener("click", closeDelete);
   function removeAccountBindings(config, ids) {
     const next = structuredClone(config);
-    for (const key of ["account_policies","account_regions","account_questions","account_profiles"]) {
+    for (const key of ["account_policies","account_regions","account_healthy_groups","account_questions","account_profiles"]) {
       for (const id of ids) if (next[key]) delete next[key][id];
     }
     if (next.fingerprint?.accounts) {
@@ -659,7 +679,7 @@
     const next = removeAccountBindings(config, ids);
     if (JSON.stringify(config) !== JSON.stringify(next)) {
       ({config} = await bridge.request("config.save", {config:next}));
-      if (!config || JSON.stringify(config) !== JSON.stringify(removeAccountBindings(config, ids))) throw Error("请核对插件设置。");
+      if (!config || JSON.stringify(config) !== JSON.stringify(removeAccountBindings(config, ids))) throw Error("请核对检测设置。");
     }
     state.saved = model.toPolicies(model.loadConfig(defaults, config), accounts());
   }
@@ -691,7 +711,7 @@
       if (panel.deleted) {
         $("delete-account-title").textContent = "账号已删除";
         $("delete-warning").hidden = true;
-        $("delete-error").textContent = "插件中的单账号设置未确认清理完成。重试只会清理设置。" + error.message;
+        $("delete-error").textContent = "账号检测中的单账号设置未确认清理完成。重试只会清理设置。" + error.message;
         confirmDelete.textContent = "重试清理"; cancelDelete.textContent = "关闭";
       } else {
         panel.scope = null;
@@ -755,13 +775,16 @@
   const picks = () => statusMode() ? "status" : state.saved.dispatch?.enabled && ["0","1","2"].every(c => state.saved.naming?.channels?.[c]) ? "group" : "";
   function accountChannel(account) {
     if (statusMode()) return stateNames[account.channel] ? account.channel : "";
-    try { return window.monitorNaming.channelCode(state.saved.naming || {}, account.group_ids); } catch { return ""; }
+    try { return window.monitorNaming.channelCodeForAccount(state.saved.naming || {}, account.group_ids, accountHealthyGroups(state.saved, account.id)); } catch { return ""; }
   }
   function groupTags(account) {
     const channels = new Set(Object.values(state.saved.naming?.channels || {}));
-    // A naming channel stays visible when the list is folded.
-    // Group mode with the channel control: the control already names the channel, so its own group is not repeated.
-    const shown = picks() === "group" && accountChannel(account) ? (account.group_ids || []).filter(id => !channels.has(id)) : account.group_ids || [];
+    const healthy = accountHealthyGroups(state.saved, account.id);
+    const code = accountChannel(account);
+    // Group mode with the channel control: hide default channel main group (already shown in dropdown),
+    // unless the account is in normal channel using custom healthy groups (keep custom groups visible).
+    const hideMains = picks() === "group" && code && !(code === "0" && healthy.length > 0);
+    const shown = hideMains ? (account.group_ids || []).filter(id => !channels.has(id)) : account.group_ids || [];
     const ids = [...shown].sort((a, b) => channels.has(b) - channels.has(a));
     const fold = groupFold(), tags = node("div", undefined, "badge-group"), folds = ids.length > fold + 1, open = state.groupsOpen.has(account.id);
     for (const id of folds && !open ? ids.slice(0, fold) : ids) { const tag = badge(groupName(id), "group-tag"); tag.title = `${groupName(id)} · #${id}`; tags.append(tag); }
@@ -774,12 +797,18 @@
       more.addEventListener("click", () => { open ? state.groupsOpen.delete(account.id) : state.groupsOpen.add(account.id); renderTable(); });
       tags.append(more);
     }
+    if (healthy.length > 0 && picks() === "group" && account.account_type !== "apikey") {
+      const names = healthy.map(groupName).join("、");
+      const mark = node("div", code === "0" ? "健康组已绑" : `恢复→${names}`, "meta");
+      mark.title = `恢复正常时自动回到已绑定的健康分组：${names}`;
+      tags.append(mark);
+    }
     return tags;
   }
   // Status mode: the account's state, changed here by hand like moving it to another group.
   function statusControl(account) {
     const byGroup = picks() === "group", code = accountChannel(account);
-    if (!code && !byGroup) { const wait = node("span", "状态读取中", "meta status-wait"); wait.title = "插件读到套餐后按名称接管账号状态"; return wait; }
+    if (!code && !byGroup) { const wait = node("span", "状态读取中", "meta status-wait"); wait.title = "读到套餐后按名称接管账号状态"; return wait; }
     if (!bridge.manual || account.held) return badge(stateNames[code] || "未归入通道", "status-badge " + (({0:"green", 1:"amber", 2:"red"})[code] || ""));
     const select = node("select", undefined, "status-select"); select.dataset.tone = code; select.disabled = state.busy;
     // Group mode: an account in none of the three channels is placed by choosing one.
@@ -902,13 +931,7 @@
           if (days !== null) { const age = node("div", `注册 ${days} 天`, "meta registered-age"); age.title = `GPT 注册时间（来自账号管理器）：${time(account.registered_at)}`; platform.append(age); }
         }
       }
-      const fpBadge = window.monitorFingerprint?.accountBadge?.(saved.fingerprint, account.id, account);
-      if (fpBadge) {
-        const fpEl = badge(fpBadge.text, fpBadge.tone);
-        fpEl.title = fpBadge.title;
-        platform.append(node("div", undefined, "fp-row-line"));
-        platform.lastChild.append(fpEl);
-      }
+      // sub2api-z natively handles Codex CLI fingerprints; hide legacy plugin fingerprint badge.
       row.append(platform);
       const cell = node("td");
       if (account.held) {
@@ -936,7 +959,7 @@
           const toggle = node("button", undefined, "account-switch"); toggle.type = "button"; toggle.setAttribute("role","switch");
           toggle.setAttribute("aria-checked", String(account.schedule_enabled === true)); toggle.setAttribute("aria-label", `账号 ${account.name} 参与调度`);
           // Status mode: the switch says whether the account serves customers; the plugin sets it with the status.
-          toggle.dataset.available = String(known); toggle.title = !known ? "请打开账号设置读取调度开关" : status ? "原版账号管理的调度开关：决定是否接客。自动账号由插件按状态开关，你手动改的会在下次状态变化时被覆盖" : "同步原版账号管理的参与调度开关";
+          toggle.dataset.available = String(known); toggle.title = !known ? "请打开账号设置读取调度开关" : status ? "原版账号管理的调度开关：决定是否接客。自动账号由自动调度按状态开关，你手动改的会在下次状态变化时被覆盖" : "同步原版账号管理的参与调度开关";
           toggle.append(node("span")); toggle.addEventListener("click", () => setAccountSchedule(account.id, !account.schedule_enabled)); cell.append(toggle);
           cell.append(node("div", known ? (account.schedule_enabled ? (status ? "接客中" : "调度开启") : (status ? "已停调" : "手动暂停")) : "状态待同步", "meta"));
           if (account.schedule_enabled && !account.schedulable) cell.append(node("div", account.pending_schedule ? "可用性同步中" : "暂不可调度", "meta"));
@@ -947,7 +970,7 @@
       const groups = node("td");
       if (picks() && !account.outside) groups.append(statusControl(account));
       groups.append(groupTags(account));
-      const gap = !account.held && !account.outside && picks() === "group" && bridge.manual ? window.monitorNaming.carryGap(state.saved.naming, account.group_ids) : null;
+      const gap = !account.held && !account.outside && picks() === "group" && bridge.manual ? window.monitorNaming.carryGap(state.saved.naming, account.group_ids, accountHealthyGroups(state.saved, account.id)) : null;
       if (gap) {
         // The account's groups differ from what its channel carries: one click re-applies the set.
         const sync = node("button", "同步携带分组", "badge amber carry-sync"); sync.type = "button"; sync.disabled = state.busy;
@@ -991,8 +1014,8 @@
       const lastUsed = node("td", undefined, "last-used-cell"), usedTime = node("time", model.recentUsage(recent.at));
       if (recent.at) {
         usedTime.dateTime = recent.at;
-        usedTime.title = `最近使用：${time(recent.at)}（${recent.source}）\n业务调用：${model.usedTimestamp(account.last_used_at) === null ? "暂无记录" : time(account.last_used_at)}\n插件检测：${model.usedTimestamp(account.last_probe_use?.at) === null ? "暂无记录" : time(account.last_probe_use.at)}（含请求失败的尝试）`;
-      } else usedTime.title = "暂无业务调用或插件检测记录";
+        usedTime.title = `最近使用：${time(recent.at)}（${recent.source}）\n业务调用：${model.usedTimestamp(account.last_used_at) === null ? "暂无记录" : time(account.last_used_at)}\n智商检测：${model.usedTimestamp(account.last_probe_use?.at) === null ? "暂无记录" : time(account.last_probe_use.at)}（含请求失败的尝试）`;
+      } else usedTime.title = "暂无业务调用或智商检测记录";
       lastUsed.append(usedTime);
       if (bridge.accounts && !account.outside) { const ft = node("div", undefined, "first-token"); ft.dataset.ftId = String(account.id); paintFirstToken(ft); lastUsed.append(ft); }
       row.append(lastUsed);
@@ -1009,6 +1032,14 @@
         const logs = node("button", "日志", "text-button"); logs.setAttribute("aria-label", `${account.name} 上游错误日志`);
         logs.addEventListener("click", () => openLogs(account)); actions.append(logs);
       }
+      if (account.id > 0) {
+        const lc = node("a", "生命周期", "text-button");
+        lc.href = `/admin/account-lifecycle?account_id=${account.id}`;
+        lc.target = "_top";
+        lc.title = "查看该账号的生命周期档案（产出额度、Token、成功率与降智记录）";
+        lc.setAttribute("aria-label", `查看 ${account.name} 的生命周期档案`);
+        actions.append(lc);
+      }
       actions.append(button);
       if (bridge.accounts) {
         const remove = node("button", "删除", "text-button danger-text");
@@ -1023,7 +1054,7 @@
     $("empty").hidden = page.rows.length > 0;
     if (!page.rows.length) {
       $("empty").querySelector("h2").textContent = list.length ? "没有符合条件的账号" : (state.loaded ? "暂无可见账号" : "正在读取账号");
-      $("empty").querySelector("p").textContent = list.length ? "试试切换分组或清除筛选条件。" : "启用插件后，OpenAI OAuth 账号和所属分组会自动读取。";
+      $("empty").querySelector("p").textContent = list.length ? "试试切换分组或清除筛选条件。" : "OpenAI OAuth 账号和所属分组会自动同步读取。";
       if (bridge.accounts && (filters.status === "401" || !list.length) && (conc.error || (!conc.at && conc.pending))) {
         $("empty").querySelector("h2").textContent = conc.error ? "原版账号状态同步失败" : "正在读取原版账号状态";
         $("empty").querySelector("p").textContent = conc.error ? "暂时无法确认停调账号，请点击刷新重试。" : "";
@@ -1362,7 +1393,7 @@
       if (account) {
         for (const id of account.group_ids || []) meta.append(badge(groupName(id), "group-tag"));
         const plan = plans.directory[account.id]?.label; if (plan) meta.append(badge(plan, "plan-tag"));
-      } else if (r.account_id) meta.append(node("span", "不在本插件的账号列表", "meta"));
+      } else if (r.account_id) meta.append(node("span", "不在当前账号检测列表", "meta"));
       who.append(meta);
       const [rank, count, side] = statsRow(i + 1, r.count, max, r.overloaded, r.last);
       if (r.account_id && i < 60) { const rate = node("span", "请求总数读取中…", "meta stats-rate"); rate.dataset.account = r.account_id; rate.dataset.count = r.count; count.append(rate); }
@@ -1439,7 +1470,7 @@
   }
   function storedFooter(v) {
     const s = v.status || {};
-    if (!s.enabled) return "还没开始长期记录：在「检测设置 → 自动调度」填写管理员 Key 后，插件每 2 分钟在后台记录一次（可先看「1小时」实时数据）。";
+    if (!s.enabled) return "后台长期记录尚未生成数据：系统每 2 分钟自动同步一次上游 503 日志（可先看「1小时」实时数据）。";
     if (s.error) return "后台记录出错：" + s.error;
     if (!s.since) return "后台记录已开启，第一次同步后显示（会先补录原版日志里最近 30 天）。";
     return `后台记录自 ${s.since} 起，保留 400 天 · 上次同步 ${time(s.last_run || "")}` + (s.catchup ? " · 正在补录历史" : "") + (v.more ? ` · 另有 ${v.more} 个用户未列出` : "");
@@ -1577,6 +1608,9 @@
     $("account-name").disabled=locked||!panel?.editable;$("account-schedule").disabled=locked||!panel?.editable||!!panel.account.held?.pending;$("account-dispatch").disabled=locked;
     $("account-groups").inert=locked||!panel?.groupsReady;$("account-group-search").disabled=locked||!panel?.groupsReady;
     $("refresh-account-groups").disabled=locked||!panel?.editable;$("account-policy").disabled=locked;$("account-region").disabled=locked;
+    if($("account-healthy-groups"))$("account-healthy-groups").inert=locked||!panel?.groupsReady;
+    if($("account-healthy-from-current"))$("account-healthy-from-current").disabled=locked||!panel?.groupsReady;
+    if($("account-healthy-clear"))$("account-healthy-clear").disabled=locked||!panel?.healthyGroupIDs?.length;
     for(const b of $("account-region-chips").querySelectorAll("button"))b.disabled=locked;
     $("account-refresh-token").disabled=locked||!panel?.editable;
     for(const id of ["account-reauth","reauth-submit","reauth-copy","reauth-open"])$(id).disabled=locked||!panel?.editable;
@@ -1592,19 +1626,21 @@
     $("account-policy-hint").textContent=!choice.selected?"未分配 · 不自动检测":`${choice.kind==="group"?groupName(choice.id)+" · ":choice.kind==="status"?"状态「"+stateNames[choice.code]+"」 · ":""}${choice.policy?.name||"默认策略"} · ${choice.scheduled?"每 "+choice.policy.interval_minutes+" 分钟":"未开定时"}`;
   }
   // The account as edited in the dialog: draft groups and, in status mode, the chosen status.
-  const panelAccount = panel => ({group_ids:panel.groupIDs, channel:panel.pick === "status" ? $("account-status").value : ""});
+  const panelAccount = panel => ({id:panel.id, group_ids:panel.groupIDs, channel:panel.pick === "status" ? $("account-status").value : ""});
   function accountStatusHint() {
     const panel=state.accountPanel;if(!panel?.pick)return;
     const next=$("account-status").value;
     if (panel.pick === "group") {
-      const rule=state.saved.naming||{}, carried=rule.carry?.[next]?.length||0;
+      const rule=state.saved.naming||{}, carried=rule.carry?.[next]?.length||0, customHealthy=panel.healthyGroupIDs||[];
       $("account-status-hint").textContent=next===panel.status
-        ?(next?"账号所在的通道。改通道时分组整套更换：主分组加上该通道携带的分组。":"账号不在三个通道里。选择通道后，分组换成该通道的主分组和携带分组。")
-        :`保存后移入${stateNames[next]}通道：分组换为主分组「${groupName(rule.channels[next])}」${carried?`和携带的 ${carried} 个分组`:"，不携带其他分组"}，原通道带的分组移除；不属于任何通道的分组保留，并按统一命名改名。`;
+        ?(next?"账号所在的通道。改通道时分组整套更换；恢复正常时若已绑定健康分组则优先回到健康分组。":"账号不在三个通道里。选择通道后，分组换成该通道的主分组和携带分组。")
+        :(next==="0" && customHealthy.length
+          ? `保存后移入正常通道：分组恢复为该账号绑定的 ${customHealthy.length} 个健康分组（${customHealthy.map(groupName).join("、")}），移除微降智/降智通道分组，并按统一命名改名。`
+          : `保存后移入${stateNames[next]}通道：分组换为主分组「${groupName(rule.channels[next])}」${carried?`和携带的 ${carried} 个分组`:"，不携带其他分组"}，原通道带的分组移除；不属于任何通道的分组保留，并按统一命名改名。`);
       return;
     }
     $("account-status-hint").textContent=next===panel.status
-      ?"由插件记录，不改分组。自动账号按调度规则自动变化，也可以在这里人工修改。"
+      ?"由内置调度记录，不改分组。自动账号按调度规则自动变化，也可以在这里人工修改。"
       :`保存后改为${stateNames[next]}：${({0:"开启调度开关",1:"按调度规则开关调度（默认关闭）",2:"关闭调度开关"})[next]}，并按统一命名改名；分组不变。`;
   }
   function accountDispatchHint() {
@@ -1682,11 +1718,11 @@
   }
   // Status mode: the switch only says whether the account serves customers; checks go on.
   const scheduleDetail = on => statusMode()
-    ? (on ? "调度开启，账号接客。自动账号由插件按状态开关。" : "调度关闭，账号不接客；检测不受影响。自动账号由插件按状态开关。")
+    ? (on ? "调度开启，账号接客。自动账号由自动调度按状态开关。" : "调度关闭，账号不接客；检测不受影响。自动账号由自动调度按状态开关。")
     : (on ? "参与调度已开启；限流、过期等限制仍由原版后台决定。" : "已暂停调度和批量检测，仍可单独测试这个账号。");
   function holdDetail(h) {
     const reason = `${time(h.at)} · ${h.source}遇到 HTTP ${h.code}。`;
-    if (h.pending) return reason + (h.failed ? "原版未确认停调，已暂停自动检测，正在重试。请检查管理员 Key 和权限。" : "正在关闭原版调度。");
+    if (h.pending) return reason + (h.failed ? "原版未确认停调，已暂停自动检测，正在自动重试，请稍后刷新核对。" : "正在关闭原版调度。");
     return reason + "已停调，等待人工处理。" + (h.code === 401 ? "请检查令牌或重新授权。" : "") + "处理后打开参与调度开关并保存。";
   }
   function stopDetail(stop) {
@@ -1709,7 +1745,8 @@
     if (state.busy) return;
     const account = tableAccounts().find(a => a.id === id);
     if (!account) return;
-    const panel = {id, account, name:account.name, policy:state.saved.account_policies?.[id]||"", schedule:account.schedule_enabled===true, loading:true, editable:false, groupsReady:false, groupIDs:[...(account.group_ids || [])], savedGroupIDs:[...(account.group_ids || [])], groupOptions:[]};
+    const savedHealthy = accountHealthyGroups(state.saved, id);
+    const panel = {id, account, name:account.name, policy:state.saved.account_policies?.[id]||"", schedule:account.schedule_enabled===true, loading:true, editable:false, groupsReady:false, groupIDs:[...(account.group_ids || [])], savedGroupIDs:[...(account.group_ids || [])], healthyGroupIDs:[...savedHealthy], savedHealthyGroupIDs:[...savedHealthy], groupOptions:[]};
     state.accountPanel = panel;
     const byStatus = statusMode();
     // Status mode: the plugin renames on every change of status, so "rename with the groups" has no meaning there.
@@ -1730,6 +1767,10 @@
     panel.mode=isAPIKey||account.held?"":account.dispatch?.mode||"";$("account-dispatch").value=panel.mode||"auto";
     $("account-dispatch-section").hidden=!panel.mode||!bridge.manual;accountDispatchHint();
     $("account-group-search").value = ""; renderAccountGroups();
+    if ($("account-healthy-section")) {
+      $("account-healthy-section").hidden = isAPIKey || byStatus;
+      renderAccountHealthyGroups();
+    }
     $("account-subtitle").textContent = `${account.name} · #${id}${isAPIKey ? " · API Key" : ""}`;
     $("account-schedule").setAttribute("aria-checked", String(account.schedule_enabled === true));
     $("account-status-detail").textContent = bridge.accounts ? "正在读取后台账号状态…" : "请在独立页面中修改原版账号名称、分组和调度开关。";
@@ -1742,7 +1783,7 @@
     $("account-proxy").replaceChildren(new Option("正在读取代理…","0"));
     accountFeedback(""); accountControls();
     window.monitorQuotaStats?.regionChips($("account-region"), $("account-region-chips"), state.saved);
-    window.monitorFingerprint?.renderAccountSection($("account-fingerprint-section"), id, bridge, {savedConfig: state.saved, panel, account});
+    if ($("account-fingerprint-section")) $("account-fingerprint-section").hidden = true;
     $("account-dialog").showModal();
     try {
       if (bridge.accounts) {
@@ -1880,9 +1921,7 @@
       if (state.accountPanel !== panel) return;
       panel.reauth = r; $("reauth-url").value = r.auth_url; $("reauth-code").value = ""; $("reauth-box").hidden = false; $("reauth-code").focus();
       if ($("reauth-fp-note")) {
-        $("reauth-fp-note").textContent = r.fingerprint_active
-          ? `插件 OAuth2 换票已锁定该账号指纹：${r.template_name ? r.template_name + " · " : ""}${r.originator || "Codex"} · TLS ${r.tls_profile || "rustls"}`
-          : "插件 OAuth2 换票（该账号未启用设备指纹，将按普通方式换票）";
+        $("reauth-fp-note").textContent = "使用 sub2api-z 原生 Codex OAuth2 通道换票（自动对齐 Linux Codex CLI 指纹与该账号代理）。";
         $("reauth-fp-note").hidden = false;
       }
     } catch (error) { if (state.accountPanel === panel) accountFeedback("生成授权链接失败：" + error.message, true); }
@@ -1920,7 +1959,7 @@
       await bridge.request("dispatch.confirm", {account_id:id});
       await refresh();
     } catch {
-      throw Error("原版调度开关已开启，插件尚未确认恢复，请稍后刷新核对。");
+      throw Error("原版调度开关已开启，内置调度尚未确认恢复，请稍后刷新核对。");
     }
   }
   async function setAccountSchedule(id, enabled, resume = false) {
@@ -1962,12 +2001,59 @@
     const panel = state.accountPanel; if (!panel) return;
     $("account-groups-summary").textContent = `已选 ${panel.groupIDs.length} 个分组${model.sameIDs(panel.groupIDs,panel.savedGroupIDs) ? "" : " · 未保存"}`;
   }
+  function forbiddenHealthyGroupIDs() {
+    const ch = state.saved.naming?.channels || {};
+    return new Set([ch["1"], ch["2"]].filter(v => Number.isSafeInteger(v) && v > 0));
+  }
+  function renderAccountHealthyGroups() {
+    const panel = state.accountPanel, box = $("account-healthy-groups");
+    if (!panel || !box) return;
+    const forbidden = forbiddenHealthyGroupIDs();
+    const selected = new Set(panel.healthyGroupIDs || []);
+    const known = new Map(panel.groupOptions.map(g => [g.id, g]));
+    for (const id of [...panel.groupIDs, ...(panel.healthyGroupIDs || [])]) {
+      if (!known.has(id)) known.set(id, {id, name:groupName(id)});
+    }
+    const fragment = document.createDocumentFragment();
+    for (const group of [...known.values()].sort((a, b) => a.id - b.id)) {
+      if (forbidden.has(group.id)) continue;
+      const label = node("label", undefined, "check account-group-option"), check = node("input");
+      check.type = "checkbox"; check.checked = selected.has(group.id); check.value = String(group.id);
+      check.setAttribute("aria-label", `健康分组：${group.name}`);
+      check.addEventListener("change", () => {
+        const ids = new Set(panel.healthyGroupIDs || []);
+        check.checked ? ids.add(group.id) : ids.delete(group.id);
+        panel.healthyGroupIDs = [...ids].sort((a, b) => a - b);
+        updateAccountHealthySummary();
+        accountStatusHint();
+        accountControls();
+      });
+      label.append(check, node("span", group.name), node("small", `#${group.id}`, "muted"));
+      fragment.append(label);
+    }
+    if (!fragment.childNodes.length) fragment.append(node("p", panel.groupsReady ? "没有可选的健康分组。" : "正在读取分组列表…", "field-hint"));
+    box.replaceChildren(fragment);
+    updateAccountHealthySummary();
+  }
+  function updateAccountHealthySummary() {
+    const panel = state.accountPanel, el = $("account-healthy-summary");
+    if (!panel || !el) return;
+    const ids = panel.healthyGroupIDs || [];
+    const dirty = !model.sameIDs(ids, panel.savedHealthyGroupIDs || []);
+    if (ids.length) {
+      el.textContent = `当前：恢复正常时自动回到 ${ids.map(groupName).join("、")}（共 ${ids.length} 个）${dirty ? " · 未保存" : ""}`;
+      return;
+    }
+    const rule = state.saved.naming || {};
+    const defIDs = [rule.channels?.["0"], ...(rule.carry?.["0"] || [])].filter(v => Number.isSafeInteger(v) && v > 0);
+    el.textContent = `当前：跟随默认正常通道${defIDs.length ? `（${defIDs.map(groupName).join("、")}）` : "（未设置）"}${dirty ? " · 未保存" : ""}`;
+  }
   async function loadAccountGroups(panel) {
     try {
       const result = await bridge.request("account.group-options",{account_id:panel.id});
       if (state.accountPanel !== panel || !state.alive) return;
       panel.groupOptions = result.groups; panel.groupsReady = true;
-      state.groups = result.groups; updateDirectory(); renderAccountGroups();
+      state.groups = result.groups; updateDirectory(); renderAccountGroups(); renderAccountHealthyGroups();
     } catch (error) { if (state.accountPanel === panel) accountFeedback("分组列表读取失败："+error.message,true); }
   }
   async function refreshAccountGroups() {
@@ -2025,15 +2111,17 @@
       if(panel.pick&&nextStatus&&nextStatus!==panel.status){const r=await bridge.request("dispatch.status",{account_id:panel.id,status:nextStatus});officialSaved=true;panel.status=nextStatus;statusApplied(panel.id,r);statusNote=statusResult(nextStatus,r);statusPartial=!!r.note;}
       const fpApi = window.monitorFingerprint;
       const fpChanged = !!(fpApi && panel.fpRule && JSON.stringify(fpApi.normalizeRule(panel.fpRule)) !== JSON.stringify(fpApi.normalizeRule(panel.fpRuleOriginal || {})));
-      if(chosen!==panel.policy||region!==panel.region||fpChanged){
-        // Re-read after official account writes / possible TOTP and only merge this account's policy, region and fingerprint rule.
+      const healthyChanged = !model.sameIDs(panel.healthyGroupIDs || [], panel.savedHealthyGroupIDs || []);
+      if(chosen!==panel.policy||region!==panel.region||fpChanged||healthyChanged){
+        // Re-read after official account writes / possible TOTP and only merge this account's policy, region, healthy groups and fingerprint rule.
         const latest=await bridge.request("config.load");next=model.toPolicies(model.loadConfig(defaults,latest.config),accounts());
         const current=next.account_policies[panel.id]||"";
         if(current!==panel.policy && current!==chosen)throw Error("账号策略已被其他页面修改，请重新打开核对。");
         setAccountRegion(next, panel.id, panel.region, region);
+        if(healthyChanged)setAccountHealthyGroups(next, panel.id, panel.savedHealthyGroupIDs || [], panel.healthyGroupIDs || []);
         if(fpChanged)setAccountFingerprint(next, panel.id, panel.fpRuleOriginal, panel.fpRule);
         if(chosen)next.account_policies[panel.id]=chosen;else delete next.account_policies[panel.id];policies.validate(next);
-        const response=await bridge.request("config.save",{config:next});state.saved=model.toPolicies(model.loadConfig(defaults,response.config),accounts());panel.policy=chosen;panel.region=region;if(fpChanged)panel.fpRuleOriginal=fpApi.normalizeRule(panel.fpRule);
+        const response=await bridge.request("config.save",{config:next});state.saved=model.toPolicies(model.loadConfig(defaults,response.config),accounts());panel.policy=chosen;panel.region=region;if(healthyChanged)panel.savedHealthyGroupIDs=[...(panel.healthyGroupIDs||[])];if(fpChanged)panel.fpRuleOriginal=fpApi.normalizeRule(panel.fpRule);
       } else state.saved=next;
       window.monitorFingerprint?.invalidateAccount();
       state.accountPanel=null;$("account-dialog").close();renderTable();notify("账号设置已保存。"+statusNote,!statusPartial);await refresh();if(statusPartial)notify("账号设置已保存。"+statusNote);
@@ -2252,7 +2340,7 @@
         }
       }
       if (state.snapshot.error) notify(state.snapshot.error);
-      else if (!state.connected) notify("请先在插件管理中启用插件，账号和分组会自动读取。");
+      else if (!state.connected) notify("正在连接内置检测服务，账号和分组会自动读取。");
       else if (!$("notice").classList.contains("success") && Date.now() >= (state.noticeHold || 0)) notify("");
     } catch (error) { state.connected = false; notify("刷新失败：" + error.message); renderTable(); }
     finally {
@@ -2445,7 +2533,7 @@
     try{const v=await bridge.request("diagnostics.load");if(request!==diag.request)return;diag.view={...v,entries:v.entries||[]};renderDiag();}
     catch(error){if(request===diag.request)$("diag-list").replaceChildren(node("p","读取插件日志失败："+error.message,"field-hint danger-text"));}
   }
-  $("open-diag").hidden=!bridge.manual;
+  $("open-diag").hidden = true;
   $("open-diag").addEventListener("click",()=>{$("diag-dialog").showModal();loadDiag();});
   $("diag-reload").addEventListener("click",loadDiag);
   $("diag-tab-critical").addEventListener("click",()=>{diag.tab="critical";if(diag.view)renderDiag();});
@@ -2459,6 +2547,23 @@
   $("account-connection").addEventListener("click",()=>testing.openRun(state.accountPanel.id,"connection"));
   $("account-iq").addEventListener("click",()=>testing.openRun(state.accountPanel.id,"intelligence"));
   $("refresh-account-groups").addEventListener("click",refreshAccountGroups);
+  if ($("account-healthy-from-current")) {
+    $("account-healthy-from-current").addEventListener("click", () => {
+      const panel = state.accountPanel; if (!panel || !panel.groupsReady) return;
+      const forbidden = forbiddenHealthyGroupIDs();
+      const picked = (panel.groupIDs || []).filter(id => !forbidden.has(id));
+      if (!picked.length) { accountFeedback("当前账号分组仅包含微降智/降智通道，无法直接设为健康分组，请手动勾选。", true); return; }
+      panel.healthyGroupIDs = [...new Set(picked)].sort((a, b) => a - b);
+      accountFeedback(""); renderAccountHealthyGroups(); accountStatusHint(); accountControls();
+    });
+  }
+  if ($("account-healthy-clear")) {
+    $("account-healthy-clear").addEventListener("click", () => {
+      const panel = state.accountPanel; if (!panel) return;
+      panel.healthyGroupIDs = [];
+      accountFeedback(""); renderAccountHealthyGroups(); accountStatusHint(); accountControls();
+    });
+  }
   $("account-refresh-token").addEventListener("click",refreshAccountToken);
   $("account-reauth").addEventListener("click",startReauth);
   $("reauth-submit").addEventListener("click",finishReauth);

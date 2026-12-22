@@ -562,8 +562,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -578,6 +579,7 @@ import {
 } from '@/api/admin/accountLifecycle'
 
 const { t } = useI18n()
+const route = useRoute()
 const appStore = useAppStore()
 
 const stage = ref<AccountLifecycleStage>('active')
@@ -800,7 +802,23 @@ function formatDateTime(raw: string): string {
   return Number.isNaN(d.getTime()) ? raw : d.toLocaleString()
 }
 
+function syncDetailFromQuery() {
+  const raw = Array.isArray(route?.query?.account_id) ? route.query.account_id[0] : route?.query?.account_id
+  const id = Number(raw)
+  if (Number.isSafeInteger(id) && id > 0) {
+    openDetail(id)
+  }
+}
+
+watch(
+  () => route?.query?.account_id,
+  () => {
+    syncDetailFromQuery()
+  }
+)
+
 onMounted(() => {
   reload(false)
+  syncDetailFromQuery()
 })
 </script>

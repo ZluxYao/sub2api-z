@@ -202,10 +202,10 @@ func (s *Service) probeAdminAccountTest(ctx context.Context, host interface { /*
 		return r
 	}
 
-	adminKey := s.configuredAdminKey()
+	adminKey := s.resolveBuiltinAdminCredential(ctx, s.configuredAdminKey())
 	manualBearer := manualAdminAuthFromContext(ctx)
 	if adminKey == "" && !strings.HasPrefix(manualBearer, "Bearer ") {
-		return finish("测试 OpenAI API Key 账号需要在「自动调度」配置管理员 Key，或在独立页手动触发")
+		return finish("无法获取内置管理员凭据，请稍后重试或在页面手动触发")
 	}
 
 	var secrets []string
@@ -235,7 +235,12 @@ func (s *Service) probeAdminAccountTest(ctx context.Context, host interface { /*
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
 	if adminKey != "" {
-		req.Header.Set("x-api-key", adminKey)
+		if strings.HasPrefix(adminKey, "Bearer ") {
+			req.Header.Set("Authorization", adminKey)
+			req.Header.Set("X-Admin-UI-Request", "1")
+		} else {
+			req.Header.Set("x-api-key", adminKey)
+		}
 	} else {
 		req.Header.Set("Authorization", manualBearer)
 		req.Header.Set("X-Admin-UI-Request", "1")

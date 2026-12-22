@@ -1,15 +1,20 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/builtinmonitor"
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 )
 
 // sub2api-z: 原生内置版 account-monitor 宿主桥接服务。
@@ -20,18 +25,31 @@ type BuiltinAccountMonitorService struct {
 	repo             AccountMonitorRepository
 	pluginManager    *PluginManager
 	lifecycleService *AccountLifecycleService
-	cfg              *config.Config
+	settingService      *SettingService
+	userService         *UserService
+	authService         *AuthService
+	accountRepo         AccountRepository
+	httpUpstream        HTTPUpstream
+	openAIGateway       *OpenAIGatewayService
+	openAITokenProvider *OpenAITokenProvider
+	cfg                 *config.Config
 
-	ctx       context.Context
-	cancel    context.CancelFunc
-	startOnce sync.Once
-	stopOnce  sync.Once
+	ctx         context.Context
+	cancel      context.CancelFunc
+	startOnce   sync.Once
+	stopOnce    sync.Once
+	jwtMu       sync.Mutex
+	cachedJWT   string
+	cachedJWTAt time.Time
 }
 
 func NewBuiltinAccountMonitorService(
 	repo AccountMonitorRepository,
 	pluginManager *PluginManager,
 	lifecycleService *AccountLifecycleService,
+	settingService *SettingService,
+	userService *UserService,
+	authService *AuthService,
 	cfg *config.Config,
 ) *BuiltinAccountMonitorService {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -40,10 +58,30 @@ func NewBuiltinAccountMonitorService(
 		repo:             repo,
 		pluginManager:    pluginManager,
 		lifecycleService: lifecycleService,
+		settingService:   settingService,
+		userService:      userService,
+		authService:      authService,
 		cfg:              cfg,
 		ctx:              ctx,
 		cancel:           cancel,
 	}
+}
+
+// SetNativeOAuthTransport attaches sub2api-z's native codexwire + Linux Codex CLI transport
+// so built-in OAuth probes share identical TLS/UA/installation_id/proxy with business traffic.
+func (s *BuiltinAccountMonitorService) SetNativeOAuthTransport(
+	accountRepo AccountRepository,
+	httpUpstream HTTPUpstream,
+	openAIGateway *OpenAIGatewayService,
+	openAITokenProvider *OpenAITokenProvider,
+) {
+	if s == nil {
+		return
+	}
+	s.accountRepo = accountRepo
+	s.httpUpstream = httpUpstream
+	s.openAIGateway = openAIGateway
+	s.openAITokenProvider = openAITokenProvider
 }
 
 func (s *BuiltinAccountMonitorService) Start() {
@@ -59,11 +97,15 @@ func (s *BuiltinAccountMonitorService) Start() {
 		adminBaseURL := fmt.Sprintf("http://127.0.0.1:%d/api/v1", port)
 
 		opts := builtinmonitor.BuiltinOptions{
-			LoadConfig:           s.loadOrSeedConfig,
-			SaveConfig:           s.saveConfig,
-			IsLegacyPluginActive: s.isLegacyPluginActive,
-			OnRoundRecorded:      s.handleRoundRecorded,
-			OnStateSynced:        s.handleStateSynced,
+			LoadConfig:             s.loadOrSeedConfig,
+			SaveConfig:             s.saveConfig,
+			IsLegacyPluginActive:   s.isLegacyPluginActive,
+			ResolveAdminCredential: s.resolveAdminCredential,
+			OnRoundRecorded:        s.handleRoundRecorded,
+			OnStateSynced:          s.handleStateSynced,
+		}
+		if s.accountRepo != nil && (s.openAIGateway != nil || s.httpUpstream != nil) {
+			opts.DoNativeOAuthProbe = s.doNativeOAuthProbe
 		}
 		if err := s.engine.StartBuiltin(s.ctx, hostClient, adminBaseURL, opts); err != nil {
 			slog.Warn("failed to start builtin account monitor", "error", err)
@@ -96,6 +138,146 @@ func (s *BuiltinAccountMonitorService) isLegacyPluginActive(ctx context.Context)
 		return false
 	}
 	return s.pluginManager.IsPluginActiveByKey(ctx, builtinmonitor.ID)
+}
+
+func (s *BuiltinAccountMonitorService) resolveAdminCredential(ctx context.Context) string {
+	// 1. Prefer existing host Admin API Key if configured.
+	if s.settingService != nil {
+		if k, err := s.settingService.GetAdminAPIKey(ctx); err == nil && k != "" {
+			return k
+		}
+	}
+	// 2. Otherwise mint a short-lived in-memory admin JWT for loopback calls (zero manual key required).
+	if s.userService == nil || s.authService == nil {
+		return ""
+	}
+	s.jwtMu.Lock()
+	if s.cachedJWT != "" && time.Since(s.cachedJWTAt) < 10*time.Minute {
+		tok := s.cachedJWT
+		s.jwtMu.Unlock()
+		return "Bearer " + tok
+	}
+	s.jwtMu.Unlock()
+
+	admin, err := s.userService.GetFirstAdmin(ctx)
+	if err != nil || admin == nil {
+		return ""
+	}
+	tok, err := s.authService.GenerateToken(ctx, admin)
+	if err != nil || tok == "" {
+		return ""
+	}
+	s.jwtMu.Lock()
+	s.cachedJWT = tok
+	s.cachedJWTAt = time.Now()
+	s.jwtMu.Unlock()
+	return "Bearer " + tok
+}
+
+func (s *BuiltinAccountMonitorService) doNativeOAuthProbe(
+	ctx context.Context,
+	accountID int64,
+	model, reasoning, instructions, prompt string,
+) (*http.Response, error) {
+	if s.accountRepo == nil {
+		return nil, fmt.Errorf("账号仓库不可用")
+	}
+	account, err := s.accountRepo.GetByID(ctx, accountID)
+	if err != nil || account == nil || account.Platform != PlatformOpenAI || !account.IsOAuth() {
+		return nil, fmt.Errorf("账号凭据不可用")
+	}
+	authToken := ""
+	if s.openAITokenProvider != nil {
+		if tok, tokErr := s.openAITokenProvider.GetAccessToken(ctx, account); tokErr == nil && strings.TrimSpace(tok) != "" {
+			authToken = strings.TrimSpace(tok)
+		}
+	}
+	if authToken == "" {
+		authToken = strings.TrimSpace(account.GetOpenAIAccessToken())
+	}
+	if authToken == "" {
+		return nil, fmt.Errorf("账号凭据不可用")
+	}
+
+	testModelID := strings.TrimSpace(model)
+	if testModelID == "" {
+		testModelID = openai.DefaultTestModel
+	}
+	testModelID = account.GetMappedModel(testModelID)
+	upstreamModel := normalizeOpenAIModelForUpstream(account, testModelID)
+
+	instr := strings.TrimSpace(instructions)
+	if instr == "" {
+		instr = openai.DefaultInstructions
+	}
+	payload := map[string]any{
+		"model":        upstreamModel,
+		"stream":       true,
+		"store":        false,
+		"instructions": instr,
+		"input": []map[string]any{
+			{
+				"role": "user",
+				"content": []map[string]any{
+					{"type": "input_text", "text": prompt},
+				},
+			},
+		},
+	}
+	if effort := strings.TrimSpace(reasoning); effort != "" {
+		payload["reasoning"] = map[string]any{"effort": effort}
+	}
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal probe payload: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatgptCodexAPIURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("create probe request: %w", err)
+	}
+	req.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(bodyBytes)), nil
+	}
+	req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
+	req.Host = "chatgpt.com"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+authToken)
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("OpenAI-Beta", "responses=experimental")
+
+	canonical := resolveCodexOutboundIdentity("")
+	req.Header.Set("Originator", canonical.originator)
+	if customUA := strings.TrimSpace(account.GetOpenAIUserAgent()); customUA != "" {
+		req.Header.Set("User-Agent", customUA)
+	} else {
+		req.Header.Set("User-Agent", canonical.userAgent)
+	}
+	setOpenAIChatGPTAccountHeaders(req.Header, account)
+	enforceCodexIdentityHeadersWithUA(req.Header, account.GetOpenAIUserAgent())
+	account.ApplyHeaderOverrides(req.Context(), req.Header)
+
+	proxyURL := ""
+	if account.ProxyID != nil && account.Proxy != nil {
+		proxyURL = account.Proxy.URL()
+	}
+
+	var resp *http.Response
+	if s.openAIGateway != nil {
+		resp, err = s.openAIGateway.doOpenAIHTTPTransport(req, proxyURL, account, account)
+	} else if s.httpUpstream != nil {
+		resp, err = s.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
+	} else {
+		return nil, fmt.Errorf("HTTP upstream unavailable")
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Passively refresh OpenAI Codex quota snapshot headers from probe response.
+	if updates, uErr := extractOpenAICodexProbeUpdates(resp); uErr == nil && len(updates) > 0 {
+		_ = s.accountRepo.UpdateExtra(ctx, account.ID, updates)
+	}
+	return resp, nil
 }
 
 func (s *BuiltinAccountMonitorService) loadOrSeedConfig(ctx context.Context) ([]byte, error) {
@@ -255,6 +437,9 @@ func (s *BuiltinAccountMonitorService) handleStateSynced(snapshots []builtinmoni
 		}
 		if snap.Region != "" {
 			st.Region = snap.Region
+		}
+		if len(snap.HealthyGroupIDs) > 0 {
+			st.HealthyGroupIDs = append([]int64(nil), snap.HealthyGroupIDs...)
 		}
 		st.RenewalOff = snap.RenewalOff
 		st.StopCode = snap.StopCode

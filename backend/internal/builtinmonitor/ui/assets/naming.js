@@ -52,32 +52,50 @@
     if (matches.length > 1) throw Error("同时属于多个命名通道，保留原名。");
     return matches[0][0];
   }
-  // Same as the backend's NamingRule.channelGroups: in channel `to` an account
-  // has the channel's own group and the groups it carries instead of every
-  // group that belongs to any channel; groups outside the rule stay.
-  function channelGroups(rule, current, to) {
-    const owned = new Set([...Object.values(rule?.channels || {}), ...Object.values(rule?.carry || {}).flat()]);
-    const next = new Set([rule?.channels?.[to], ...(rule?.carry?.[to] || []), ...(current || []).filter(id => !owned.has(id))]);
+  function channelCodeForAccount(rule, groups, customHealthy) {
+    const healthy = Array.isArray(customHealthy) ? customHealthy.filter(id => Number.isSafeInteger(id) && id > 0) : [];
+    if (!healthy.length) return channelCode(rule, groups);
+    const ch = rule?.channels || {};
+    const has = id => !!id && Array.isArray(groups) && groups.includes(id);
+    const has0 = has(ch["0"]), has1 = has(ch["1"]), has2 = has(ch["2"]);
+    if ((has1 && has2) || (has1 && has0) || (has2 && has0)) throw Error("同时属于多个命名通道，保留原名。");
+    if (has1) return "1";
+    if (has2) return "2";
+    if (has0 || healthy.some(has)) return "0";
+    throw Error("未匹配命名通道，保留原名。");
+  }
+  // Same as the backend's NamingRule.channelGroupsForAccount: in channel `to` an
+  // account gets its bound healthy groups when moving to normal ("0") if set,
+  // otherwise the channel's own group + carried groups; groups outside stay.
+  function channelGroupsForAccount(rule, current, to, customHealthy) {
+    const healthy = Array.isArray(customHealthy) ? customHealthy.filter(id => Number.isSafeInteger(id) && id > 0) : [];
+    const owned = new Set([...Object.values(rule?.channels || {}), ...Object.values(rule?.carry || {}).flat(), ...healthy]);
+    const target = to === "0" && healthy.length ? healthy : [rule?.channels?.[to], ...(rule?.carry?.[to] || [])];
+    const next = new Set([...target, ...(current || []).filter(id => !owned.has(id))]);
     next.delete(undefined);
     return [...next].sort((a, b) => a - b);
   }
+  function channelGroups(rule, current, to) {
+    return channelGroupsForAccount(rule, current, to, null);
+  }
   // What an account's groups lack or have too much for the channel it is in;
   // null when it is in no channel or already matches.
-  function carryGap(rule, groups) {
+  function carryGap(rule, groups, customHealthy) {
     let code;
-    try { code = channelCode(rule || {}, groups); } catch { return null; }
-    const want = new Set(channelGroups(rule, groups, code)), have = new Set(groups || []);
+    try { code = channelCodeForAccount(rule || {}, groups, customHealthy); } catch { return null; }
+    const want = new Set(channelGroupsForAccount(rule, groups, code, customHealthy)), have = new Set(groups || []);
     const missing = [...want].filter(id => !have.has(id)), extra = [...have].filter(id => !want.has(id));
     return missing.length || extra.length ? {code, missing, extra} : null;
   }
   // The code an account's name carries: its kept status in status mode, else the
-  // naming channel among its groups.
+  // naming channel among its groups (honoring per-account bound healthy groups).
   function channelOf(config, account) {
     if (config?.dispatch?.enabled && config.dispatch.mode === "status") {
       if (!["0","1","2"].includes(account?.channel)) throw Error("账号状态尚未读取，保留原名。");
       return account.channel;
     }
-    return channelCode(config?.naming || {}, account?.group_ids);
+    const customHealthy = account?.id != null ? config?.account_healthy_groups?.[String(account.id)] : null;
+    return channelCodeForAccount(config?.naming || {}, account?.group_ids, customHealthy);
   }
   function generate(rule, grade, metadata, currentName) {
     const tier = aliases.get((metadata?.plan || "").toLowerCase().replace(/[\s_-]+/g,""));
@@ -139,7 +157,7 @@
     function renderCarry() {
       const mains = new Set(Object.values(rule.channels || {}));
       const head = make("div", undefined, "carry-head");
-      head.append(make("strong", "携带分组"), make("p", "通道自带的分组，比如正常通道带上全部套餐。账号换通道时整套更换：进入的通道带什么就有什么，离开的通道带的全部移除；不属于任何通道的分组不动。", "field-hint"));
+      head.append(make("strong", "默认携带分组"), make("p", "各通道默认自带的分组（如默认正常通道带上一整套业务分组）。恢复正常时：未单独绑定健康分组的账号使用这里设置的默认正常分组；已在单账号「设置」中绑定专属健康分组的账号自动恢复到自己的健康分组。", "field-hint"));
       const blocks = Object.entries(channelLabels).map(([code, name]) => {
         const picked = rule.carry?.[code] || [], box = make("details", undefined, "carry-channel"), summary = make("summary");
         box.open = opened.has(code);
@@ -176,5 +194,5 @@
     const source = make("p", "当前调度方式为「状态标记」：{通道码} 取账号状态（0 正常、1 微降智、2 降智），不需要绑定分组。", "field-hint");
     container.replaceChildren(formatLabel,...(statusMode ? [source] : [bindings,carry]),grid,preview);update();
   }
-  window.monitorNaming = {newRule,upgrade,validate,generate,editor,channelCode,channelOf,channelGroups,carryGap,emailOf,keys,tierNames,aliases};
+  window.monitorNaming = {newRule,upgrade,validate,generate,editor,channelCode,channelCodeForAccount,channelOf,channelGroups,channelGroupsForAccount,carryGap,emailOf,keys,tierNames,aliases};
 })();

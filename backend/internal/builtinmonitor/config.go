@@ -65,6 +65,9 @@ type Config struct {
 	RenewalOffIDs []int64 `json:"renewal_off_ids,omitempty"`
 	// AccountRegions: 充值地区 per account ID (display / filter only).
 	AccountRegions map[string]string `json:"account_regions,omitempty"`
+	// AccountHealthyGroups: per-account healthy group IDs restored when returning to normal channel ("0").
+	// When unset for an account, dispatch falls back to naming.channels["0"] + naming.carry["0"].
+	AccountHealthyGroups map[string][]int64 `json:"account_healthy_groups,omitempty"`
 	// RegionOptions: quick-pick 充值地区 list; null = default list.
 	RegionOptions   []string                 `json:"region_options"`
 	Policies        []Policy                 `json:"policies,omitempty"`
@@ -183,6 +186,12 @@ func parseConfig(data []byte) (Config, error) {
 		if err := c.Naming.validate(); err != nil {
 			return c, err
 		}
+	}
+	if err := validateAccountHealthyGroups(c.AccountHealthyGroups, c.Naming); err != nil {
+		return c, err
+	}
+	if len(c.AccountHealthyGroups) == 0 {
+		c.AccountHealthyGroups = nil
 	}
 	// Defaults contain legacy tests; do not mix them into a bank configuration.
 	var fields map[string]json.RawMessage
@@ -656,6 +665,57 @@ func validatePlanPriority(m map[string]int, manual []int64) error {
 			return errors.New("手动优先级账号 ID 无效或重复")
 		}
 		seen[id] = true
+	}
+	return nil
+}
+
+// healthyGroupsFor returns a defensive copy of the per-account healthy group IDs,
+// or nil when the account uses the default normal channel ("0") group set.
+func (c Config) healthyGroupsFor(id int64) []int64 {
+	if id <= 0 || len(c.AccountHealthyGroups) == 0 {
+		return nil
+	}
+	ids := c.AccountHealthyGroups[strconv.FormatInt(id, 10)]
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make([]int64, len(ids))
+	copy(out, ids)
+	return out
+}
+
+// validateAccountHealthyGroups validates and normalizes per-account bound healthy groups.
+func validateAccountHealthyGroups(m map[string][]int64, naming *NamingRule) error {
+	if len(m) > 5000 {
+		return errors.New("账号健康分组：账号过多")
+	}
+	var forbidden1, forbidden2 int64
+	if naming != nil {
+		forbidden1 = naming.Channels[channelReview]
+		forbidden2 = naming.Channels[channelDown]
+	}
+	for id, ids := range m {
+		n, err := strconv.ParseInt(id, 10, 64)
+		if err != nil || n <= 0 || strconv.FormatInt(n, 10) != id {
+			return errors.New("账号健康分组：账号 ID 无效")
+		}
+		if len(ids) == 0 {
+			delete(m, id)
+			continue
+		}
+		if len(ids) > maxCarryGroups {
+			return fmt.Errorf("账号健康分组：单个账号最多绑定 %d 个分组", maxCarryGroups)
+		}
+		norm, err := normalizeIDs(ids)
+		if err != nil {
+			return fmt.Errorf("账号健康分组：%w", err)
+		}
+		for _, gid := range norm {
+			if (forbidden1 > 0 && gid == forbidden1) || (forbidden2 > 0 && gid == forbidden2) {
+				return errors.New("账号健康分组：不能绑定微降智或降智主通道分组")
+			}
+		}
+		m[id] = norm
 	}
 	return nil
 }

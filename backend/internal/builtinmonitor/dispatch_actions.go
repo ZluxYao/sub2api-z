@@ -194,9 +194,10 @@ func (s *Service) dispatchMove(id int64, from, to, reason string, carry int) {
 	}
 	// A person changed the account meanwhile; the next directory refresh wins.
 	// In status mode the status itself is re-checked under the lock below.
+	customHealthy := c.healthyGroupsFor(id)
 	stale := current.Status != "active"
 	if !statusMode {
-		code, ok := rule.channelCode(current.GroupIDs)
+		code, ok := rule.channelCodeForAccount(current.GroupIDs, customHealthy)
 		stale = stale || !ok || code != from
 	}
 	if stale {
@@ -223,7 +224,7 @@ func (s *Service) dispatchMove(id int64, from, to, reason string, carry int) {
 			switched, switchNote = "\n调度开关："+switchText(serving), "，调度开关"+switchText(serving)
 		}
 	} else {
-		name, note, err = s.applyGroupMove(ctx, cfg.AdminKey, rule, current, to)
+		name, note, err = s.applyGroupMove(ctx, cfg.AdminKey, rule, current, to, customHealthy)
 	}
 	<-s.refreshGate
 	if err != nil {
@@ -290,10 +291,11 @@ func (s *Service) dispatchMove(id int64, from, to, reason string, carry int) {
 }
 
 // applyGroupMove (group mode) puts the account in the target channel: that
-// channel's group and the groups it carries replace the ones of the channel it
-// leaves, its other groups stay, and it is renamed in the same update.
-func (s *Service) applyGroupMove(ctx context.Context, key string, rule *NamingRule, current adminAccount, to string) (name, note string, err error) {
-	groups := rule.channelGroups(current.GroupIDs, to)
+// channel's group and the groups it carries (or the account's bound healthy groups
+// when moving to normal channel "0") replace the ones of the channel it leaves,
+// its other groups stay, and it is renamed in the same update.
+func (s *Service) applyGroupMove(ctx context.Context, key string, rule *NamingRule, current adminAccount, to string, customHealthy []int64) (name, note string, err error) {
+	groups := rule.channelGroupsForAccount(current.GroupIDs, to, customHealthy)
 	body := map[string]any{"group_ids": groups}
 	if want, nameErr := rule.generate(to, current.plan(), current.email(), current.Name); nameErr != nil {
 		note = "；" + nameErr.Error()

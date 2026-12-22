@@ -18,11 +18,12 @@ func (s *Service) setGroupChannel(id int64, to string) (*StatusChange, error) {
 	c, d, host := s.config, s.dispatch, s.host
 	cfg, rule := c.Dispatch, c.Naming
 	a, found := s.currentAccountLocked(id)
+	customHealthy := c.healthyGroupsFor(id)
 	var err error
 	switch {
 	case cfg == nil || !cfg.Enabled:
 		err = errors.New("自动调度未开启")
-	case rule == nil || rule.Channels[to] == 0:
+	case rule == nil || (rule.Channels[to] == 0 && !(to == channelNormal && len(customHealthy) > 0)):
 		err = errors.New("请先在统一命名中绑定 0、1、2 三个通道")
 	case !d.loaded || host == nil:
 		err = errors.New("自动调度状态尚未读取，请稍后重试")
@@ -36,8 +37,8 @@ func (s *Service) setGroupChannel(id int64, to string) (*StatusChange, error) {
 		return nil, err
 	}
 	serving := a.ScheduleEnabled != nil && *a.ScheduleEnabled
-	from, _ := rule.channelCode(a.GroupIDs) // empty: outside the channels
-	if from == to && sameIDs(a.GroupIDs, rule.channelGroups(a.GroupIDs, to)) {
+	from, _ := rule.channelCodeForAccount(a.GroupIDs, customHealthy) // empty: outside the channels
+	if from == to && sameIDs(a.GroupIDs, rule.channelGroupsForAccount(a.GroupIDs, to, customHealthy)) {
 		view := s.dispatchViewLocked(a, time.Now())
 		s.mu.Unlock()
 		return &StatusChange{Dispatch: view, Name: a.Name, Serving: serving, GroupIDs: a.GroupIDs}, nil
@@ -58,7 +59,7 @@ func (s *Service) setGroupChannel(id int64, to string) (*StatusChange, error) {
 		// Hold the directory gate so an in-flight refresh cannot republish old groups.
 		s.refreshGate <- struct{}{}
 		defer func() { <-s.refreshGate }()
-		return s.applyGroupMove(ctx, cfg.AdminKey, rule, current, to)
+		return s.applyGroupMove(ctx, cfg.AdminKey, rule, current, to, customHealthy)
 	}()
 	now := time.Now()
 	s.mu.Lock()
@@ -68,6 +69,9 @@ func (s *Service) setGroupChannel(id int64, to string) (*StatusChange, error) {
 		return nil, errors.New("换组失败：" + err.Error())
 	}
 	reason := "同步" + channelNames[to] + "通道的携带分组"
+	if to == channelNormal && len(customHealthy) > 0 {
+		reason = "同步账号绑定的健康分组"
+	}
 	if from != to {
 		reason = "手动移入" + channelNames[to] + "通道"
 		delete(d.demote, id)
@@ -91,7 +95,9 @@ func (s *Service) setGroupChannel(id int64, to string) (*StatusChange, error) {
 	}
 	a, _ = s.currentAccountLocked(id)
 	groups := append([]int64{}, a.GroupIDs...)
-	if carried := len(rule.Carry[to]); carried > 0 && from != to {
+	if to == channelNormal && len(customHealthy) > 0 && from != to {
+		reason += fmt.Sprintf("（恢复绑定的 %d 个健康分组）", len(customHealthy))
+	} else if carried := len(rule.Carry[to]); carried > 0 && from != to {
 		reason += fmt.Sprintf("，带上 %d 个携带分组", carried)
 	}
 	s.recordLocked(id, "human", from, to, reason+note)

@@ -4,8 +4,8 @@
 // name by the naming rule and models by the plan model list.
 (function (root) {
   const make = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
-  // Defaults match the original create dialog (concurrency 10, priority 1, rate 1, WS off, auto pause on expiry).
-  const defaults = () => ({group_ids:[], proxy_id:0, concurrency:10, priority:1, priority_by_plan:true, rate_multiplier:1, ws_mode:"off", auto_pause_on_expired:true, auto_name:true, plan_models:true, fingerprint_mode:"", fingerprint_platform:"", fingerprint_template_id:""});
+  // Defaults match sub2api-z OAuth defaults (concurrency 10, priority 1, rate 1, WS ctx_pool, auto pause on expiry).
+  const defaults = () => ({group_ids:[], proxy_id:0, concurrency:10, priority:1, priority_by_plan:true, rate_multiplier:1, ws_mode:"ctx_pool", auto_pause_on_expired:true, auto_name:true, plan_models:true, fingerprint_mode:"", fingerprint_platform:"", fingerprint_template_id:""});
   const config = c => ({...defaults(), ...(c?.add_account || {}), group_ids:[...(c?.add_account?.group_ids || [])]});
   const wsModes = {off:"关闭", ctx_pool:"上下文池", passthrough:"透传", http_bridge:"HTTP 桥接"};
   function fpRuleOf(a) {
@@ -148,6 +148,7 @@
     });
     fpWrap.append(fpSel);
     fpWrap.classList.add("add-span2");
+    fpWrap.hidden = true;
     grid.append(fpWrap);
     box.append(grid, groupPicker(groups, a.group_ids, ids => { a.group_ids = ids; commit(); }),
       checkField(a, "priority_by_plan", "优先级按套餐（「按套餐应用」里设置了该套餐的优先级时使用，否则用上面的值）", commit).label,
@@ -252,6 +253,7 @@
       root.monitorQuotaStats.regionChips(region, chips, getConfig());
       regionRow.append(regionLabel, chips);
       const fpRow = make("div", undefined, "add-fp-row"), fpLabel = make("label", "设备指纹（提前选择，授权与换票即生效）"), fpSel = make("select");
+      fpRow.hidden = true;
       fpSel.id = "add-fingerprint"; fpSel.setAttribute("aria-label", "新账号设备指纹");
       s.fpSelect = fpSel;
       for (const [v, t] of fpPresetOptions(getConfig())) fpSel.append(new Option(t, v));
@@ -320,10 +322,8 @@
         finally { s.busy = false; controls(); }
       });
       box.append(row);
-      if (!s.auth) { box.append(make("p", "请先在上方选好设备指纹和代理，再生成授权链接，用要添加的 ChatGPT 账号登录并同意。", "field-hint")); return; }
-      const authFPInfo = s.auth.fingerprint_active
-        ? `插件 OAuth2 换票已锁定指纹：${s.auth.template_name ? s.auth.template_name + " · " : ""}${s.auth.originator || "Codex"} · TLS ${s.auth.tls_profile || "rustls"}（回调 127.0.0.1:1455）`
-        : "插件 OAuth2 换票（当前设备指纹未启用，将按普通方式换票）";
+      if (!s.auth) { box.append(make("p", "请先在上方选好代理，再生成授权链接，用要添加的 ChatGPT 账号登录并同意。", "field-hint")); return; }
+      const authFPInfo = "使用 sub2api-z 原生 Codex OAuth2 通道换票（自动对齐 Linux Codex CLI 指纹与当前所选代理）。";
       const link = make("div", undefined, "reauth-link"), url = make("input"), copy = make("button", "复制"), open = make("button", "打开");
       url.readOnly = true; url.value = s.auth.auth_url; url.setAttribute("aria-label", "授权链接"); copy.type = open.type = "button";
       copy.addEventListener("click", async () => { try { await navigator.clipboard.writeText(url.value); note("授权链接已复制。"); } catch { url.select(); note("浏览器不允许复制，已选中链接，请手动复制。"); } });
@@ -343,7 +343,6 @@
       const pendingTag = s.postPending ? (s.busy ? "（保存中…）" : "（待确认）") : "";
       info.append(make("span", "套餐"), make("strong", r.planLabel),
         make("span", "充值地区"), make("strong", region + (r.region ? pendingTag : "")),
-        make("span", "设备指纹"), make("strong", fpText + (r.fpRule ? pendingTag : "")),
         make("span", "分组"), make("strong", r.account.group_ids.map(gname).join("、") || "未分组"),
         make("span", "模型"), make("strong", r.models.length ? r.models.join("、") : "不限制"), make("span", "名称"), make("strong", r.why));
       box.append(info);

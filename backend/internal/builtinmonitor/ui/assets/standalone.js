@@ -257,9 +257,9 @@
         warning:data?.warning === "missing_project_id_temporary" ? "令牌已刷新，但暂未取到 project_id，后台会自动重试。" : ""};
     }
     if (type === "account.reauth-url") {
-      // Plugin-owned PKCE OAuth2 using this account's bound device fingerprint and proxy.
+      // Native sub2api-z PKCE OAuth2 using this account's saved proxy and Linux Codex CLI transport.
       const row = accountView(await api(path), id);
-      const data = await api("/oauth/auth-url", {method:"POST", local:true, raw:true, body:{account_id:id, ...(row.proxy_id ? {proxy_id:row.proxy_id} : {})}});
+      const data = await api("/admin/openai/generate-auth-url", {method:"POST", body:{...(row.proxy_id ? {proxy_id:row.proxy_id} : {})}});
       if (typeof data?.auth_url !== "string" || typeof data?.session_id !== "string") throw Error("授权链接生成失败");
       let state = String(data.state || "");
       if (!state) { try { state = new URL(data.auth_url).searchParams.get("state") || ""; } catch {} }
@@ -268,22 +268,17 @@
         session_id: data.session_id,
         state,
         redirect_uri: data.redirect_uri || "",
-        fingerprint_active: data.fingerprint_active === true,
-        platform: data.platform || "",
-        originator: data.originator || "",
-        user_agent: data.user_agent || "",
-        tls_profile: data.tls_profile || "",
-        template_name: data.template_name || "",
+        native_oauth: true,
       };
     }
     if (type === "account.reauth") {
-      // Accepts the full callback URL or a bare code; exchanges via plugin OAuth2 with the account's fingerprint.
+      // Accepts the full callback URL or a bare code; exchanges via native sub2api-z OpenAI OAuth2 endpoint.
       let code = String(values.code || "").trim(), state = String(values.state || "");
       try { const u = new URL(code); code = u.searchParams.get("code") || ""; state = u.searchParams.get("state") || state; } catch {}
       if (!code || !values.session_id || !state) throw Error("请粘贴授权后浏览器地址栏中的完整回调地址（含 code 和 state）");
       const row = accountView(await api(path), id);
       const updated = await sensitive(async token => {
-        const t = await api("/oauth/exchange", {method:"POST", local:true, raw:true, token, body:{session_id:values.session_id, code, state, ...(row.proxy_id ? {proxy_id:row.proxy_id} : {})}});
+        const t = await api("/admin/openai/exchange-code", {method:"POST", token, body:{session_id:values.session_id, code, state, ...(row.proxy_id ? {proxy_id:row.proxy_id} : {})}});
         if (!t?.access_token) throw Error("授权码换取令牌失败");
         const credentials = {access_token:t.access_token, expires_at:t.expires_at};
         for (const k of ["refresh_token","id_token","email","chatgpt_account_id","chatgpt_user_id","organization_id","plan_type","subscription_expires_at","client_id"]) if (t[k]) credentials[k] = t[k];
@@ -817,7 +812,7 @@
   const fpBody = fp => fp && typeof fp === "object" ? {fingerprint:{mode:String(fp.mode || "inherit"), platform:String(fp.platform || ""), template_id:String(fp.template_id || "")}} : {};
   async function addAccount(type, values) {
     if (type === "account.add-url") {
-      const data = await api("/oauth/auth-url", {method:"POST", local:true, raw:true, body:{...proxyBody(values.proxy_id), ...fpBody(values.fingerprint)}});
+      const data = await api("/admin/openai/generate-auth-url", {method:"POST", body:{...proxyBody(values.proxy_id)}});
       if (typeof data?.auth_url !== "string" || typeof data?.session_id !== "string") throw Error("授权链接生成失败");
       let state = String(data.state || "");
       if (!state) { try { state = new URL(data.auth_url).searchParams.get("state") || ""; } catch {} }
@@ -826,19 +821,14 @@
         session_id: data.session_id,
         state,
         redirect_uri: data.redirect_uri || "",
-        fingerprint_active: data.fingerprint_active === true,
-        platform: data.platform || "",
-        originator: data.originator || "",
-        user_agent: data.user_agent || "",
-        tls_profile: data.tls_profile || "",
-        template_name: data.template_name || "",
+        native_oauth: true,
       };
     }
     if (type === "account.add-exchange") {
       let code = String(values.code || "").trim(), state = String(values.state || "");
       try { const u = new URL(code); code = u.searchParams.get("code") || ""; state = u.searchParams.get("state") || state; } catch {}
       if (!code || !values.session_id || !state) throw Error("请粘贴授权后浏览器地址栏中的完整回调地址（含 code 和 state）");
-      const t = await sensitive(token => api("/oauth/exchange", {method:"POST", local:true, raw:true, token, body:{session_id:values.session_id, code, state, ...proxyBody(values.proxy_id)}}));
+      const t = await sensitive(token => api("/admin/openai/exchange-code", {method:"POST", token, body:{session_id:values.session_id, code, state, ...proxyBody(values.proxy_id)}}));
       if (!t?.access_token) throw Error("授权码换取令牌失败");
       const credentials = {access_token:t.access_token, expires_at:t.expires_at};
       for (const k of tokenKeys) if (t[k]) credentials[k] = t[k];
@@ -850,11 +840,7 @@
         email: String(t.email || ""),
         plan: String(t.plan_type || ""),
         subscription: subscriptionOf({credentials}),
-        profile_bind_token: String(t.profile_bind_token || ""),
-        oauth_originator: String(t.oauth_originator || ""),
-        oauth_user_agent: String(t.oauth_user_agent || ""),
-        oauth_tls_profile: String(t.oauth_tls_profile || ""),
-        oauth_platform: String(t.oauth_platform || ""),
+        profile_bind_token: "",
       };
     }
     if (type === "account.bind-profile") {
@@ -878,7 +864,7 @@
       validateMapping(mapping);
       credentials.model_mapping = mapping;
     }
-    const extra = {...(v.extra || {}), openai_oauth_responses_websockets_v2_mode:v.ws_mode, openai_oauth_responses_websockets_v2_enabled:v.ws_mode !== "off", openai_long_context_billing_enabled:false};
+    const extra = {...(v.extra || {}), openai_oauth_responses_websockets_v2_mode:v.ws_mode, openai_oauth_responses_websockets_v2_enabled:v.ws_mode !== "off", openai_long_context_billing_enabled:false, codex_fingerprint_mode:"full", codex_experimental_fingerprint_convergence:true};
     const body = {name:v.name.trim(), platform:"openai", type:"oauth", credentials, extra, proxy_id:v.proxy_id > 0 ? v.proxy_id : null,
       concurrency:v.concurrency, priority:v.priority, rate_multiplier:v.rate_multiplier, group_ids:groupIDs(v.group_ids || []), expires_at:v.expires_at ?? null, auto_pause_on_expired:!!v.auto_pause_on_expired};
     if (v.notes?.trim()) body.notes = v.notes.trim();

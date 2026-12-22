@@ -84,7 +84,13 @@ func (s *Service) adminCall(ctx context.Context, key, method, path string, body,
 	if err != nil {
 		return err
 	}
-	req.Header.Set("x-api-key", key)
+	key = s.resolveBuiltinAdminCredential(ctx, key)
+	if strings.HasPrefix(key, "Bearer ") {
+		req.Header.Set("Authorization", key)
+		req.Header.Set("X-Admin-UI-Request", "1")
+	} else if key != "" {
+		req.Header.Set("x-api-key", key)
+	}
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

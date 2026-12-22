@@ -25,7 +25,7 @@ window.setupBulkNaming = function ({bridge, scope, rules, saveRule, onRenamed, o
       old.textContent = `#${row.id}　${row.name}`;
       try {
         if (!row.info) throw Error("官方目录未返回此账号");
-        const level = naming.channelOf({...session.config, naming:rule}, {group_ids:row.info.group_ids, channel:row.channel});
+        const level = naming.channelOf({...session.config, naming:rule}, {id:row.id, group_ids:row.info.group_ids, channel:row.channel});
         row.target = naming.generate(rule,level,row.info,row.name);
         check.checked = row.target !== row.name;
         if (check.checked) mismatches++;

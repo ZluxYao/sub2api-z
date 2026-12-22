@@ -44,8 +44,8 @@
     const email=input("","供应商登录邮箱","email"),password=input("","只用于登录","password"),code=input("","开启两步验证时填写");
     const interval=input(previous?.interval??10,"5–1440","number"),upRate=input(previous?.up_rate||"","自动读取","number");
     const localRate=input(previous?.local_rate||"",ctx.native?.rate?"自动 · "+ctx.native.rate:"自动读取","number");
-    const hasAdmin=!!ctx.getConfig().dispatch?.admin_key;
-    const admin=input("",hasAdmin?"已复用本地管理员 Key":"用于读取收入和管理分流","password");
+    const hasAdmin=true;
+    const admin=input("","已使用内置管理员通道（无需填写）","password");
     let paused=!!previous?.paused;
     const login=wrap("sp-section"),config=wrap("sp-section"),channels=wrap("sp-section");
     const title=wrap("sp-line");
@@ -157,7 +157,9 @@
     const showRules=()=>rules.replaceChildren(breakerRules({error_limit:errorLimit.valueAsNumber||20,cache_floor:cacheFloor.valueAsNumber||0,recover:recoverRounds.valueAsNumber||3}));
     for(const el of [errorLimit,cacheFloor,recoverRounds])el.addEventListener("input",showRules);
     showRules();
-    config.append(wrap("sp-form",field("供应商名称",name),field("同步间隔（分钟）",interval),field("本地管理员 Key",admin)),
+    const adminField=field("本地管理员 Key",admin);
+    adminField.hidden=true;
+    config.append(wrap("sp-form",field("供应商名称",name),field("同步间隔（分钟）",interval),adminField),
       wrap("sp-form",field("上游充值倍率",upRate),field("本地充值倍率",localRate)),
       hint("充值倍率指每 1 元到账的美元额度，留空自动读取，用于折算成本和毛利。"),
       wrap("sp-subhead",e("h3","熔断")),
