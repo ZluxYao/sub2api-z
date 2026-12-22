@@ -779,3 +779,32 @@ func monitorNullTimePtr(v sql.NullTime) *time.Time {
 	t := v.Time
 	return &t
 }
+
+func (r *accountMonitorRepository) LoadBuiltinConfigEncrypted(ctx context.Context, pluginKey string) (string, bool, error) {
+	if r == nil || r.db == nil {
+		return "", false, nil
+	}
+	var raw string
+	err := r.db.QueryRowContext(ctx, `SELECT config_encrypted FROM account_monitor_builtin_config WHERE plugin_key = $1`, pluginKey).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return raw, true, nil
+}
+
+func (r *accountMonitorRepository) SaveBuiltinConfigEncrypted(ctx context.Context, pluginKey, ciphertext string) error {
+	if r == nil || r.db == nil {
+		return nil
+	}
+	_, err := r.db.ExecContext(ctx, `
+		INSERT INTO account_monitor_builtin_config (plugin_key, config_encrypted, updated_at)
+		VALUES ($1, $2, NOW())
+		ON CONFLICT (plugin_key) DO UPDATE
+		SET config_encrypted = EXCLUDED.config_encrypted,
+		    updated_at = NOW()
+	`, pluginKey, ciphertext)
+	return err
+}

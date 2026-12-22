@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"math/rand"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -55,6 +56,8 @@ type AccountMonitorRepository interface {
 	ListMonitorableAccounts(ctx context.Context, platform string) ([]MonitorLiveAccount, error)
 	ListPlatformGroups(ctx context.Context, platform string) ([]AccountMonitorGroupOption, error)
 	CountRecent503ByAccount(ctx context.Context, since time.Time) (map[int64]int64, error)
+	LoadBuiltinConfigEncrypted(ctx context.Context, pluginKey string) (string, bool, error)
+	SaveBuiltinConfigEncrypted(ctx context.Context, pluginKey, ciphertext string) error
 }
 
 type AccountMonitorService struct {
@@ -63,6 +66,7 @@ type AccountMonitorService struct {
 	probeRunner      MonitorProbeRunner
 	lifecycleService *AccountLifecycleService
 	legacySource     LegacyPluginDataSource
+	builtin          *BuiltinAccountMonitorService
 
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -98,11 +102,29 @@ func (s *AccountMonitorService) SetLegacyPluginSource(src LegacyPluginDataSource
 	}
 }
 
+// SetBuiltinMonitor attaches the native in-process account-monitor engine and UI handler.
+func (s *AccountMonitorService) SetBuiltinMonitor(b *BuiltinAccountMonitorService) {
+	if s != nil {
+		s.builtin = b
+	}
+}
+
+// BuiltinHandler returns the HTTP handler serving /account-monitor/ and /account-monitor/api/*.
+func (s *AccountMonitorService) BuiltinHandler() http.Handler {
+	if s == nil || s.builtin == nil {
+		return http.NotFoundHandler()
+	}
+	return s.builtin.Handler()
+}
+
 func (s *AccountMonitorService) Start() {
 	if s == nil || s.repo == nil {
 		return
 	}
 	s.startOnce.Do(func() {
+		if s.builtin != nil {
+			s.builtin.Start()
+		}
 		s.wg.Add(1)
 		go s.runSchedulerLoop()
 	})
@@ -113,6 +135,9 @@ func (s *AccountMonitorService) Stop() {
 		return
 	}
 	s.stopOnce.Do(func() {
+		if s.builtin != nil {
+			s.builtin.Stop()
+		}
 		s.cancel()
 		s.wg.Wait()
 	})

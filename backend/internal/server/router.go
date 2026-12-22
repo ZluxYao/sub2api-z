@@ -118,6 +118,12 @@ func registerRoutes(
 	// 通用路由（健康检查、状态等）
 	routes.RegisterCommonRoutes(r)
 
+	// sub2api-z: 原生内置账号检测独立页面与接口（零独立进程，零 OpenResty 反代配置）
+	if h != nil && h.Admin != nil && h.Admin.AccountMonitor != nil {
+		r.Any("/account-monitor", h.Admin.AccountMonitor.ServeBuiltinHTTP)
+		r.Any("/account-monitor/*filepath", h.Admin.AccountMonitor.ServeBuiltinHTTP)
+	}
+
 	// API v1
 	v1 := r.Group("/api/v1")
 

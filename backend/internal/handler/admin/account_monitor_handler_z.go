@@ -376,3 +376,13 @@ func (h *AccountMonitorHandler) ImportFromLegacyPlugin(c *gin.Context) {
 	}
 	response.Success(c, result)
 }
+
+// ServeBuiltinHTTP serves the native built-in /account-monitor/ UI and /account-monitor/api/* endpoints.
+func (h *AccountMonitorHandler) ServeBuiltinHTTP(c *gin.Context) {
+	if h == nil || h.monitorService == nil {
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+		return
+	}
+	c.Header("X-Frame-Options", "SAMEORIGIN")
+	h.monitorService.BuiltinHandler().ServeHTTP(c.Writer, c.Request)
+}

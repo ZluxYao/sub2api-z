@@ -183,7 +183,7 @@ export default {
     subscriptions: '订阅管理',
     accounts: '账号管理',
     accountLifecycle: '账号生命周期',
-    accountMonitor: '降智监控',
+    accountMonitor: '账号检测',
     plugins: '插件管理',
     proxies: 'IP管理',
     redeemCodes: '兑换码',

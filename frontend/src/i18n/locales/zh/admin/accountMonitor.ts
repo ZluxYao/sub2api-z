@@ -1,7 +1,7 @@
 export default {
   accountMonitor: {
-    title: '降智监控',
-    description: '独立智商检测与「健康分组 + 微降智/降智」三规则自动调度（不修改原版账号管理）',
+    title: '账号检测',
+    description: '内置完整账号检测、智商色条、额度统计、自动调度、供应商与 503 统计（独立页面，不修改原版账号管理）',
     dispatchModes: {
       off: '关闭（仅手动检测）',
       shadow: '影子模式（仅检测与模拟记录，不挪组）',

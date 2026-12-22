@@ -90,6 +90,12 @@ func (r *handlerTestMonitorRepo) ListPlatformGroups(context.Context, string) ([]
 func (r *handlerTestMonitorRepo) CountRecent503ByAccount(context.Context, time.Time) (map[int64]int64, error) {
 	return map[int64]int64{}, nil
 }
+func (r *handlerTestMonitorRepo) LoadBuiltinConfigEncrypted(context.Context, string) (string, bool, error) {
+	return "", false, nil
+}
+func (r *handlerTestMonitorRepo) SaveBuiltinConfigEncrypted(context.Context, string, string) error {
+	return nil
+}
 
 func TestAccountMonitorHandlerEndpoints(t *testing.T) {
 	gin.SetMode(gin.TestMode)

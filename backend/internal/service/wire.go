@@ -500,7 +500,7 @@ func ProvideAccountLifecycleService(
 	return svc
 }
 
-// sub2api-z: ProvideAccountMonitorService 构造并启动原生账号智商检测与三规则调度服务。
+// sub2api-z: ProvideAccountMonitorService 构造并启动原生账号智商检测与内置 account-monitor 服务。
 func ProvideAccountMonitorService(
 	repo AccountMonitorRepository,
 	accountRepo AccountRepository,
@@ -509,10 +509,12 @@ func ProvideAccountMonitorService(
 	openAITokenProvider *OpenAITokenProvider,
 	lifecycleService *AccountLifecycleService,
 	pluginManager *PluginManager,
+	cfg *config.Config,
 ) *AccountMonitorService {
 	runner := newNativeAccountMonitorProbeRunner(accountRepo, httpUpstream, openAIGateway, openAITokenProvider)
 	svc := NewAccountMonitorService(repo, accountRepo, runner, lifecycleService)
 	svc.SetLegacyPluginSource(pluginManager)
+	svc.SetBuiltinMonitor(NewBuiltinAccountMonitorService(repo, pluginManager, lifecycleService, cfg))
 	svc.Start()
 	return svc
 }

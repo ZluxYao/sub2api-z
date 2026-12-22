@@ -26,4 +26,12 @@ func TestAccountMonitorMigrationPresentAndSeeded(t *testing.T) {
 			t.Fatalf("expected migration 256 to contain %q", want)
 		}
 	}
+
+	builtinRaw, err := FS.ReadFile("257_builtin_account_monitor.sql")
+	if err != nil {
+		t.Fatalf("read 257_builtin_account_monitor.sql: %v", err)
+	}
+	if !strings.Contains(string(builtinRaw), "CREATE TABLE IF NOT EXISTS account_monitor_builtin_config") {
+		t.Fatalf("expected migration 257 to create account_monitor_builtin_config")
+	}
 }

@@ -4,6 +4,45 @@
 
 ---
 
+## 2026-12-22 · v0.2.31-z.7 原生内置完整 `account-monitor`（v0.5.113）引擎与原版独立界面（Z-07）
+
+- **需求**：用户实测 `v0.2.31-z.6` 简化版监控页面后，明确要求直接把现有 `sub2api/plugins/account-monitor`（v0.5.113）的**完全相同界面与全部功能**原生搬进 `sub2api-z`，作为独立页面运行（不修改原版 `AccountsView.vue`），保留付费/正常/降智/额度汇总、5h/7d 进度条、30 轮每题独立色条、状态时长时间线、连续正常、首字统计、添加账号、批量改名、按套餐应用、供应商+融合调度+真实利润+模型对比、503 统计、插件日志、全屏与独立打开等全部能力。
+- **具体改动与涉及文件**：
+  - **完整引擎与原版 UI 原生迁入**：
+    - 新增 `backend/internal/builtinmonitor/`（原样迁入 `sub2api/plugins/account-monitor/internal/monitor/` 的 60 个生产 Go 文件 + 完整 `ui/` 静态资源并由 `assets.go` 嵌入单二进制，改包名为 `builtinmonitor` 并复用宿主 `pkg/pluginapi/v1`）；
+    - 新增 `backend/internal/builtinmonitor/builtin_runtime_z.go` 并微调 `service.go` / `manual.go` / `rounds.go` / `web.go` / `ui/assets/standalone.js`：
+      - 新增内置模式直连接口 `/account-monitor/api/{config,status,test,binding}`，解除前端对 `/admin/plugins` 的依赖，即使停用/卸载外部 `.s2plugin` 也能完整运行；
+      - `verifyAdmin` 在内置模式下校验管理员会话并支持自定义服务监听端口；`web.go` 显式输出 `X-Frame-Options: SAMEORIGIN` 允许同源嵌入；
+      - 自动冲突保护：检测到旧插件 `local.account-monitor` 仍在运行时，内置版只读加载界面与历史数据、暂缓启动重复定时循环并在顶部给出提示；在「插件管理」停用旧插件后 10 秒内自动接管全部后台定时检测、自动调度、供应商与 503 统计。
+  - **进程内宿主桥接、独立加密配置与账号生命周期联动**：
+    - 新增迁移 `backend/migrations/257_builtin_account_monitor.sql`（独立表 `account_monitor_builtin_config`）；
+    - 扩展 `backend/internal/service/plugin_manager_legacy_export_z.go`（零修改官方 `plugin_manager.go`）：提供进程内 `inProcessHostServiceClient` 直连宿主 `pluginHostServiceServer`（复用 `plugin:kv:v1:local.account-monitor:*` 全部既有 Redis KV 数据，实现历史/色条/时间线/供应商/503/指纹零迁移无缝继承）；
+    - 新增 `backend/internal/service/builtin_account_monitor_service_z.go` 及单测 `builtin_account_monitor_service_z_test.go`：首次启动自动只读继承 `sub2api_plugin_installations` 中旧插件配置并加密落库；每轮检测完成与周期同步自动写入 `account_monitor_runs`、`account_monitor_account_state` 与 `account_lifecycle_events`（`degradation_changed`），确保「账号生命周期」页面持续展示实时与历史降智情况；
+    - 最小侵入挂载：`backend/internal/web/embed_on.go`（放行 `/account-monitor` 与 `/account-monitor/` 不走 Vue SPA 回退）、`backend/internal/server/router.go`（直接挂载 `/account-monitor` 与 `/account-monitor/*filepath`，不再需要 `127.0.0.1:17731` 或额外 OpenResty 反代）、`backend/internal/handler/admin/account_monitor_handler_z.go`（`ServeBuiltinHTTP`）、`backend/internal/service/{account_monitor_service_z,wire}.go` 与 `backend/cmd/server/wire_gen.go`。
+  - **前端独立菜单承载**：
+    - 更新 `frontend/src/views/admin/AccountMonitorView.vue` 与单测 `AccountMonitorView.spec.ts`：侧边栏「账号检测」（`/admin/account-monitor`）全高无边框同源嵌入 `/account-monitor/`（共享管理员登录态，支持页内「全屏」与「独立打开」新窗口访问 `/account-monitor/`）；同步调整中文导航标题 `nav.accountMonitor` 为「账号检测」。
+  - **版本与交接文档**：`backend/cmd/server/VERSION` 递增至 `0.2.31-z.7`；同步更新 `docs/z/{PROJECT,TASKS,DEVELOPMENT_LOG}.md`。
+- **验证方法与结果**（本机自动化测试、静态检查与前后端一体构建）：
+  - 后端测试与静态检查：
+    - `go test -tags unit -count=1 ./migrations/... ./internal/builtinmonitor/... ./internal/handler/admin/... ./internal/web/...`：**全部通过**（含 `257_builtin_account_monitor.sql` 校验）；
+    - `go test -tags unit -count=1 -run "TestProvide" ./cmd/server/...`：**通过**；
+    - `go test -tags unit -count=1 -run "TestBuiltinAccountMonitorHandlerAndLifecycleSync|TestEvaluateMonitorAnswer|TestGradeMonitorRound|TestComputeMonitorTargetGroups|TestAccountMonitorService|TestLegacyPluginPreviewAndIdempotentImport|AccountLifecycle" ./internal/service/...`：**全部通过**（验证 `/account-monitor/` HTML、`X-Frame-Options: SAMEORIGIN`、`standalone.js`/`defaults.js`、检测轮次写入与生命周期事件同步）；
+    - `go vet ./internal/builtinmonitor/... ./migrations/... ./internal/repository/... ./internal/service/... ./internal/handler/... ./internal/server/... ./internal/web/... ./cmd/server/...`：**通过（0 警告）**；
+    - `go build -tags embed -o /dev/null ./cmd/server`：**前后端一体编译通过**（单二进制同时嵌入 Vue 前端与原版 `account-monitor` 全部界面资源）。
+  - 前端校验、单测与构建：
+    - `pnpm run check:i18n`：**3/3 通过**；
+    - `pnpm exec vitest run src/views/admin/__tests__/AccountMonitorView.spec.ts src/views/admin/__tests__/AccountLifecycleView.spec.ts src/components/account/__tests__/AccountLifecycleDetailModal.spec.ts`：**3 文件 5/5 通过（0 警告）**；
+    - `pnpm run build`（`check:i18n && vue-tsc -b && vite build`）：**通过**。
+  - 本机浏览器模拟数据联调：
+    - 使用真实 `builtinmonitor` + 嵌入式前端 + `SecurityHeaders` 中间件在本机 `127.0.0.1:18080` 拉起临时模拟服务，经 `/login` 模拟登录进入 `/admin/account-monitor`（由用户在浏览器中直接查看确认嵌入页正常加载），验证完毕后已清理临时验证文件。
+- **已知限制与未验证项**：
+  - 尚未在真实线上服务器（含真实 PostgreSQL/Redis 与旧插件 `0.5.113` 实例）启动 `v0.2.31-z.7` 实测真实历史数据承接、停用旧插件自动接管及全部线上操作弹窗；
+  - 若服务器上原 Nginx/OpenResty 仍有把 `/account-monitor/` 反代到 `127.0.0.1:17731` 的独立 `location` 规则，停用旧插件后需删除或注释该 `location`（改由主站默认反代直达 `sub2api-z` 的 `8080` 端口），否则反代仍会去连已关闭的 `17731` 端口。
+- **版本与交付物**：
+  - `main-z` 分支已完成 `0.2.31-z.7` 提交并推送至 `origin/main-z` 及发布标签 `v0.2.31-z.7`（由 GitHub Actions 自动构建发布多架构二进制与 Docker 镜像）。
+
+---
+
 ## 2026-12-22 · v0.2.31-z.6 原生降智监控与「健康分组 + 微降智/降智」三规则自动调度（Z-06 / Phase 2）
 
 - **需求**：将独立插件 `account-monitor` 的核心降智检测与自动分组调度能力原生移植到 `sub2api-z` 独立页面与独立数据表（**零修改原版 `AccountsView.vue` 及官方表**），并采用更直观零黑盒的「全局 2 分组槽 + 单号健康分组」三规则模型：

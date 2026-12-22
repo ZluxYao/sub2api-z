@@ -229,6 +229,12 @@ func (r *stubMonitorRepo) ListPlatformGroups(context.Context, string) ([]Account
 func (r *stubMonitorRepo) CountRecent503ByAccount(context.Context, time.Time) (map[int64]int64, error) {
 	return map[int64]int64{}, nil
 }
+func (r *stubMonitorRepo) LoadBuiltinConfigEncrypted(context.Context, string) (string, bool, error) {
+	return "", false, nil
+}
+func (r *stubMonitorRepo) SaveBuiltinConfigEncrypted(context.Context, string, string) error {
+	return nil
+}
 
 type stubMonitorAccountRepo struct {
 	AccountRepository

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>账号检测</title><link rel="stylesheet" href="assets/styles.css"></head>
+<body>
+<main class="page">
+ <header class="page-heading"><div class="heading-title"><span class="app-icon" aria-hidden="true">✓</span><h1>账号检测</h1><span id="account-count" class="count">0</span></div><div id="quota-stats" class="qs-strip" hidden></div><div class="connection"><span id="connection-dot" class="dot"></span><span id="connection">正在连接</span><span class="divider"></span><span id="refreshed">等待账号目录</span></div></header>
+ <div class="filter-bar"><div class="filters"><div class="search-box"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input id="search" type="search" placeholder="搜索账号名称或 ID…" aria-label="搜索账号"></div><select id="group-filter" aria-label="查看分组"><option value="all">全部分组</option></select><select id="status-filter" aria-label="筛选结果"><option value="all">全部结果</option><option value="pass">全部正常</option><option value="wrong">存在降智</option><option value="wobble">仅有波动</option><option value="limited">限流</option><option value="error">错误 / 超时</option><option value="pending">待检测</option></select><select id="scope-filter" aria-label="筛选检测范围或订阅标记"><option value="all">全部账号</option><option value="included">已分配策略</option><option value="excluded">未分配策略</option><optgroup label="订阅标记"><option value="renew">继续订阅</option><option value="cancel">取消订阅</option></optgroup></select><select id="region-filter" aria-label="筛选充值地区" hidden><option value="all">全部地区</option></select><select id="fingerprint-filter" aria-label="筛选设备指纹" hidden><option value="all">全部指纹</option></select><div id="paid-filters" role="group" aria-label="付费账号快捷筛选" hidden><span>付费</span><button type="button" id="ready-filter" aria-pressed="false">可升级</button><button type="button" id="watch-filter" aria-pressed="false">观察中</button><button type="button" id="expiry-filter" aria-pressed="false">快到期</button><button type="button" id="edit-filter-days" aria-haspopup="dialog" aria-controls="filter-days-dialog">设置天数</button></div></div><div class="toolbar-actions"><button id="refresh" class="icon-button" title="刷新检测状态" aria-label="刷新检测状态"><svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5M5 8a7 7 0 0 1 12-3l3 7M4 12l3 7a7 7 0 0 0 12-3"/></svg></button><button id="auto-refresh" aria-pressed="true" class="subtle-button">自动刷新：5s</button><button id="quick-add" hidden title="授权并添加 OpenAI OAuth 账号，自动命名和设置模型">添加账号</button><button id="quick-rename" hidden title="按统一命名规则预览并批量改名">批量改名</button><button id="quick-plan" hidden title="按套餐应用模型白名单和优先级">按套餐应用</button><button id="open-suppliers" hidden>供应商</button><button id="open-stats" hidden>503 统计</button><button id="open-diag" hidden>插件日志</button><button id="open-settings"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 17h16M9 4v6M15 14v6"/></svg>检测设置</button><button id="run" class="primary"><svg viewBox="0 0 24 24"><path d="m8 5 11 7-11 7Z"/></svg><span>立即检测</span></button></div></div>
+ <div id="notice" role="status" class="notice" hidden></div>
+ <section class="table-card" aria-label="账号检测结果"><div class="scope-bar"><div class="scope-summary"><span class="dot green"></span><span>策略覆盖 <strong id="selected-count">0</strong> 个账号</span><span id="schedule-summary" class="muted">定时未开启</span><div id="concurrency-summary" class="conc-summary" hidden><select id="concurrency-group" aria-label="并发统计分组"><option value="follow">跟随列表分组</option></select><span id="concurrency-scope" class="conc-scope"></span><select id="concurrency-mode" aria-label="并发统计口径"><option value="available">可用并发</option><option value="total">总并发</option></select><span id="concurrency-total" class="conc-total" role="status"></span><span id="concurrency-note" class="conc-note"></span></div><span id="progress" class="progress-text"></span><button id="dispatch-summary" type="button" class="dispatch-pill" hidden></button></div><button id="edit-scope" class="text-button">通道策略 <span aria-hidden="true">→</span></button></div>
+ <div class="table-wrap" tabindex="0" aria-label="账号结果表格，可横向滚动"><table><thead><tr id="columns"><th class="name-column">账号名称</th><th>账号 ID</th><th>平台 / 类型</th><th>账号状态</th><th>分组</th><th>检测范围</th><th>智商检测</th><th>最近使用</th><th>操作</th></tr></thead><tbody id="rows"></tbody></table><div id="empty" class="empty"><span class="empty-icon">⌕</span><h2>正在读取账号</h2><p>启用插件后，账号和分组会自动同步。</p></div></div>
+ <div class="table-bottom"><div class="legend"><span><i class="pass"></i>正常</span><span><i class="wrong"></i>判定题答错</span><span><i class="wrong soft"></i>观察题答错</span><span><i class="limited"></i>限流</span><span><i class="error"></i>错误 / 超时</span><span><i class="skipped"></i>跳过</span><span><i class="gap"></i>该轮未测</span></div><span>最近 30 轮 · 左新右旧 · 同一列为同一轮检测 · 点击查看回答</span></div></section>
+ <footer class="pagination"><span id="result-count">共 0 个账号</span><div class="pagination-controls"><label>每页 <select id="page-size" aria-label="每页账号数"><option>10</option><option selected>20</option><option>50</option><option>100</option></select></label><button id="previous" aria-label="上一页">‹</button><span id="page-number">1 / 1</span><button id="next" aria-label="下一页">›</button></div></footer>
+</main>
+<dialog id="delete-account-dialog" aria-labelledby="delete-account-title">
+ <div class="dialog-head"><h2 id="delete-account-title">删除账号</h2></div>
+ <div class="dialog-scroll">
+  <p id="delete-warning">将从原版 sub2api 删除以下账号，同时移除分组绑定、定时测试计划和插件中的单账号设置。此操作无法撤销。</p>
+  <div id="delete-scope" aria-live="polite"></div>
+  <p id="delete-error" role="alert"></p>
+ </div>
+ <div class="dialog-footer">
+  <button type="button" id="delete-cancel" autofocus>取消</button>
+  <button type="button" id="delete-confirm" disabled>确认删除</button>
+ </div>
+</dialog>
+<dialog id="filter-days-dialog" aria-labelledby="filter-days-title">
+ <form id="filter-days-form" novalidate>
+  <div class="dialog-head"><h2 id="filter-days-title">付费账号筛选天数</h2><button type="button" id="close-filter-days" class="icon-button close-button" aria-label="关闭筛选天数设置">×</button></div>
+  <div class="dialog-scroll">
+   <label for="upgrade-days">连续正常天数</label>
+   <div class="input-unit"><input type="number" id="upgrade-days" min="1" max="3650" step="1" inputmode="numeric" required aria-describedby="upgrade-days-hint"><span>天</span></div>
+   <p class="field-hint" id="upgrade-days-hint"></p>
+   <label for="expiry-days">快到期提醒</label>
+   <div class="input-unit"><input type="number" id="expiry-days" min="1" max="3650" step="1" inputmode="numeric" required aria-describedby="expiry-days-hint"><span>天</span></div>
+   <p class="field-hint" id="expiry-days-hint"></p>
+   <p id="filter-days-error" role="alert" class="danger-text" hidden></p>
+  </div>
+  <div class="dialog-footer"><button type="button" class="text-button" id="reset-filter-days">恢复默认</button><div><button type="button" id="cancel-filter-days">取消</button><button type="submit" class="primary" id="save-filter-days">保存并完成</button></div></div>
+ </form>
+</dialog>
+<dialog id="settings-dialog" aria-labelledby="settings-title">
+ <div class="dialog-head"><div><h2 id="settings-title">检测设置</h2><p>通道选策略，账号默认跟随通道。</p></div><button id="close-settings" class="icon-button close-button" aria-label="关闭设置">×</button></div>
+ <nav class="tabs" role="tablist" aria-label="设置分类"><button id="tab-scope" role="tab" aria-controls="panel-scope" aria-selected="true" data-tab="scope">通道策略</button><button id="tab-policies" role="tab" aria-controls="panel-policies" aria-selected="false" tabindex="-1" data-tab="policies">策略库</button><button id="tab-tests" role="tab" aria-controls="panel-tests" aria-selected="false" tabindex="-1" data-tab="tests">题库</button><button id="tab-manual" role="tab" aria-controls="panel-manual" aria-selected="false" tabindex="-1" data-tab="manual">手动测试</button><button id="tab-naming" role="tab" aria-controls="panel-naming" aria-selected="false" tabindex="-1" data-tab="naming">统一命名</button><button id="tab-planmodels" role="tab" aria-controls="panel-planmodels" aria-selected="false" tabindex="-1" data-tab="planmodels">批量设置</button><button id="tab-context503" role="tab" aria-controls="panel-context503" aria-selected="false" tabindex="-1" data-tab="context503">请求内容</button><button id="tab-fingerprint" role="tab" aria-controls="panel-fingerprint" aria-selected="false" tabindex="-1" data-tab="fingerprint">请求指纹</button><button id="tab-dispatch" role="tab" aria-controls="panel-dispatch" aria-selected="false" tabindex="-1" data-tab="dispatch">自动调度</button></nav>
+ <form id="settings" novalidate><div class="dialog-scroll">
+ <section id="panel-scope" role="tabpanel" aria-labelledby="tab-scope"><div class="section-heading"><div><h3>通道策略</h3><p id="scope-intro">为通道分配检测策略。定时在策略库设置。</p></div></div><div id="policy-default"></div><input id="channel-search" type="search" aria-label="搜索通道" placeholder="搜索通道名称或 ID"><div id="groups" class="channel-list"></div><p id="group-directory-hint" class="field-hint"></p><p id="scope-order" class="field-hint">账号属于多个通道时，优先级较小的先用；相同时按通道 ID。账号可在自己的设置中指定策略。</p></section>
+ <section id="panel-policies" role="tabpanel" aria-labelledby="tab-policies" hidden><div class="section-heading"><div><h3>策略库</h3><p>在这里设置模型、题目和定时。账号显示「未分配」时，可直接从题库手动检测。</p></div></div><div id="policy-list"></div></section>
+ <section id="panel-tests" role="tabpanel" aria-labelledby="tab-tests" hidden><div class="section-heading"><div><h3>题库</h3><p>拖动题目右侧手柄排序。手动和定时检测都从上往下执行已选题目。</p></div></div><div id="test-cases"></div></section>
+ <section id="panel-manual" role="tabpanel" aria-labelledby="tab-manual" hidden><div class="section-heading"><div><h3>手动测试</h3><p>不同账号独立执行，同一账号的题目依次完成。</p></div></div><label class="manual-concurrency-field">同时运行的账号数<input id="manual-concurrency" type="number" min="1" max="100" step="1" aria-describedby="manual-concurrency-hint"></label><p id="manual-concurrency-hint" class="field-hint"></p><p class="field-hint">超过上限按提交顺序排队；同一账号与自动检测轮流执行。自动检测不占用此上限。降低上限后，已开始的测试继续完成。</p></section>
+ <section id="panel-naming" role="tabpanel" aria-labelledby="tab-naming" hidden><div class="section-heading"><div><h3>统一命名规则</h3><p>按当前列表筛选批量应用，也可在账号设置中单独命名。</p></div></div><div id="naming-rule"></div><button type="button" id="query-names">查询不匹配</button> <button type="button" id="bulk-open">预览批量改名</button></section>
+ <section id="panel-planmodels" role="tabpanel" aria-labelledby="tab-planmodels" hidden><div id="plan-models-editor"></div></section>
+ <section id="panel-context503" role="tabpanel" aria-labelledby="tab-context503" hidden><div id="context503-editor"></div></section>
+ <section id="panel-fingerprint" role="tabpanel" aria-labelledby="tab-fingerprint" hidden><div id="fingerprint-editor"></div></section>
+ <section id="panel-dispatch" role="tabpanel" aria-labelledby="tab-dispatch" hidden><div id="dispatch-editor"></div></section>
+ </div></form><div id="settings-error" class="form-error" role="alert" hidden></div><div class="dialog-footer"><span id="draft-status" class="muted">修改仅在保存后生效</span><div><button id="cancel-settings">取消</button><button id="save" class="primary">保存并完成</button></div></div>
+</dialog>
+<dialog id="bulk-dialog" aria-labelledby="bulk-title"><div class="dialog-head"><div><h2 id="bulk-title">批量改名</h2><p id="bulk-scope"></p></div><button id="bulk-close" class="icon-button close-button" aria-label="关闭批量改名">×</button></div>
+ <div class="dialog-scroll"><div id="bulk-list"></div></div>
+ <div class="dialog-footer"><span id="bulk-status" role="status" class="muted"></span><button id="bulk-apply" class="primary">保存规则并应用</button></div></dialog>
+<dialog id="plan-dialog" aria-labelledby="plan-title"><div class="dialog-head"><div><h2 id="plan-title">按套餐应用</h2><p id="plan-scope"></p></div><button id="plan-close" class="icon-button close-button" aria-label="关闭按套餐应用预览">×</button></div>
+ <div id="plan-prio" class="plan-prio"></div>
+ <div id="plan-conflicts" hidden>
+  <div><strong id="plan-conflict-title"></strong><p id="plan-conflict-hint"></p></div>
+  <button id="plan-conflict-action" type="button" aria-describedby="plan-conflict-hint">改用白名单</button>
+ </div>
+ <div class="dialog-scroll"><div id="plan-list"></div></div>
+ <div class="dialog-footer"><button id="plan-selection" type="button" class="text-button" hidden>取消全选</button><span id="plan-status" role="status" class="muted"></span><button id="plan-apply" class="primary">保存模型设置并应用</button></div></dialog>
+<dialog id="ws-dialog" aria-labelledby="ws-title"><div class="dialog-head"><div><h2 id="ws-title">批量修改 WS mode</h2><p id="ws-scope"></p></div><button id="ws-close" class="icon-button close-button" aria-label="关闭批量 WS mode">×</button></div>
+ <div class="ws-controls"><label>改为<select id="ws-target" aria-label="目标 WS mode"><option value="off">关闭（off）</option><option value="ctx_pool">上下文池（ctx_pool）</option><option value="passthrough">透传（passthrough）</option><option value="http_bridge">HTTP 桥接（http_bridge）</option></select></label><label>范围<select id="ws-range" aria-label="账号范围"><option value="filter">主页面当前筛选的账号</option><option value="all">全部 OpenAI OAuth 账号</option></select></label><button id="ws-all" type="button" class="text-button">全选需修改</button><button id="ws-none" type="button" class="text-button">全不选</button></div>
+ <div class="dialog-scroll"><div id="ws-list"></div></div>
+ <div class="dialog-footer"><span id="ws-status" role="status" class="muted"></span><button id="ws-apply" class="primary">应用</button></div></dialog>
+<dialog id="account-dialog" aria-labelledby="account-title">
+ <div class="dialog-head"><div><h2 id="account-title">账号设置</h2><p id="account-subtitle"></p></div><button id="close-account" class="icon-button close-button" aria-label="关闭账号设置">×</button></div>
+ <div class="dialog-scroll account-details">
+  <section class="account-basic"><label>账号名称<input id="account-name" aria-label="账号名称" maxlength="200"></label><label id="naming-account-label">按统一规则命名<select id="naming-grade"><option value="auto">改分组时自动命名</option><option value="">保持当前名称</option><option value="channel">立即按所属通道生成</option></select></label><p id="naming-feedback" class="field-hint" aria-live="polite"></p><div class="section-heading"><div><h3>参与调度</h3><p id="account-status-detail">与官方账号管理同步</p></div><button id="account-schedule" type="button" role="switch" aria-checked="false" aria-label="当前账号参与调度" class="account-switch"><span></span></button></div></section>
+  <section id="account-sched-section" hidden><h3>调度参数</h3><div class="sched-grid"><label>并发<input id="account-concurrency" type="number" min="1" max="10000" step="1" aria-label="并发"></label><label>负载因子<input id="account-load-factor" type="number" min="1" max="10000" step="1" aria-label="负载因子"></label><label>优先级<input id="account-priority" type="number" min="1" max="100000" step="1" aria-label="优先级"></label><label>费率倍数<input id="account-rate" type="number" min="0" max="1000" step="0.001" aria-label="费率倍数"></label></div><p class="field-hint">与原版编辑账号相同：负载因子留空跟随并发；优先级数字越小越优先。随「保存并完成」写入原版账号。</p></section>
+  <section><label>充值地区<input id="account-region" maxlength="20" placeholder="如 菲区、智利（留空表示未设置）" aria-label="充值地区"></label><div id="account-region-chips" class="region-chips" role="group" aria-label="常用地区"></div><p class="field-hint">只在本插件记录，用于账号表显示、按地区筛选和顶部统计，不改原版账号。快捷选项在「检测设置 → 批量设置 → 充值地区选项」增删。</p></section>
+  <section id="account-status-section" hidden><label><span id="account-status-title">账号状态</span><select id="account-status" aria-label="账号状态"><option value="" hidden disabled>未归入通道</option><option value="0">正常</option><option value="1">微降智</option><option value="2">降智</option></select></label><p id="account-status-hint" class="field-hint" aria-live="polite"></p></section>
+  <section><label>检测策略<select id="account-policy" aria-label="账号检测策略"></select></label><p id="account-policy-hint" class="field-hint"></p></section>
+  <section id="account-dispatch-section" hidden><label>自动调度<select id="account-dispatch" aria-label="账号自动调度"><option value="auto">自动：按规则测试和换组</option><option value="manual">手动：我自己测试和换组</option></select></label><p id="account-dispatch-hint" class="field-hint"></p></section>
+  <section id="account-pause-section" hidden><h3>自动停调阈值</h3><div class="pause-grid"><label>5h 用到<span class="input-unit"><input id="account-pause-5h" type="number" min="1" max="100" step="1" inputmode="numeric" aria-label="5h 停调阈值"><span>%</span></span></label><label>7d 用到<span class="input-unit"><input id="account-pause-7d" type="number" min="1" max="100" step="1" inputmode="numeric" aria-label="7d 停调阈值"><span>%</span></span></label></div><p id="account-pause-hint" class="field-hint">留空跟随原版运维默认；与原版账号管理是同一设置，也可在额度条上直接拖动。</p></section>
+  <section id="account-models-section" hidden><h3>模型限制</h3><div id="account-models-disabled" class="account-models-note" hidden>已开启自动透传且未开启模型过滤，模型限制不生效（与原版一致，此处不可编辑）。</div><div id="account-models-body"><div class="model-mode" role="group" aria-label="模型限制方式"><button id="account-model-whitelist-tab" type="button" aria-pressed="true">模型白名单</button><button id="account-model-mapping-tab" type="button" aria-pressed="false">模型映射</button></div><div id="account-model-whitelist"></div><div id="account-model-mapping" hidden><p class="account-models-note mapping">将请求的模型映射到实际模型；请求模型可用 * 结尾通配（如 gpt-5*）。</p><div id="account-model-rows"></div><button id="account-model-add" type="button" class="text-button">+ 添加映射</button></div><p id="account-models-hint" class="field-hint"></p></div></section>
+  <section><div class="section-heading"><h3>账号所属通道</h3><button id="refresh-account-groups" type="button" class="text-button">刷新通道</button></div><input id="account-group-search" type="search" aria-label="搜索账号所属分组" placeholder="搜索通道名称或 ID"><div id="account-groups" class="account-group-options"></div><p id="account-groups-summary" class="field-hint"></p><p class="field-hint">保存后同步到官方账号管理，影响请求路由与继承的策略。</p></section>
+  <section id="account-token-section" hidden><div id="account-oauth-head" class="section-heading"><div><h3>订阅与令牌</h3><p id="account-token-detail">正在读取订阅信息…</p></div><div><button id="account-refresh-token" type="button">刷新令牌</button> <button id="account-reauth" type="button">重新授权</button></div></div>
+   <div id="reauth-box" class="reauth-box" hidden><p id="reauth-fp-note" class="field-hint" hidden></p><p class="field-hint">1. 打开授权链接，用该账号的 ChatGPT 登录并同意；2. 浏览器会跳到一个打不开的 127.0.0.1 地址，复制地址栏完整内容粘贴到下面；3. 点「完成授权」。插件将使用该账号已保存的设备指纹和代理完成换票，授权完成立即生效，不进入「保存并完成」。</p>
+    <div class="reauth-link"><input id="reauth-url" readonly aria-label="授权链接"><button id="reauth-copy" type="button">复制</button><button id="reauth-open" type="button">打开</button></div>
+    <textarea id="reauth-code" rows="2" aria-label="授权回调地址" placeholder="http://127.0.0.1:1455/auth/callback?code=…&amp;state=…"></textarea>
+    <div class="account-field-row"><button id="reauth-submit" type="button" class="primary">完成授权</button><button id="reauth-cancel" type="button">取消</button></div></div>
+   <label>代理<span class="account-proxy-row"><select id="account-proxy" aria-label="账号代理"><option value="0">不使用代理</option></select></span></label><p id="account-proxy-hint" class="field-hint">修改代理随「保存并完成」一起提交；如果换了代理后令牌失效，可再重新授权。</p></section>
+  <section id="account-fingerprint-section" hidden></section>
+  <div class="account-field-row"><button id="account-connection">连接测试</button><button id="account-iq">立即智商检测</button><span class="field-hint">使用已保存的设置</span></div>
+ </div><div id="account-error" class="form-error" role="alert" hidden></div><div id="account-message" class="account-message" role="status" hidden></div>
+ <div class="dialog-footer"><span class="muted">修改统一保存后生效</span><div><button id="cancel-account">取消</button><button id="done-account" class="primary">保存并完成</button></div></div>
+</dialog>
+<dialog id="logs-dialog" aria-labelledby="logs-title">
+ <div class="dialog-head"><div><h2 id="logs-title">账号日志</h2><p id="logs-account"></p></div><button id="close-logs" class="icon-button close-button" aria-label="关闭检测日志">×</button></div>
+ <nav class="tabs" aria-label="日志来源"><button id="logs-upstream" aria-pressed="true">上游请求错误</button><button id="logs-probes" aria-pressed="false">插件检测记录</button></nav>
+ <div class="logs-toolbar"><div id="logs-range" class="logs-range" role="group" aria-label="日志时间范围"><button type="button" data-days="1" aria-pressed="false">1天</button><button type="button" data-days="7" aria-pressed="true">7天</button><button type="button" data-days="30" aria-pressed="false">30天</button></div><span id="logs-period" class="meta">近7天</span></div>
+ <p id="logs-warning" class="logs-warning" role="status" hidden></p>
+ <div class="dialog-scroll" id="logs-list"></div>
+ <div class="dialog-footer"><span id="logs-status" class="muted" role="status"></span><div><button id="logs-latest">返回最新</button><button id="logs-more">更早记录</button></div></div>
+</dialog>
+<dialog id="diag-dialog" aria-labelledby="diag-title">
+ <div class="dialog-head"><div><h2 id="diag-title">插件日志</h2><p id="diag-status-line"></p></div><button id="close-diag" class="icon-button close-button" aria-label="关闭插件日志">×</button></div>
+ <nav class="tabs" aria-label="日志类型"><button id="diag-tab-critical" aria-pressed="true">崩溃与重启</button><button id="diag-tab-all" aria-pressed="false">全部日志</button></nav>
+ <div class="dialog-scroll" id="diag-list"></div>
+ <div class="dialog-footer"><span id="diag-count" class="muted" role="status"></span><div><button id="diag-copy">复制全部</button><button id="diag-reload">刷新</button></div></div>
+</dialog>
+<dialog id="stats-dialog" aria-labelledby="stats-title">
+ <div class="dialog-head"><div><h2 id="stats-title">503 统计</h2><p id="stats-intro"></p></div><button id="close-stats" class="icon-button close-button" aria-label="关闭 503 统计">×</button></div>
+ <nav class="tabs" aria-label="统计方式"><button id="stats-by-user" aria-pressed="true">按用户（谁触发）</button><button id="stats-by-account" aria-pressed="false">按账号（哪个号 503）</button><button id="stats-by-context" aria-pressed="false">请求内容</button></nav>
+ <div class="ctx-status"><p id="ctx503-summary" role="status"></p><p id="ctx503-coverage" class="field-hint"></p></div>
+ <details id="ctx503-filter-panel" class="ctx-filter-panel" hidden><summary>筛选请求内容</summary><div id="ctx503-filters" class="ctx-filters"></div></details>
+ <div class="logs-toolbar"><div id="stats-range" class="logs-range" role="group" aria-label="统计时间范围"></div><span id="stats-summary" class="meta"></span></div>
+ <div class="dialog-scroll" id="stats-list"></div>
+ <div class="dialog-footer"><span id="stats-status" class="muted" role="status"></span><div><button id="ctx503-export" hidden>导出请求内容 JSON</button><button id="stats-export" hidden>导出 CSV</button><button id="stats-reload">刷新</button></div></div>
+</dialog>
+<dialog id="ctx503-detail" aria-labelledby="ctx503-detail-title"><div class="dialog-head"><div><h2 id="ctx503-detail-title">503 请求内容</h2><p>已脱敏 · 仅管理员可见</p></div><button id="ctx503-detail-close" class="icon-button close-button" aria-label="关闭请求内容详情">×</button></div><div id="ctx503-detail-body" class="dialog-scroll"></div></dialog>
+<dialog id="timeline-dialog" aria-labelledby="timeline-title">
+ <div class="dialog-head"><div><h2 id="timeline-title">状态时间线</h2><p id="timeline-account"></p></div><button id="close-timeline" class="icon-button close-button" aria-label="关闭状态时间线">×</button></div>
+ <div class="dialog-scroll" id="timeline-body"></div>
+ <div class="dialog-footer"><span id="timeline-rule" class="muted"></span><div><button id="timeline-settings">切换规则</button></div></div>
+</dialog>
+<dialog id="dispatch-dialog" aria-labelledby="dispatch-title">
+ <div class="dialog-head"><div><h2 id="dispatch-title">自动调度记录</h2><p id="dispatch-status-line"></p></div><button id="close-dispatch" class="icon-button close-button" aria-label="关闭自动调度记录">×</button></div>
+ <div class="logs-toolbar"><div id="dispatch-filter" class="logs-range" role="group" aria-label="记录类型"><button type="button" data-kind="" aria-pressed="true">全部</button><button type="button" data-kind="move" aria-pressed="false">换组</button><button type="button" data-kind="round" aria-pressed="false">复查</button><button type="button" data-kind="mode" aria-pressed="false">手动/自动</button></div><span class="meta">最近 30 天</span></div>
+ <div class="dialog-scroll" id="dispatch-list"></div>
+ <div class="dialog-footer"><span id="dispatch-count" class="muted" role="status"></span><div><button id="dispatch-settings">自动调度设置</button></div></div>
+</dialog>
+<dialog id="answer-dialog" aria-labelledby="answer-title"><div class="dialog-head"><div><h2 id="answer-title">最近回答</h2><p id="answer-subtitle"></p></div><button id="close-answer" class="icon-button close-button" aria-label="关闭回答详情">×</button></div><div class="answer-content"><div id="answer-metadata" class="answer-metadata"></div><pre id="answer-text"></pre></div></dialog>
+<script src="assets/defaults.js"></script><script src="assets/bridge-v1.js"></script><script src="assets/concurrency.js"></script><script src="assets/standalone.js"></script><script src="assets/model.js"></script><script src="assets/testing.js"></script><script src="assets/usage.js"></script><script src="assets/policy-ui.js"></script><script src="assets/naming.js"></script><script src="assets/bulk-naming.js"></script><script src="assets/plan-models.js"></script><script src="assets/dispatch-ui.js"></script><script src="assets/quota-stats.js"></script><script src="assets/add-account.js"></script><script src="assets/context503.js"></script><script src="assets/fingerprint.js"></script><script src="assets/suppliers.js"></script><script src="assets/supplier-mix.js"></script><script src="assets/profit.js"></script><script src="assets/supplier-editor.js"></script><script src="assets/app.js"></script>
+</body></html>
