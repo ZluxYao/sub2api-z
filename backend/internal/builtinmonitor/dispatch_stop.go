@@ -41,7 +41,7 @@ func (m *stopMonitor) problem() string {
 	}
 	for id, v := range m.held {
 		if v.Failed {
-			return fmt.Sprintf("#%d 停调未确认，请检查管理员 Key 和账号权限，将重试", id)
+			return fmt.Sprintf("#%d 停调未确认，请检查内置管理员通道和账号权限，将重试", id)
 		}
 	}
 	return m.pollError
@@ -319,7 +319,7 @@ func (s *Service) stopTick(now time.Time) {
 		if s.config.Dispatch == nil || !slices.Equal(cfg.StopCodes, s.config.Dispatch.StopCodes) || cfg.AdminKey != s.config.Dispatch.AdminKey {
 			m.pollAt = time.Time{}
 		} else if err != nil {
-			m.pollError = "上游错误日志读取失败，请检查运维监控和管理员 Key。插件检测仍可触发停调"
+			m.pollError = "上游错误日志读取失败，请检查运维监控状态。内置检测仍可触发停调"
 		} else {
 			changed := false
 			for _, row := range rows {

@@ -73,6 +73,7 @@ type BuiltinLifecycleSnapshot struct {
 	RecentRounds      []SyncRound
 	RecentResults     []Result
 	DegradedSegments  []timelineRun
+	TimelineSegments  []TimelineSegment
 }
 
 // StartBuiltin initializes the monitor service in-process without go-plugin or an external TCP port.
@@ -361,8 +362,11 @@ func (s *Service) ExportLifecycleStates() []BuiltinLifecycleSnapshot {
 			snap.MonitorStatus = builtinChannelToStatus(a.Channel)
 		}
 
-		// Timeline streak & degraded segments
+		// Timeline streak, full normal/degraded segments & degraded segments
 		if runs := s.timelines[a.ID]; len(runs) > 0 {
+			degrade, recover := s.config.timelineRules()
+			builtSegs, _ := buildTimeline(runs, degrade, recover)
+			snap.TimelineSegments = builtSegs
 			for _, tr := range runs {
 				if tr.State == "degraded" {
 					snap.DegradedSegments = append(snap.DegradedSegments, tr)

@@ -222,9 +222,10 @@
       for (const b of quick.children) b.setAttribute("aria-pressed", String(d.stop_codes.includes(Number(b.value))));
       const invalid = d.stop_codes.some(code => !Number.isInteger(code));
       stopInput.setAttribute("aria-invalid", String(invalid));
-      stopHint.classList.toggle("danger-text", invalid || d.stop_codes.includes(503));
+      stopHint.classList.toggle("danger-text", invalid || d.stop_codes.includes(503) || d.stop_codes.includes(429));
       stopHint.textContent = invalid ? "请输入 400–599 的整数，多个用逗号或空格分隔。" :
         d.stop_codes.includes(503) ? "选中 503 后，首次命中即停调，优先于下方 503 计数规则。" :
+        d.stop_codes.includes(429) ? "选中 429 后，5h/7d 额度耗尽或普通限流也会永久关闭调度并需人工恢复（普通限流原版会自动冷却恢复，建议只保留 401、403）。" :
         d.stop_codes.length ? "保存后生效，独立于上方自动调度开关。清空只停止新增停调。" : "留空关闭。填写后独立生效，无需开启自动调度。";
     };
     const editCodes = () => {

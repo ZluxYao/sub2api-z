@@ -21,6 +21,23 @@ export interface AccountLifecycleGroupSnapshot {
   name: string
 }
 
+export interface AccountLifecyclePlanStage {
+  plan: string
+  at: string
+  note?: string
+  source?: 'auto' | 'manual' | string
+}
+
+export interface AccountLifecycleDegradationSegment {
+  state: 'normal' | 'degraded' | string
+  start: string
+  end?: string | null
+  last: string
+  rounds: number
+  wobble?: number
+  failures_503?: number
+}
+
 export interface AccountLifecycleProfile {
   account_id: number
   account_name: string
@@ -28,6 +45,7 @@ export interface AccountLifecycleProfile {
   account_type: string
   account_email: string
   plan_type: string
+  plan_history?: AccountLifecyclePlanStage[]
   lifecycle_stage: 'active' | 'archived' | string
   live_status: string
   live_schedulable: boolean
@@ -100,6 +118,11 @@ export interface AccountLifecycleDegradationSummary {
   probe_pass_rate: number | null
   region: string
   stop_code: number
+  timeline_segments?: AccountLifecycleDegradationSegment[]
+  total_normal_seconds?: number
+  total_degraded_seconds?: number
+  normal_time_ratio?: number | null
+  state_transitions?: number
   recent_runs?: AccountMonitorRun[]
 }
 
@@ -232,6 +255,7 @@ export interface UpdateAccountLifecycleProfilePayload {
   clear_monthly_cost?: boolean
   monthly_cost_currency?: string
   account_email?: string
+  plan_history?: AccountLifecyclePlanStage[]
 }
 
 export interface AccountLifecycleSyncResult {

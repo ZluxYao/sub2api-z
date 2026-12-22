@@ -168,6 +168,38 @@ export default {
           unknown: 'Untested'
         }
       },
+      journey: {
+        title: 'Full Lifecycle Journey (Plan Upgrades & IQ Process)',
+        planPathTitle: 'Plan Upgrade Journey',
+        editPlanPath: 'Edit Plan History',
+        addPlanStage: 'Add Stage',
+        presetFreePlusPro: 'Preset Free → Plus → Pro 200',
+        presetFreePlusPro500: 'Preset Free → Plus → Pro 500',
+        planNotePlaceholder: 'Note (optional, e.g. card / renewal)',
+        planSaved: 'Plan history saved',
+        planSaveFailed: 'Failed to save plan history',
+        planEmpty: 'No plan stages yet (auto-detected from OAuth credentials or click Edit to backfill)',
+        currentTag: 'Current',
+        processTitle: 'Normal / Degraded Full Process Timeline',
+        normalTotal: 'Total Normal Time',
+        degradedTotal: 'Total Degraded Time',
+        normalRatio: 'Normal Time Share',
+        transitions: 'Transitions / Segments',
+        transitionsValue: '{switches} switches ({segments} segs)',
+        processEmpty: 'No normal/degraded process segments yet; automatically recorded as IQ probes run',
+        segmentDetail: '{state} {duration} · {rounds} runs',
+        expandSegments: 'Show all {count} segments',
+        collapseSegments: 'Collapse segments',
+        toNow: 'Now',
+        tableProcessSummary: 'Normal {normal} · Degraded {degraded} ({switches} switches)',
+        tableNormalRatio: 'Normal {rate}',
+        eventFilters: {
+          all: 'All',
+          plan: 'Plan Changes',
+          degradation: 'Degradation',
+          ops: 'Ops & Errors'
+        }
+      },
       profileSection: 'Post-Mortem & Asset Metadata',
       profileSaved: 'Lifecycle profile saved',
       profileSaveFailed: 'Failed to save lifecycle profile',
@@ -203,6 +235,7 @@ export default {
         expired: 'Expired',
         archived: 'Archived',
         profile_updated: 'Profile Updated',
+        plan_changed: 'Plan Changed',
         degradation_changed: 'Degradation Changed'
       }
     }

@@ -286,4 +286,81 @@ describe('AccountLifecycleDetailModal', () => {
 
     expect(accountLifecycleAPI.getDetail).toHaveBeenLastCalledWith(88, expect.objectContaining({ range: 'all' }))
   })
+
+  it('renders plan upgrade journey (Free -> Plus -> Pro 200), normal/degraded full process, and saves edited plan history', async () => {
+    const detailed = buildMockDetail({
+      profile: {
+        ...buildMockDetail().profile,
+        lifecycle_stage: 'active',
+        archived_at: null,
+        plan_type: 'pro200',
+        plan_history: [
+          { plan: 'free', at: '2026-10-01T00:00:00Z', source: 'manual' },
+          { plan: 'plus', at: '2026-10-10T00:00:00Z', source: 'auto' },
+          { plan: 'pro200', at: '2026-11-01T00:00:00Z', source: 'auto' }
+        ]
+      },
+      degradation: {
+        monitor_status: 'normal',
+        last_round_result: 'normal',
+        last_probe_at: '2026-12-22T06:00:00Z',
+        last_degraded_at: '2026-11-20T00:00:00Z',
+        normal_streak_days: 32,
+        degraded_events: 1,
+        total_probe_runs: 30,
+        degraded_probe_runs: 4,
+        wobble_probe_runs: 1,
+        probe_pass_rate: 86.7,
+        region: 'US',
+        stop_code: 0,
+        total_normal_seconds: 10 * 86400,
+        total_degraded_seconds: 2 * 86400,
+        normal_time_ratio: 83.3,
+        state_transitions: 2,
+        timeline_segments: [
+          { state: 'normal', start: '2026-11-01T00:00:00Z', end: '2026-11-05T00:00:00Z', last: '2026-11-05T00:00:00Z', rounds: 10 },
+          { state: 'degraded', start: '2026-11-05T00:00:00Z', end: '2026-11-07T00:00:00Z', last: '2026-11-07T00:00:00Z', rounds: 4 },
+          { state: 'normal', start: '2026-11-07T00:00:00Z', end: null, last: '2026-11-13T00:00:00Z', rounds: 16 }
+        ],
+        recent_runs: []
+      }
+    })
+    vi.mocked(accountLifecycleAPI.getDetail).mockResolvedValueOnce(detailed as any)
+
+    const wrapper = mount(AccountLifecycleDetailModal, {
+      props: { show: true, accountId: 101 },
+      global: { plugins: [i18n] }
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Free')
+    expect(wrapper.text()).toContain('Plus')
+    expect(wrapper.text()).toContain('Pro 200')
+    expect(wrapper.text()).toContain('83.30%')
+    expect(wrapper.text()).toContain('2 次（共 3 段）')
+
+    // Open inline plan history editor and save
+    const editPlanBtn = wrapper.findAll('button').find((b) => b.text().includes('编辑套餐历程'))
+    expect(editPlanBtn).toBeTruthy()
+    await editPlanBtn!.trigger('click')
+
+    const presetBtn = wrapper.findAll('button').find((b) => b.text().includes('Free → Plus → Pro 500'))
+    expect(presetBtn).toBeTruthy()
+    await presetBtn!.trigger('click')
+
+    const saveBtn = wrapper.findAll('button').find((b) => b.text().includes('保存并完成'))
+    await saveBtn!.trigger('click')
+    await flushPromises()
+
+    expect(accountLifecycleAPI.updateProfile).toHaveBeenCalledWith(
+      101,
+      expect.objectContaining({
+        plan_history: expect.arrayContaining([
+          expect.objectContaining({ plan: 'free' }),
+          expect.objectContaining({ plan: 'plus' }),
+          expect.objectContaining({ plan: 'pro500' })
+        ])
+      })
+    )
+  })
 })

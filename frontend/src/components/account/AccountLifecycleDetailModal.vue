@@ -40,9 +40,9 @@
                 </span>
                 <span
                   v-if="detail.profile.plan_type"
-                  class="rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium uppercase text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+                  class="rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
                 >
-                  {{ detail.profile.plan_type }}
+                  {{ formatPlanLabel(detail.profile.plan_type) }}
                 </span>
                 <span
                   v-if="detail.profile.source_batch"
@@ -137,6 +137,324 @@
           >
             <span class="font-semibold">{{ t('admin.accountLifecycle.detail.snapshot.lastError') }}: </span>
             <span class="break-all">{{ detail.profile.live_error_message || detail.profile.snapshot_error_message }}</span>
+          </div>
+        </div>
+
+        <!-- Full Lifecycle Journey Card: Plan Upgrades (Free -> Plus -> Pro) + Normal/Degraded Full Process -->
+        <div class="card p-4 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
+              {{ t('admin.accountLifecycle.detail.journey.title') }}
+            </h4>
+            <button
+              v-if="!editingPlanHistory"
+              type="button"
+              class="btn btn-secondary h-7 px-2.5 text-xs"
+              @click="startEditPlanHistory"
+            >
+              {{ t('admin.accountLifecycle.detail.journey.editPlanPath') }}
+            </button>
+          </div>
+
+          <!-- Part A: Plan Upgrade Path -->
+          <div class="space-y-2">
+            <div class="text-xs font-medium text-gray-500 dark:text-gray-400">
+              {{ t('admin.accountLifecycle.detail.journey.planPathTitle') }}
+            </div>
+
+            <div
+              v-if="planJourneyDisplay.length > 0 && !editingPlanHistory"
+              class="flex flex-wrap items-center gap-1.5"
+            >
+              <template v-for="(stage, idx) in planJourneyDisplay" :key="`${stage.plan}-${stage.at}-${idx}`">
+                <span v-if="idx > 0" class="text-xs font-semibold text-gray-400 dark:text-gray-500">→</span>
+                <div
+                  :class="[
+                    'inline-flex flex-col rounded-lg border px-2.5 py-1.5 text-xs',
+                    stage.isCurrent
+                      ? 'border-indigo-300 bg-indigo-50/90 text-indigo-900 dark:border-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-200'
+                      : 'border-gray-200 bg-gray-50 text-gray-700 dark:border-dark-600 dark:bg-dark-800/70 dark:text-gray-200'
+                  ]"
+                >
+                  <div class="flex items-center gap-1.5">
+                    <span class="font-semibold">{{ formatPlanLabel(stage.plan) }}</span>
+                    <span
+                      v-if="stage.isCurrent"
+                      class="rounded bg-indigo-600 px-1 py-0.5 text-[10px] font-medium leading-none text-white"
+                    >
+                      {{ t('admin.accountLifecycle.detail.journey.currentTag') }}
+                    </span>
+                    <span v-if="stage.durationText" class="text-[11px] opacity-75">
+                      {{ stage.durationText }}
+                    </span>
+                  </div>
+                  <div class="mt-0.5 flex items-center gap-1.5 text-[10px] opacity-70">
+                    <span>{{ formatDateOnly(stage.at) }}</span>
+                    <span v-if="stage.note" class="max-w-[140px] truncate" :title="stage.note">· {{ stage.note }}</span>
+                  </div>
+                </div>
+              </template>
+              <template v-if="detail.profile.lifecycle_stage === 'archived'">
+                <span class="text-xs font-semibold text-gray-400 dark:text-gray-500">→</span>
+                <div class="inline-flex flex-col rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
+                  <span class="font-semibold">{{ archiveReasonLabel(detail.profile.archive_reason) }}</span>
+                  <span class="mt-0.5 text-[10px] opacity-75">{{ formatDateOnly(detail.profile.archived_at) }}</span>
+                </div>
+              </template>
+            </div>
+            <div v-else-if="!editingPlanHistory" class="text-xs text-gray-400">
+              {{ t('admin.accountLifecycle.detail.journey.planEmpty') }}
+            </div>
+
+            <!-- Inline Plan History Editor -->
+            <div
+              v-if="editingPlanHistory"
+              class="space-y-2.5 rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3 dark:border-indigo-900/50 dark:bg-indigo-950/20"
+            >
+              <div
+                v-if="planSaveError"
+                class="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300"
+              >
+                {{ planSaveError }}
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  class="btn btn-secondary h-7 px-2.5 text-[11px]"
+                  @click="applyPlanPreset(['free', 'plus', 'pro200'])"
+                >
+                  {{ t('admin.accountLifecycle.detail.journey.presetFreePlusPro') }}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-secondary h-7 px-2.5 text-[11px]"
+                  @click="applyPlanPreset(['free', 'plus', 'pro500'])"
+                >
+                  {{ t('admin.accountLifecycle.detail.journey.presetFreePlusPro500') }}
+                </button>
+                <button type="button" class="btn btn-secondary h-7 px-2.5 text-[11px]" @click="addPlanDraftRow">
+                  + {{ t('admin.accountLifecycle.detail.journey.addPlanStage') }}
+                </button>
+              </div>
+              <div class="space-y-2">
+                <div
+                  v-for="(row, idx) in planHistoryDraft"
+                  :key="idx"
+                  class="flex flex-wrap items-center gap-2"
+                >
+                  <select v-model="row.plan" class="input h-8 w-32 text-xs">
+                    <option v-for="opt in planTierOptions" :key="opt.value" :value="opt.value">
+                      {{ opt.label }}
+                    </option>
+                  </select>
+                  <input v-model="row.at" type="date" class="input h-8 w-36 text-xs" />
+                  <input
+                    v-model.trim="row.note"
+                    type="text"
+                    class="input h-8 min-w-[140px] flex-1 text-xs"
+                    :placeholder="t('admin.accountLifecycle.detail.journey.planNotePlaceholder')"
+                  />
+                  <button
+                    type="button"
+                    class="rounded-lg px-2 py-1 text-xs text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                    @click="removePlanDraftRow(idx)"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+              <div class="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  class="btn btn-secondary h-8 px-3 text-xs"
+                  :disabled="savingPlanHistory"
+                  @click="cancelEditPlanHistory"
+                >
+                  {{ t('admin.accountLifecycle.actions.cancel') }}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-primary h-8 px-3 text-xs"
+                  :disabled="savingPlanHistory"
+                  @click="savePlanHistory"
+                >
+                  {{ t('admin.accountLifecycle.actions.saveProfile') }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Part B: Normal / Degraded Full Process Timeline -->
+          <div class="space-y-3 border-t border-gray-100 pt-3 dark:border-dark-700">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-xs font-medium text-gray-500 dark:text-gray-400">
+                  {{ t('admin.accountLifecycle.detail.journey.processTitle') }}
+                </span>
+                <span
+                  v-if="detail.degradation"
+                  :class="['rounded-full px-2 py-0.5 text-[11px] font-semibold', monitorBadgeClass(detail.degradation.monitor_status)]"
+                >
+                  {{ monitorStatusLabel(detail.degradation.monitor_status) }}
+                </span>
+                <span
+                  v-if="detail.degradation?.region"
+                  class="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600 dark:bg-dark-700 dark:text-gray-300"
+                >
+                  {{ detail.degradation.region }}
+                </span>
+              </div>
+              <span v-if="detail.degradation" class="text-xs text-gray-500 dark:text-gray-400">
+                {{
+                  t('admin.accountLifecycle.detail.degradation.runsMeta', {
+                    total: detail.degradation.total_probe_runs,
+                    degraded: detail.degradation.degraded_probe_runs,
+                    wobble: detail.degradation.wobble_probe_runs
+                  })
+                }}
+              </span>
+            </div>
+
+            <template v-if="processSegments.length > 0">
+              <!-- Proportional Full-Lifetime Bar -->
+              <div class="space-y-1">
+                <div class="flex h-3.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-700">
+                  <span
+                    v-for="(seg, idx) in processSegments"
+                    :key="`bar-${idx}`"
+                    :style="{ flexGrow: seg.weight }"
+                    :title="seg.tooltip"
+                    :class="[
+                      'h-full transition-opacity hover:opacity-85',
+                      seg.state === 'degraded' ? 'bg-rose-500' : 'bg-emerald-500',
+                      idx > 0 ? 'border-l border-white/50 dark:border-dark-900/50' : ''
+                    ]"
+                  />
+                </div>
+                <div class="flex items-center justify-between text-[11px] text-gray-400">
+                  <span>{{ formatShortDateTime(processSegments[0].start) }}</span>
+                  <span>
+                    {{
+                      detail.profile.archived_at
+                        ? formatShortDateTime(detail.profile.archived_at)
+                        : t('admin.accountLifecycle.detail.journey.toNow')
+                    }}
+                  </span>
+                </div>
+              </div>
+
+              <!-- 4 Process Metrics -->
+              <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs">
+                <div class="rounded-lg bg-emerald-50/70 px-3 py-2 dark:bg-emerald-950/25">
+                  <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accountLifecycle.detail.journey.normalTotal') }}</div>
+                  <div class="mt-0.5 text-sm font-bold text-emerald-700 dark:text-emerald-400">
+                    {{ formatShortSpan(detail.degradation?.total_normal_seconds || 0) }}
+                  </div>
+                </div>
+                <div class="rounded-lg bg-rose-50/70 px-3 py-2 dark:bg-rose-950/25">
+                  <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accountLifecycle.detail.journey.degradedTotal') }}</div>
+                  <div class="mt-0.5 text-sm font-bold text-rose-700 dark:text-rose-400">
+                    {{ formatShortSpan(detail.degradation?.total_degraded_seconds || 0) }}
+                  </div>
+                </div>
+                <div class="rounded-lg bg-gray-50 px-3 py-2 dark:bg-dark-800/70">
+                  <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accountLifecycle.detail.journey.normalRatio') }}</div>
+                  <div class="mt-0.5 text-sm font-bold text-indigo-600 dark:text-indigo-400">
+                    {{ formatPercent(detail.degradation?.normal_time_ratio ?? null) }}
+                  </div>
+                </div>
+                <div class="rounded-lg bg-gray-50 px-3 py-2 dark:bg-dark-800/70">
+                  <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accountLifecycle.detail.journey.transitions') }}</div>
+                  <div class="mt-0.5 text-sm font-bold text-gray-800 dark:text-gray-200">
+                    {{
+                      t('admin.accountLifecycle.detail.journey.transitionsValue', {
+                        switches: detail.degradation?.state_transitions || 0,
+                        segments: processSegments.length
+                      })
+                    }}
+                  </div>
+                </div>
+              </div>
+
+              <!-- Chronological Alternating Segment Pills -->
+              <div class="flex flex-wrap items-center gap-1.5">
+                <template v-for="(seg, idx) in visibleProcessSegments" :key="`seg-${idx}`">
+                  <span v-if="idx > 0" class="text-xs text-gray-400">→</span>
+                  <div
+                    :class="[
+                      'inline-flex flex-col rounded-lg border px-2.5 py-1 text-xs',
+                      seg.state === 'degraded'
+                        ? 'border-rose-200 bg-rose-50/80 text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300'
+                        : 'border-emerald-200 bg-emerald-50/80 text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300'
+                    ]"
+                    :title="seg.tooltip"
+                  >
+                    <div class="flex items-center gap-1.5 font-semibold">
+                      <span>{{ seg.label }} {{ seg.durationText }}</span>
+                      <span
+                        v-if="seg.isCurrent"
+                        class="rounded bg-black/10 px-1 py-0.5 text-[10px] leading-none dark:bg-white/15"
+                      >
+                        {{ t('admin.accountLifecycle.detail.journey.currentTag') }}
+                      </span>
+                    </div>
+                    <span class="text-[10px] opacity-75">
+                      {{ formatShortDateTime(seg.start) }} ~ {{ seg.isCurrent ? t('admin.accountLifecycle.detail.journey.toNow') : formatShortDateTime(seg.end) }} · {{ seg.rounds }} 轮
+                    </span>
+                  </div>
+                </template>
+                <button
+                  v-if="processSegments.length > 6"
+                  type="button"
+                  class="rounded-lg border border-gray-200 px-2.5 py-1 text-xs text-gray-600 hover:bg-gray-100 dark:border-dark-600 dark:text-gray-300 dark:hover:bg-dark-700"
+                  @click="showAllSegments = !showAllSegments"
+                >
+                  {{
+                    showAllSegments
+                      ? t('admin.accountLifecycle.detail.journey.collapseSegments')
+                      : t('admin.accountLifecycle.detail.journey.expandSegments', { count: processSegments.length })
+                  }}
+                </button>
+              </div>
+            </template>
+            <div v-else class="text-xs text-gray-400">
+              {{ t('admin.accountLifecycle.detail.journey.processEmpty') }}
+            </div>
+
+            <!-- Compact IQ Probe Stats + Recent 15-Round Bars -->
+            <div
+              v-if="detail.degradation && (detail.degradation.recent_runs?.length || detail.degradation.total_probe_runs > 0)"
+              class="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 pt-2.5 text-xs dark:border-dark-700"
+            >
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-gray-500 dark:text-gray-400">
+                  {{ t('admin.accountLifecycle.detail.degradation.recentBars') }}:
+                </span>
+                <div v-if="detail.degradation.recent_runs?.length" class="flex flex-wrap items-center gap-1">
+                  <span
+                    v-for="run in detail.degradation.recent_runs"
+                    :key="run.id"
+                    :title="`${run.round_result} · ${run.model || '-'} · ${run.duration_ms}ms · ${formatDateTime(run.created_at)}`"
+                    :class="['inline-block h-4 w-2.5 rounded-sm', runBarClass(run.round_result)]"
+                  />
+                </div>
+                <span v-else class="text-gray-400">{{ t('admin.accountLifecycle.detail.degradation.noData') }}</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-3 text-gray-500 dark:text-gray-400">
+                <span>
+                  {{ t('admin.accountLifecycle.detail.degradation.passRate') }}:
+                  <strong class="text-emerald-600 dark:text-emerald-400">{{ formatPercent(detail.degradation.probe_pass_rate) }}</strong>
+                </span>
+                <span>
+                  {{ t('admin.accountLifecycle.detail.degradation.streakDays') }}:
+                  <strong class="text-indigo-600 dark:text-indigo-400">{{ t('admin.accountLifecycle.meta.daysUnit', { days: detail.degradation.normal_streak_days }) }}</strong>
+                </span>
+                <span v-if="detail.degradation.last_degraded_at">
+                  {{ t('admin.accountLifecycle.detail.degradation.lastDegraded') }}:
+                  <strong class="text-gray-700 dark:text-gray-200">{{ formatShortDateTime(detail.degradation.last_degraded_at) }}</strong>
+                </span>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -338,76 +656,6 @@
           </div>
         </div>
 
-        <!-- Degradation Monitor & IQ Summary Card -->
-        <div v-if="detail.degradation" class="card p-4 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
-                {{ t('admin.accountLifecycle.detail.degradation.title') }}
-              </h4>
-              <span :class="['rounded-full px-2.5 py-0.5 text-xs font-semibold', monitorBadgeClass(detail.degradation.monitor_status)]">
-                {{ monitorStatusLabel(detail.degradation.monitor_status) }}
-              </span>
-              <span v-if="detail.degradation.region" class="rounded bg-gray-100 px-2 py-0.5 text-[11px] text-gray-600 dark:bg-dark-700 dark:text-gray-300">
-                {{ detail.degradation.region }}
-              </span>
-            </div>
-            <span class="text-xs text-gray-500 dark:text-gray-400">
-              {{
-                t('admin.accountLifecycle.detail.degradation.runsMeta', {
-                  total: detail.degradation.total_probe_runs,
-                  degraded: detail.degradation.degraded_probe_runs,
-                  wobble: detail.degradation.wobble_probe_runs
-                })
-              }}
-            </span>
-          </div>
-
-          <div class="grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
-            <div class="rounded-lg bg-gray-50 px-3 py-2 dark:bg-dark-800/70">
-              <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accountLifecycle.detail.degradation.degradedCount') }}</div>
-              <div class="mt-0.5 text-base font-bold text-rose-600 dark:text-rose-400">
-                {{ detail.degradation.degraded_events }} / {{ detail.degradation.degraded_probe_runs }}
-              </div>
-            </div>
-            <div class="rounded-lg bg-gray-50 px-3 py-2 dark:bg-dark-800/70">
-              <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accountLifecycle.detail.degradation.passRate') }}</div>
-              <div class="mt-0.5 text-base font-bold text-emerald-600 dark:text-emerald-400">
-                {{ formatPercent(detail.degradation.probe_pass_rate) }}
-              </div>
-            </div>
-            <div class="rounded-lg bg-gray-50 px-3 py-2 dark:bg-dark-800/70">
-              <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accountLifecycle.detail.degradation.streakDays') }}</div>
-              <div class="mt-0.5 text-base font-bold text-indigo-600 dark:text-indigo-400">
-                {{ t('admin.accountLifecycle.meta.daysUnit', { days: detail.degradation.normal_streak_days }) }}
-              </div>
-            </div>
-            <div class="rounded-lg bg-gray-50 px-3 py-2 dark:bg-dark-800/70">
-              <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accountLifecycle.detail.degradation.lastDegraded') }}</div>
-              <div class="mt-0.5 truncate text-xs font-medium text-gray-800 dark:text-gray-200">
-                {{ formatDateTime(detail.degradation.last_degraded_at) }}
-              </div>
-            </div>
-          </div>
-
-          <div v-if="detail.degradation.recent_runs?.length" class="flex flex-wrap items-center gap-2 pt-1">
-            <span class="text-xs text-gray-500 dark:text-gray-400">
-              {{ t('admin.accountLifecycle.detail.degradation.recentBars') }}:
-            </span>
-            <div class="flex flex-wrap items-center gap-1">
-              <span
-                v-for="run in detail.degradation.recent_runs"
-                :key="run.id"
-                :title="`${run.round_result} · ${run.model || '-'} · ${run.duration_ms}ms · ${formatDateTime(run.created_at)}`"
-                :class="['inline-block h-5 w-2.5 rounded-sm', runBarClass(run.round_result)]"
-              />
-            </div>
-          </div>
-          <div v-else class="text-xs text-gray-400">
-            {{ t('admin.accountLifecycle.detail.degradation.noData') }}
-          </div>
-        </div>
-
         <!-- Daily Trend Chart -->
         <div class="card p-4">
           <h4 class="mb-3 text-sm font-semibold text-gray-900 dark:text-white">
@@ -442,18 +690,34 @@
         <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <!-- Event Timeline -->
           <div class="card flex flex-col p-4">
-            <div class="mb-2 flex items-center justify-between gap-2">
+            <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
               <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
                 {{ t('admin.accountLifecycle.detail.eventsTitle') }}
-                <span class="ml-1 text-xs font-normal text-gray-400">({{ detail.events_total }})</span>
+                <span class="ml-1 text-xs font-normal text-gray-400">({{ filteredEvents.length }}/{{ detail.events_total }})</span>
               </h4>
+              <div class="inline-flex flex-wrap items-center gap-1 rounded-lg bg-gray-100 p-0.5 text-[11px] dark:bg-dark-800">
+                <button
+                  v-for="f in eventFilterTabs"
+                  :key="f.value"
+                  type="button"
+                  :class="[
+                    'rounded-md px-2 py-0.5 font-medium transition',
+                    eventFilter === f.value
+                      ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
+                      : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
+                  ]"
+                  @click="eventFilter = f.value"
+                >
+                  {{ f.label }}
+                </button>
+              </div>
             </div>
             <p class="mb-3 text-[11px] text-gray-500 dark:text-gray-400">
               {{ t('admin.accountLifecycle.detail.degradationSlotHint') }}
             </p>
-            <div v-if="detail.events?.length" class="max-h-80 space-y-3 overflow-y-auto pr-1">
+            <div v-if="filteredEvents.length" class="max-h-80 space-y-3 overflow-y-auto pr-1">
               <div
-                v-for="ev in detail.events"
+                v-for="ev in filteredEvents"
                 :key="ev.id"
                 class="relative border-l-2 border-gray-200 pl-3.5 dark:border-dark-600"
               >
@@ -667,6 +931,191 @@ const detail = ref<AccountLifecycleDetailResponse | null>(null)
 const editingProfile = ref(false)
 const savingProfile = ref(false)
 const saveError = ref('')
+const editingPlanHistory = ref(false)
+const savingPlanHistory = ref(false)
+const planSaveError = ref('')
+const planHistoryDraft = ref<Array<{ plan: string; at: string; note: string }>>([])
+const showAllSegments = ref(false)
+const eventFilter = ref<'all' | 'plan' | 'degradation' | 'ops'>('all')
+
+const planTierOptions = [
+  { value: 'free', label: 'Free' },
+  { value: 'go', label: 'Go' },
+  { value: 'plus', label: 'Plus' },
+  { value: 'team', label: 'Team' },
+  { value: 'pro100', label: 'Pro 100' },
+  { value: 'pro200', label: 'Pro 200' },
+  { value: 'pro500', label: 'Pro 500' },
+  { value: 'enterprise', label: 'Enterprise' }
+]
+
+const eventFilterTabs = computed(() => [
+  { value: 'all' as const, label: t('admin.accountLifecycle.detail.journey.eventFilters.all') },
+  { value: 'plan' as const, label: t('admin.accountLifecycle.detail.journey.eventFilters.plan') },
+  { value: 'degradation' as const, label: t('admin.accountLifecycle.detail.journey.eventFilters.degradation') },
+  { value: 'ops' as const, label: t('admin.accountLifecycle.detail.journey.eventFilters.ops') }
+])
+
+const filteredEvents = computed(() => {
+  const list = detail.value?.events || []
+  if (eventFilter.value === 'all') return list
+  if (eventFilter.value === 'plan') {
+    return list.filter((ev) => ev.event_type === 'plan_changed' || ev.event_type === 'created')
+  }
+  if (eventFilter.value === 'degradation') {
+    return list.filter((ev) => ev.event_type === 'degradation_changed')
+  }
+  return list.filter((ev) => ev.event_type !== 'plan_changed' && ev.event_type !== 'degradation_changed')
+})
+
+const planJourneyDisplay = computed(() => {
+  const p = detail.value?.profile
+  if (!p) return []
+  const raw = [...(p.plan_history || [])]
+  if (raw.length === 0 && p.plan_type) {
+    raw.push({ plan: p.plan_type, at: p.registered_at || p.created_at, source: 'auto' })
+  }
+  const endCapMs = p.archived_at ? Date.parse(p.archived_at) : Date.now()
+  const capMs = Number.isFinite(endCapMs) ? endCapMs : Date.now()
+  return raw.map((st, idx) => {
+    const startMs = Date.parse(st.at)
+    const nextMs = idx + 1 < raw.length ? Date.parse(raw[idx + 1].at) : capMs
+    const durSec = Number.isFinite(startMs) && Number.isFinite(nextMs) ? Math.max(0, (nextMs - startMs) / 1000) : 0
+    return {
+      ...st,
+      isCurrent: idx === raw.length - 1 && p.lifecycle_stage !== 'archived',
+      durationText: durSec > 0 ? formatShortSpan(durSec) : ''
+    }
+  })
+})
+
+const processSegments = computed(() => {
+  const segs = detail.value?.degradation?.timeline_segments || []
+  if (!segs.length) return []
+  const archivedAt = detail.value?.profile?.archived_at
+  const capMs = archivedAt ? Date.parse(archivedAt) : Date.now()
+  const nowMs = Number.isFinite(capMs) ? capMs : Date.now()
+  const items = segs.map((seg, idx) => {
+    const startMs = Date.parse(seg.start)
+    const endRaw = seg.end || (idx + 1 < segs.length ? segs[idx + 1].start : null)
+    const endMs = endRaw ? Date.parse(endRaw) : nowMs
+    const durMs = Number.isFinite(startMs) && Number.isFinite(endMs) ? Math.max(60000, endMs - startMs) : 60000
+    const isCurrent = idx === segs.length - 1 && !seg.end && !archivedAt
+    const label =
+      seg.state === 'degraded'
+        ? t('admin.accountLifecycle.detail.degradation.statuses.degraded')
+        : t('admin.accountLifecycle.detail.degradation.statuses.normal')
+    const durationText = formatShortSpan(durMs / 1000)
+    return {
+      ...seg,
+      end: endRaw || '',
+      durMs,
+      isCurrent,
+      label,
+      durationText,
+      tooltip: `${label} ${durationText}（${formatShortDateTime(seg.start)} ~ ${isCurrent ? t('admin.accountLifecycle.detail.journey.toNow') : formatShortDateTime(endRaw || '')} · ${seg.rounds} 轮）`
+    }
+  })
+  const totalMs = items.reduce((sum, item) => sum + item.durMs, 0) || 1
+  return items.map((item) => ({
+    ...item,
+    weight: Math.max(item.durMs / totalMs, 0.02)
+  }))
+})
+
+const visibleProcessSegments = computed(() => {
+  if (showAllSegments.value || processSegments.value.length <= 6) {
+    return processSegments.value
+  }
+  return processSegments.value.slice(-6)
+})
+
+function startEditPlanHistory() {
+  planSaveError.value = ''
+  const p = detail.value?.profile
+  const existing = p?.plan_history?.length
+    ? p.plan_history
+    : p?.plan_type
+      ? [{ plan: p.plan_type, at: p.registered_at || p.created_at, note: '' }]
+      : []
+  planHistoryDraft.value = existing.map((st) => ({
+    plan: (st.plan || 'free').toLowerCase(),
+    at: st.at ? st.at.slice(0, 10) : new Date().toISOString().slice(0, 10),
+    note: st.note || ''
+  }))
+  if (planHistoryDraft.value.length === 0) {
+    planHistoryDraft.value.push({
+      plan: 'free',
+      at: new Date().toISOString().slice(0, 10),
+      note: ''
+    })
+  }
+  editingPlanHistory.value = true
+}
+
+function cancelEditPlanHistory() {
+  planSaveError.value = ''
+  editingPlanHistory.value = false
+}
+
+function addPlanDraftRow() {
+  planHistoryDraft.value.push({
+    plan: 'plus',
+    at: new Date().toISOString().slice(0, 10),
+    note: ''
+  })
+}
+
+function removePlanDraftRow(idx: number) {
+  planHistoryDraft.value.splice(idx, 1)
+}
+
+function applyPlanPreset(plans: string[]) {
+  const p = detail.value?.profile
+  const baseDate = p?.registered_at || p?.created_at || new Date().toISOString()
+  const baseMs = Date.parse(baseDate)
+  const startMs = Number.isFinite(baseMs) ? baseMs : Date.now()
+  const nowMs = Date.now()
+  const stepMs = plans.length > 1 ? Math.max(86400000, Math.floor((nowMs - startMs) / plans.length)) : 0
+  planHistoryDraft.value = plans.map((plan, idx) => ({
+    plan,
+    at: new Date(Math.min(nowMs, startMs + stepMs * idx)).toISOString().slice(0, 10),
+    note: ''
+  }))
+}
+
+async function savePlanHistory() {
+  if (!activeAccountId.value) return
+  planSaveError.value = ''
+  for (const row of planHistoryDraft.value) {
+    if (!row.plan || !row.at) {
+      planSaveError.value = '每个套餐阶段须填写套餐与日期'
+      return
+    }
+  }
+  savingPlanHistory.value = true
+  try {
+    const updated = await accountLifecycleAPI.updateProfile(activeAccountId.value, {
+      plan_history: planHistoryDraft.value.map((row) => ({
+        plan: row.plan,
+        at: row.at,
+        note: row.note,
+        source: 'manual'
+      }))
+    })
+    if (detail.value) {
+      detail.value.profile = updated
+    }
+    editingPlanHistory.value = false
+    appStore.showSuccess(t('admin.accountLifecycle.detail.journey.planSaved'))
+    emit('updated')
+    await loadDetail()
+  } catch (err: any) {
+    planSaveError.value = err?.message || t('admin.accountLifecycle.detail.journey.planSaveFailed')
+  } finally {
+    savingPlanHistory.value = false
+  }
+}
 const draft = reactive({
   archive_reason: '',
   registered_at: '',
@@ -897,14 +1346,20 @@ function selectRange(r: AccountLifecycleRange) {
 
 function switchAccount(id: number) {
   editingProfile.value = false
+  editingPlanHistory.value = false
   saveError.value = ''
+  planSaveError.value = ''
+  showAllSegments.value = false
+  eventFilter.value = 'all'
   activeAccountId.value = id
   loadDetail()
 }
 
 function handleClose() {
   editingProfile.value = false
+  editingPlanHistory.value = false
   saveError.value = ''
+  planSaveError.value = ''
   emit('close')
 }
 
@@ -915,7 +1370,11 @@ watch(
       activeAccountId.value = id
       selectedRange.value = props.initialRange || 'all'
       editingProfile.value = false
+      editingPlanHistory.value = false
       saveError.value = ''
+      planSaveError.value = ''
+      showAllSegments.value = false
+      eventFilter.value = 'all'
       loadDetail()
     }
   },
@@ -1026,5 +1485,42 @@ function formatDateTime(raw: string | null | undefined): string {
 function formatDateOnly(raw: string | null | undefined): string {
   if (!raw) return t('admin.accountLifecycle.detail.milestones.unset')
   return raw.slice(0, 10)
+}
+
+function formatShortDateTime(raw: string | null | undefined): string {
+  if (!raw) return '-'
+  const d = new Date(raw)
+  if (Number.isNaN(d.getTime())) return raw.slice(0, 16)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+const PLAN_LABELS: Record<string, string> = {
+  free: 'Free',
+  go: 'Go',
+  plus: 'Plus',
+  team: 'Team',
+  pro100: 'Pro 100',
+  pro200: 'Pro 200',
+  pro500: 'Pro 500',
+  enterprise: 'Enterprise',
+  edu: 'Edu',
+  api: 'API'
+}
+
+function formatPlanLabel(plan: string): string {
+  const key = (plan || '').trim().toLowerCase()
+  return PLAN_LABELS[key] || (plan ? plan.toUpperCase() : '-')
+}
+
+function formatShortSpan(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds || 0))
+  const days = Math.floor(s / 86400)
+  const hours = Math.floor((s % 86400) / 3600)
+  const mins = Math.floor((s % 3600) / 60)
+  if (days > 0) return hours > 0 ? `${days}天${hours}小时` : `${days}天`
+  if (hours > 0) return mins > 0 ? `${hours}小时${mins}分` : `${hours}小时`
+  if (mins > 0) return `${mins}分钟`
+  return s > 0 ? '不到 1 分钟' : '0'
 }
 </script>

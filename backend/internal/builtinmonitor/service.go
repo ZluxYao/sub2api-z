@@ -18,9 +18,11 @@ import (
 )
 
 type Account struct {
-	manualPauseOnly bool
-	probeAllowed    bool
-	ID              int64   `json:"id"`
+	manualPauseOnly   bool
+	probeAllowed      bool
+	quotaExhausted    bool
+	quotaExhaustedMsg string
+	ID                int64   `json:"id"`
 	AccountType     string  `json:"account_type,omitempty"`
 	Name            string  `json:"name"`
 	GroupIDs        []int64 `json:"group_ids"`
@@ -254,6 +256,7 @@ func (s *Service) ApplyConfig(_ context.Context, r *pluginv1.ApplyConfigRequest)
 	s.config.RenewalOffIDs = c.RenewalOffIDs   // display only
 	s.config.AccountRegions = c.AccountRegions // display only
 	s.config.RegionOptions = c.RegionOptions   // display only
+	s.config.AccountHealthyGroups = c.AccountHealthyGroups
 	if old, next := s.config.Dispatch, c.Dispatch; old != nil && next != nil && (old.CountOther503 != next.CountOther503 || old.CountOverloaded503 != next.CountOverloaded503) {
 		// A changed filter starts a fresh decision window, while display totals remain.
 		for id := range s.dispatch.hits {
@@ -599,7 +602,9 @@ func (s *Service) refresh(parent context.Context) bool {
 		if err := json.Unmarshal(meta.LastUsedAt, &lastUsedAt); err != nil || (lastUsedAt != nil && lastUsedAt.IsZero()) {
 			lastUsedAt = nil
 		}
-		accounts = append(accounts, Account{ID: a.Id, Name: clip(a.Name, 120), GroupIDs: meta.GroupIDs, Schedulable: a.Schedulable, ScheduleEnabled: meta.Schedulable, manualPauseOnly: meta.Schedulable != nil && !*meta.Schedulable && manualPauseOnly(a.MetadataJson, time.Now()), probeAllowed: dispatchProbeAllowed(a.MetadataJson, time.Now()), LastUsedAt: lastUsedAt})
+		nowRefresh := time.Now()
+		qExhausted, qMsg := quotaExhaustedForProbe(a.MetadataJson, nowRefresh)
+		accounts = append(accounts, Account{ID: a.Id, Name: clip(a.Name, 120), GroupIDs: meta.GroupIDs, Schedulable: a.Schedulable, ScheduleEnabled: meta.Schedulable, manualPauseOnly: meta.Schedulable != nil && !*meta.Schedulable && manualPauseOnly(a.MetadataJson, nowRefresh), probeAllowed: dispatchProbeAllowed(a.MetadataJson, nowRefresh), quotaExhausted: qExhausted, quotaExhaustedMsg: qMsg, LastUsedAt: lastUsedAt})
 		if !s.loadAccountData(ctx, host, a.Id, meta.GroupIDs) {
 			return false
 		}
@@ -873,6 +878,8 @@ func (s *Service) runBatchRequest(automatic bool, requestedGeneration *uint64) {
 					r := Result{At: time.Now().UTC(), Model: c.forTest(test).Model, Reasoning: c.forTest(test).Reasoning, Suite: c.suiteID(test), HistoryKey: historyKey(test), Status: "skipped", Message: "账号限流、暂停或不可调度"}
 					if held {
 						r.Message = "已按状态码停调，等待人工处理"
+					} else if a.quotaExhausted {
+						r.Message = a.quotaExhaustedMsg
 					} else if a.Schedulable {
 						if ac.forTest(test).Model == "" {
 							r.Status = "error"

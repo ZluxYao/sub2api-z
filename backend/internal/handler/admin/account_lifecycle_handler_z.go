@@ -120,17 +120,25 @@ func (h *AccountLifecycleHandler) ListEvents(c *gin.Context) {
 	response.Paginated(c, items, total, page, pageSize)
 }
 
+type updateLifecyclePlanStageRequest struct {
+	Plan   string `json:"plan"`
+	At     string `json:"at"`
+	Note   string `json:"note"`
+	Source string `json:"source"`
+}
+
 type updateAccountLifecycleProfileRequest struct {
-	ArchiveReason       *string  `json:"archive_reason"`
-	ReviewNotes         *string  `json:"review_notes"`
-	RegisteredAt        *string  `json:"registered_at"`
-	ClearRegisteredAt   bool     `json:"clear_registered_at"`
-	UpgradeStatus       *string  `json:"upgrade_status"`
-	SourceBatch         *string  `json:"source_batch"`
-	MonthlyCost         *float64 `json:"monthly_cost"`
-	ClearMonthlyCost    bool     `json:"clear_monthly_cost"`
-	MonthlyCostCurrency *string  `json:"monthly_cost_currency"`
-	AccountEmail        *string  `json:"account_email"`
+	ArchiveReason       *string                           `json:"archive_reason"`
+	ReviewNotes         *string                           `json:"review_notes"`
+	RegisteredAt        *string                           `json:"registered_at"`
+	ClearRegisteredAt   bool                              `json:"clear_registered_at"`
+	UpgradeStatus       *string                           `json:"upgrade_status"`
+	SourceBatch         *string                           `json:"source_batch"`
+	MonthlyCost         *float64                          `json:"monthly_cost"`
+	ClearMonthlyCost    bool                              `json:"clear_monthly_cost"`
+	MonthlyCostCurrency *string                           `json:"monthly_cost_currency"`
+	AccountEmail        *string                           `json:"account_email"`
+	PlanHistory         *[]updateLifecyclePlanStageRequest `json:"plan_history"`
 }
 
 // UpdateProfile handles PATCH /api/v1/admin/account-lifecycle/:id/profile
@@ -161,6 +169,24 @@ func (h *AccountLifecycleHandler) UpdateProfile(c *gin.Context) {
 		ClearMonthlyCost:    req.ClearMonthlyCost,
 		MonthlyCostCurrency: req.MonthlyCostCurrency,
 		AccountEmail:        req.AccountEmail,
+	}
+	if req.PlanHistory != nil {
+		input.UpdatePlanHistory = true
+		stages := make([]service.AccountLifecyclePlanStage, 0, len(*req.PlanHistory))
+		for _, item := range *req.PlanHistory {
+			parsedAt, parseErr := parseFlexibleLifecycleTimestamp(strings.TrimSpace(item.At))
+			if parseErr != nil {
+				response.BadRequest(c, "Invalid plan_history timestamp (expected YYYY-MM-DD or RFC3339)")
+				return
+			}
+			stages = append(stages, service.AccountLifecyclePlanStage{
+				Plan:   item.Plan,
+				At:     parsedAt,
+				Note:   item.Note,
+				Source: item.Source,
+			})
+		}
+		input.PlanHistory = stages
 	}
 	if req.RegisteredAt != nil {
 		raw := strings.TrimSpace(*req.RegisteredAt)

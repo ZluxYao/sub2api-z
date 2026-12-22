@@ -347,11 +347,24 @@
                       <span class="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium dark:bg-dark-700">
                         {{ row.profile.platform }}
                       </span>
+                      <template v-if="planJourneySteps(row.profile).length > 1">
+                        <span
+                          class="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+                          :title="planJourneySteps(row.profile).map(formatPlanLabel).join(' → ')"
+                        >
+                          <template v-for="(step, idx) in planJourneySteps(row.profile)" :key="`${step}-${idx}`">
+                            <span v-if="idx > 0" class="opacity-60">→</span>
+                            <span :class="idx === planJourneySteps(row.profile).length - 1 ? 'font-bold' : 'opacity-80'">
+                              {{ formatPlanLabel(step) }}
+                            </span>
+                          </template>
+                        </span>
+                      </template>
                       <span
-                        v-if="row.profile.plan_type"
-                        class="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium uppercase text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+                        v-else-if="row.profile.plan_type"
+                        class="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
                       >
-                        {{ row.profile.plan_type }}
+                        {{ formatPlanLabel(row.profile.plan_type) }}
                       </span>
                       <span
                         v-if="row.profile.source_batch"
@@ -393,14 +406,46 @@
                   </div>
                 </td>
 
-                <!-- Degradation Status -->
+                <!-- Degradation Status & Full Process -->
                 <td class="whitespace-nowrap px-3 py-3 text-xs">
                   <div class="flex flex-col gap-1">
-                    <span :class="['inline-flex w-fit rounded-full px-2 py-0.5 text-[11px] font-semibold', monitorBadgeClass(row.degradation?.monitor_status)]">
-                      {{ monitorStatusLabel(row.degradation?.monitor_status) }}
+                    <div class="flex items-center gap-1.5">
+                      <span :class="['inline-flex w-fit rounded-full px-2 py-0.5 text-[11px] font-semibold', monitorBadgeClass(row.degradation?.monitor_status)]">
+                        {{ monitorStatusLabel(row.degradation?.monitor_status) }}
+                      </span>
+                      <span
+                        v-if="row.degradation?.normal_time_ratio !== null && row.degradation?.normal_time_ratio !== undefined"
+                        class="text-[11px] font-medium text-emerald-600 dark:text-emerald-400"
+                      >
+                        {{ t('admin.accountLifecycle.detail.journey.tableNormalRatio', { rate: formatPercent(row.degradation.normal_time_ratio) }) }}
+                      </span>
+                    </div>
+                    <div
+                      v-if="row.degradation?.timeline_segments?.length"
+                      class="flex h-2 w-36 overflow-hidden rounded-full bg-gray-200 dark:bg-dark-700"
+                      :title="timelineTooltip(row.degradation, row.profile.archived_at)"
+                    >
+                      <span
+                        v-for="(seg, idx) in timelineBarItems(row.degradation, row.profile.archived_at)"
+                        :key="idx"
+                        :style="{ flexGrow: seg.weight }"
+                        :class="seg.state === 'degraded' ? 'bg-rose-500' : 'bg-emerald-500'"
+                      />
+                    </div>
+                    <span
+                      v-if="row.degradation?.timeline_segments?.length"
+                      class="text-[11px] text-gray-500 dark:text-gray-400"
+                    >
+                      {{
+                        t('admin.accountLifecycle.detail.journey.tableProcessSummary', {
+                          normal: formatShortSpan(row.degradation.total_normal_seconds || 0),
+                          degraded: formatShortSpan(row.degradation.total_degraded_seconds || 0),
+                          switches: row.degradation.state_transitions || 0
+                        })
+                      }}
                     </span>
                     <span
-                      v-if="row.degradation && (row.degradation.total_probe_runs > 0 || row.degradation.degraded_events > 0)"
+                      v-else-if="row.degradation && (row.degradation.total_probe_runs > 0 || row.degradation.degraded_events > 0)"
                       class="text-[11px] text-gray-500 dark:text-gray-400"
                     >
                       {{
@@ -572,8 +617,10 @@ import AccountLifecycleDetailModal from '@/components/account/AccountLifecycleDe
 import { useAppStore } from '@/stores'
 import {
   accountLifecycleAPI,
+  type AccountLifecycleDegradationSummary,
   type AccountLifecycleListItem,
   type AccountLifecycleOverview,
+  type AccountLifecycleProfile,
   type AccountLifecycleRange,
   type AccountLifecycleStage
 } from '@/api/admin/accountLifecycle'
@@ -800,6 +847,88 @@ function formatDuration(ms: number): string {
 function formatDateTime(raw: string): string {
   const d = new Date(raw)
   return Number.isNaN(d.getTime()) ? raw : d.toLocaleString()
+}
+
+const PLAN_LABELS: Record<string, string> = {
+  free: 'Free',
+  go: 'Go',
+  plus: 'Plus',
+  team: 'Team',
+  pro100: 'Pro 100',
+  pro200: 'Pro 200',
+  pro500: 'Pro 500',
+  enterprise: 'Enterprise',
+  edu: 'Edu',
+  api: 'API'
+}
+
+function formatPlanLabel(plan: string): string {
+  const key = (plan || '').trim().toLowerCase()
+  return PLAN_LABELS[key] || (plan ? plan.toUpperCase() : '-')
+}
+
+function planJourneySteps(profile: AccountLifecycleProfile): string[] {
+  const steps: string[] = []
+  for (const st of profile.plan_history || []) {
+    const p = (st.plan || '').trim().toLowerCase()
+    if (p && steps[steps.length - 1] !== p) {
+      steps.push(p)
+    }
+  }
+  const cur = (profile.plan_type || '').trim().toLowerCase()
+  if (cur && steps[steps.length - 1] !== cur) {
+    steps.push(cur)
+  }
+  return steps
+}
+
+function formatShortSpan(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds || 0))
+  const days = Math.floor(s / 86400)
+  const hours = Math.floor((s % 86400) / 3600)
+  const mins = Math.floor((s % 3600) / 60)
+  if (days > 0) return hours > 0 ? `${days}天${hours}时` : `${days}天`
+  if (hours > 0) return mins > 0 ? `${hours}时${mins}分` : `${hours}小时`
+  if (mins > 0) return `${mins}分`
+  return s > 0 ? '<1分' : '0'
+}
+
+function timelineBarItems(deg: AccountLifecycleDegradationSummary, archivedAt: string | null) {
+  const segs = deg.timeline_segments || []
+  const capMs = archivedAt ? Date.parse(archivedAt) : Date.now()
+  const nowMs = Number.isFinite(capMs) ? capMs : Date.now()
+  const durations = segs.map((seg, idx) => {
+    const startMs = Date.parse(seg.start)
+    const endMs = seg.end
+      ? Date.parse(seg.end)
+      : idx + 1 < segs.length
+        ? Date.parse(segs[idx + 1].start)
+        : nowMs
+    const ms = Number.isFinite(startMs) && Number.isFinite(endMs) ? Math.max(60000, endMs - startMs) : 60000
+    return { state: seg.state, ms }
+  })
+  const total = durations.reduce((acc, item) => acc + item.ms, 0) || 1
+  return durations.map((item) => ({
+    state: item.state,
+    weight: Math.max(item.ms / total, 0.02)
+  }))
+}
+
+function timelineTooltip(deg: AccountLifecycleDegradationSummary, archivedAt: string | null): string {
+  const segs = deg.timeline_segments || []
+  if (!segs.length) return ''
+  const capMs = archivedAt ? Date.parse(archivedAt) : Date.now()
+  const nowMs = Number.isFinite(capMs) ? capMs : Date.now()
+  return segs
+    .slice(-6)
+    .map((seg, idx, arr) => {
+      const startMs = Date.parse(seg.start)
+      const endMs = seg.end ? Date.parse(seg.end) : idx + 1 < arr.length ? Date.parse(arr[idx + 1].start) : nowMs
+      const dur = Number.isFinite(startMs) && Number.isFinite(endMs) ? formatShortSpan((endMs - startMs) / 1000) : '-'
+      const label = seg.state === 'degraded' ? t('admin.accountLifecycle.detail.degradation.statuses.degraded') : t('admin.accountLifecycle.detail.degradation.statuses.normal')
+      return `${label} ${dur}`
+    })
+    .join(' → ')
 }
 
 function syncDetailFromQuery() {

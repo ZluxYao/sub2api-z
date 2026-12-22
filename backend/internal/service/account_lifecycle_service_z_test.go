@@ -120,7 +120,14 @@ func (r *stubAccountLifecycleRepo) UpdateProfile(_ context.Context, accountID in
 	if input.ReviewNotes != nil {
 		p.ReviewNotes = *input.ReviewNotes
 	}
+	if input.UpdatePlanHistory {
+		p.PlanHistory = append([]AccountLifecyclePlanStage(nil), input.PlanHistory...)
+	}
 	return p, nil
+}
+
+func (r *stubAccountLifecycleRepo) SyncDegradationTimeline(_ context.Context, _ int64, _ []AccountLifecycleDegradationSegment) error {
+	return nil
 }
 
 func (r *stubAccountLifecycleRepo) GetRecentAccountErrorCounts(_ context.Context, _ int64, _ time.Time) (int64, int64, error) {
@@ -239,4 +246,56 @@ func TestAccountLifecycleServiceUpdateProfileValidation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ArchiveReasonDegraded, profile.ArchiveReason)
 	require.Equal(t, notes, profile.ReviewNotes)
+}
+
+func TestExtractAccountLifecyclePlanAndTimelineStats(t *testing.T) {
+	acc1 := &Account{
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Name:        "21 pro500 test@example.com",
+		Credentials: map[string]any{"plan_type": "promax"},
+	}
+	require.Equal(t, "pro500", ExtractAccountLifecyclePlan(acc1))
+
+	acc2 := &Account{
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Name:        "02 pro200 test@example.com",
+		Credentials: map[string]any{"plan_type": "chatgpt_pro"},
+	}
+	require.Equal(t, "pro200", ExtractAccountLifecyclePlan(acc2))
+
+	acc3 := &Account{
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+		Name:     "04 plus test@example.com",
+	}
+	require.Equal(t, "plus", ExtractAccountLifecyclePlan(acc3))
+
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	t1 := t0.Add(72 * time.Hour)
+	t2 := t1.Add(24 * time.Hour)
+	now := t2.Add(24 * time.Hour)
+	summary := &AccountLifecycleDegradationSummary{MonitorStatus: AccountMonitorStatusNormal}
+	HydrateDegradationTimelineStats(summary, []AccountLifecycleDegradationSegment{
+		{State: "normal", Start: t0, End: &t1, Last: t1, Rounds: 20},
+		{State: "degraded", Start: t1, End: &t2, Last: t2, Rounds: 8},
+		{State: "normal", Start: t2, Last: now, Rounds: 10},
+	}, nil, now)
+	require.Equal(t, int64(96*3600), summary.TotalNormalSeconds)
+	require.Equal(t, int64(24*3600), summary.TotalDegradedSeconds)
+	require.Equal(t, 2, summary.StateTransitions)
+	require.NotNil(t, summary.NormalTimeRatio)
+	require.Equal(t, 80.0, *summary.NormalTimeRatio)
+
+	stages, err := NormalizeLifecyclePlanHistory([]AccountLifecyclePlanStage{
+		{Plan: "chatgpt_pro", At: t2},
+		{Plan: "Free", At: t0},
+		{Plan: "Plus", At: t1},
+	})
+	require.NoError(t, err)
+	require.Len(t, stages, 3)
+	require.Equal(t, "free", stages[0].Plan)
+	require.Equal(t, "plus", stages[1].Plan)
+	require.Equal(t, "pro200", stages[2].Plan)
 }

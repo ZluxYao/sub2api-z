@@ -478,8 +478,25 @@ func (s *BuiltinAccountMonitorService) handleStateSynced(snapshots []builtinmoni
 			}
 		}
 
-		// Sync historical degraded timeline segments once into Account Lifecycle events.
-		if s.lifecycleService != nil && len(snap.DegradedSegments) > 0 {
+		// Sync full normal/degraded timeline segments onto lifecycle profile so list & detail show the complete process.
+		if s.lifecycleService != nil && len(snap.TimelineSegments) > 0 {
+			lcSegs := make([]AccountLifecycleDegradationSegment, 0, len(snap.TimelineSegments))
+			for _, seg := range snap.TimelineSegments {
+				lcSegs = append(lcSegs, AccountLifecycleDegradationSegment{
+					State:       seg.State,
+					Start:       seg.Start.UTC(),
+					End:         seg.End,
+					Last:        seg.Last.UTC(),
+					Rounds:      seg.Rounds,
+					Wobble:      seg.Wobble,
+					Failures503: seg.Failures503,
+				})
+			}
+			_ = s.lifecycleService.SyncDegradationTimeline(ctx, snap.AccountID, lcSegs)
+		}
+
+		// Sync historical normal/degraded transitions once into Account Lifecycle events.
+		if s.lifecycleService != nil && (len(snap.TimelineSegments) > 0 || len(snap.DegradedSegments) > 0) {
 			existingEvs, _, _ := s.lifecycleService.ListEvents(ctx, snap.AccountID, LifecycleEventDegradationChanged, 1, 20)
 			alreadySynced := false
 			for _, ev := range existingEvs {
@@ -489,26 +506,70 @@ func (s *BuiltinAccountMonitorService) handleStateSynced(snapshots []builtinmoni
 				}
 			}
 			if !alreadySynced {
-				for _, seg := range snap.DegradedSegments {
-					at := seg.Start.UTC()
-					if at.IsZero() {
-						at = seg.Last.UTC()
+				if len(snap.TimelineSegments) > 0 {
+					for i, seg := range snap.TimelineSegments {
+						at := seg.Start.UTC()
+						if at.IsZero() {
+							at = seg.Last.UTC()
+						}
+						isDeg := seg.State == "degraded"
+						sev := LifecycleSeveritySuccess
+						title := fmt.Sprintf("正常阶段（共 %d 轮）", seg.Rounds)
+						fromSt := AccountMonitorStatusDegraded
+						toSt := AccountMonitorStatusNormal
+						if isDeg {
+							sev = LifecycleSeverityError
+							title = fmt.Sprintf("进入降智阶段（共 %d 轮）", seg.Rounds)
+							fromSt = AccountMonitorStatusNormal
+							toSt = AccountMonitorStatusDegraded
+						} else if i == 0 {
+							title = fmt.Sprintf("初始正常阶段（共 %d 轮）", seg.Rounds)
+							fromSt = AccountMonitorStatusUnknown
+						} else {
+							title = fmt.Sprintf("恢复正常（共 %d 轮）", seg.Rounds)
+						}
+						endLabel := "至今"
+						if seg.End != nil && !seg.End.IsZero() {
+							endLabel = seg.End.Format("2006-01-02 15:04")
+						}
+						s.lifecycleService.RecordEventAt(
+							snap.AccountID,
+							LifecycleEventDegradationChanged,
+							sev,
+							"builtin_timeline_sync",
+							title,
+							fmt.Sprintf("起止：%s ~ %s；503 折算：%d 轮", seg.Start.Format("2006-01-02 15:04"), endLabel, seg.Failures503),
+							map[string]any{
+								"from_status":  fromSt,
+								"to_status":    toSt,
+								"rounds":       seg.Rounds,
+								"failures_503": seg.Failures503,
+							},
+							at,
+						)
 					}
-					s.lifecycleService.RecordEventAt(
-						snap.AccountID,
-						LifecycleEventDegradationChanged,
-						LifecycleSeverityError,
-						"builtin_timeline_sync",
-						fmt.Sprintf("历史降智段（共 %d 轮）", seg.Rounds),
-						fmt.Sprintf("起止：%s ~ %s；503 折算：%d 轮", seg.Start.Format("2006-01-02 15:04"), seg.Last.Format("2006-01-02 15:04"), seg.Failures503),
-						map[string]any{
-							"from_status":  AccountMonitorStatusNormal,
-							"to_status":    AccountMonitorStatusDegraded,
-							"rounds":       seg.Rounds,
-							"failures_503": seg.Failures503,
-						},
-						at,
-					)
+				} else {
+					for _, seg := range snap.DegradedSegments {
+						at := seg.Start.UTC()
+						if at.IsZero() {
+							at = seg.Last.UTC()
+						}
+						s.lifecycleService.RecordEventAt(
+							snap.AccountID,
+							LifecycleEventDegradationChanged,
+							LifecycleSeverityError,
+							"builtin_timeline_sync",
+							fmt.Sprintf("历史降智段（共 %d 轮）", seg.Rounds),
+							fmt.Sprintf("起止：%s ~ %s；503 折算：%d 轮", seg.Start.Format("2006-01-02 15:04"), seg.Last.Format("2006-01-02 15:04"), seg.Failures503),
+							map[string]any{
+								"from_status":  AccountMonitorStatusNormal,
+								"to_status":    AccountMonitorStatusDegraded,
+								"rounds":       seg.Rounds,
+								"failures_503": seg.Failures503,
+							},
+							at,
+						)
+					}
 				}
 			}
 		}

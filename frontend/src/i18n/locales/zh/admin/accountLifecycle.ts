@@ -168,6 +168,38 @@ export default {
           unknown: '未检测'
         }
       },
+      journey: {
+        title: '全生命周期轨迹（套餐升级与智商过程）',
+        planPathTitle: '套餐升级历程',
+        editPlanPath: '编辑套餐历程',
+        addPlanStage: '添加阶段',
+        presetFreePlusPro: '预设 Free → Plus → Pro 200',
+        presetFreePlusPro500: '预设 Free → Plus → Pro 500',
+        planNotePlaceholder: '备注（可选，如升级卡/续订）',
+        planSaved: '套餐历程已保存',
+        planSaveFailed: '保存套餐历程失败',
+        planEmpty: '暂无套餐阶段记录（同步 OAuth 凭据后自动识别，也可点击右侧补录历史阶段）',
+        currentTag: '当前',
+        processTitle: '正常 / 降智全过程时间轴',
+        normalTotal: '累计正常时长',
+        degradedTotal: '累计降智时长',
+        normalRatio: '正常时长占比',
+        transitions: '状态切换 / 段数',
+        transitionsValue: '{switches} 次（共 {segments} 段）',
+        processEmpty: '暂无完整正常/降智分段记录，账号完成智商检测后会自动生成时间轴',
+        segmentDetail: '{state} {duration} · {rounds} 轮',
+        expandSegments: '展开全部 {count} 段',
+        collapseSegments: '收起分段',
+        toNow: '至今',
+        tableProcessSummary: '正常 {normal} · 降智 {degraded}（切换 {switches} 次）',
+        tableNormalRatio: '正常占 {rate}',
+        eventFilters: {
+          all: '全部',
+          plan: '套餐变更',
+          degradation: '降智与恢复',
+          ops: '异常与运维'
+        }
+      },
       profileSection: '复盘与扩展档案（预留资产对接字段）',
       profileSaved: '复盘档案已保存',
       profileSaveFailed: '保存复盘档案失败',
@@ -203,6 +235,7 @@ export default {
         expired: '已过期',
         archived: '归档删除',
         profile_updated: '更新复盘',
+        plan_changed: '套餐变更',
         degradation_changed: '降智变化'
       }
     }

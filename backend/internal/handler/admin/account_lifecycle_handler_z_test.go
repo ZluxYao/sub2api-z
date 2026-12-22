@@ -71,6 +71,9 @@ func (r *handlerTestLifecycleRepo) UpdateProfile(_ context.Context, accountID in
 func (r *handlerTestLifecycleRepo) GetRecentAccountErrorCounts(context.Context, int64, time.Time) (int64, int64, error) {
 	return 0, 0, nil
 }
+func (r *handlerTestLifecycleRepo) SyncDegradationTimeline(context.Context, int64, []service.AccountLifecycleDegradationSegment) error {
+	return nil
+}
 
 func TestAccountLifecycleHandlerEndpoints(t *testing.T) {
 	gin.SetMode(gin.TestMode)

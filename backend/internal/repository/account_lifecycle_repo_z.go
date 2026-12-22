@@ -128,6 +128,34 @@ func (r *accountLifecycleRepository) SyncProfilesFromAccounts(ctx context.Contex
 		return err
 	}
 
+	// Load existing plan snapshots in one query so we can detect plan upgrades/changes (e.g. free -> plus -> pro200).
+	type prevPlanSnap struct {
+		plan         string
+		createdAt    time.Time
+		registeredAt sql.NullTime
+		extMeta      map[string]any
+	}
+	prevMap := make(map[int64]prevPlanSnap, len(batch))
+	if pRows, pErr := r.db.QueryContext(ctx, `SELECT account_id, COALESCE(plan_type, ''), created_at, registered_at, external_meta FROM account_lifecycle_profiles`); pErr == nil {
+		for pRows.Next() {
+			var (
+				aid   int64
+				p     string
+				cat   time.Time
+				rat   sql.NullTime
+				extB  []byte
+			)
+			if pRows.Scan(&aid, &p, &cat, &rat, &extB) == nil {
+				meta := map[string]any{}
+				if len(extB) > 0 {
+					_ = json.Unmarshal(extB, &meta)
+				}
+				prevMap[aid] = prevPlanSnap{plan: p, createdAt: cat, registeredAt: rat, extMeta: meta}
+			}
+		}
+		_ = pRows.Close()
+	}
+
 	now := time.Now().UTC()
 	for _, item := range batch {
 		acc := buildSyntheticLifecycleAccount(item.id, item.name, item.platform, item.acctType, item.status, item.errMsg, item.tempReason, item.credsJSON, item.extraJSON, item.expiresAt)
@@ -174,6 +202,25 @@ func (r *accountLifecycleRepository) SyncProfilesFromAccounts(ctx context.Contex
 			groupsRaw,
 		); err != nil {
 			return err
+		}
+
+		// Record initial plan stage or automatic plan transition (e.g. free -> plus -> pro200).
+		if plan != "" {
+			prev, hasPrev := prevMap[item.id]
+			var existingStages []service.AccountLifecyclePlanStage
+			var anchorAt time.Time
+			if hasPrev {
+				existingStages = parsePlanHistoryFromMeta(prev.extMeta)
+				if prev.registeredAt.Valid {
+					anchorAt = prev.registeredAt.Time.UTC()
+				} else if !prev.createdAt.IsZero() {
+					anchorAt = prev.createdAt.UTC()
+				}
+			}
+			if anchorAt.IsZero() {
+				anchorAt = now
+			}
+			r.reconcileAutoPlanStage(ctx, item.id, existingStages, prev.plan, plan, anchorAt, now)
 		}
 	}
 
@@ -995,6 +1042,9 @@ func (r *accountLifecycleRepository) ListAccounts(ctx context.Context, filter se
 			monStatus, monLastRound, monLastProbe, monLastDeg, monStreakStart,
 			monRegion, monStopCode, monTotalRuns, monDegRuns, monWobbleRuns, monDecisive, monPassRuns, monDegEvents, now,
 		)
+		if segs := parseDegradationTimelineFromMeta(item.Profile.ExternalMeta); len(segs) > 0 {
+			service.HydrateDegradationTimelineStats(item.Degradation, segs, item.Profile.ArchivedAt, now)
+		}
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -1047,6 +1097,15 @@ func (r *accountLifecycleRepository) GetDetail(ctx context.Context, accountID in
 		related = []service.AccountLifecycleRelatedAccount{}
 	}
 	degradation := r.getDegradationSummaryForAccount(ctx, accountID)
+	if degradation != nil && profile != nil {
+		segs := parseDegradationTimelineFromMeta(profile.ExternalMeta)
+		if len(segs) == 0 && len(degradation.RecentRuns) > 0 {
+			segs = buildFallbackSegmentsFromRuns(degradation.RecentRuns)
+		}
+		if len(segs) > 0 {
+			service.HydrateDegradationTimelineStats(degradation, segs, profile.ArchivedAt, time.Now().UTC())
+		}
+	}
 
 	startStr := ""
 	endStr := ""
@@ -1478,6 +1537,19 @@ func (r *accountLifecycleRepository) UpdateProfile(ctx context.Context, accountI
 	if input.AccountEmail != nil {
 		sets = append(sets, "account_email = "+nextArg(*input.AccountEmail))
 	}
+	if input.UpdatePlanHistory {
+		phJSON, mErr := json.Marshal(input.PlanHistory)
+		if mErr != nil {
+			return nil, fmt.Errorf("marshal plan_history: %w", mErr)
+		}
+		sets = append(sets, "external_meta = jsonb_set(COALESCE(external_meta, '{}'::jsonb), '{plan_history}', "+nextArg(string(phJSON))+"::jsonb, true)")
+		if len(input.PlanHistory) > 0 {
+			latestPlan := input.PlanHistory[len(input.PlanHistory)-1].Plan
+			if latestPlan != "" {
+				sets = append(sets, "plan_type = "+nextArg(latestPlan))
+			}
+		}
+	}
 
 	idArg := nextArg(accountID)
 	res, err := r.db.ExecContext(ctx, "UPDATE account_lifecycle_profiles SET "+strings.Join(sets, ", ")+" WHERE account_id = "+idArg, args...)
@@ -1591,6 +1663,20 @@ func hydrateLifecycleProfileNulls(
 	}
 	if profile.ExternalMeta == nil {
 		profile.ExternalMeta = map[string]any{}
+	}
+	profile.PlanType = service.NormalizeLifecyclePlan(profile.PlanType)
+	profile.PlanHistory = parsePlanHistoryFromMeta(profile.ExternalMeta)
+	if len(profile.PlanHistory) == 0 && profile.PlanType != "" {
+		anchor := profile.CreatedAt
+		if profile.RegisteredAt != nil && !profile.RegisteredAt.IsZero() {
+			anchor = *profile.RegisteredAt
+		}
+		if anchor.IsZero() {
+			anchor = now
+		}
+		profile.PlanHistory = []service.AccountLifecyclePlanStage{
+			{Plan: profile.PlanType, At: anchor.UTC(), Source: "auto"},
+		}
 	}
 	profile.SurvivalDays = service.ComputeSurvivalDays(profile.CreatedAt, profile.ArchivedAt, now)
 	if profile.MonthlyCostCurrency == "" {
@@ -1770,4 +1856,191 @@ func (r *accountLifecycleRepository) getDegradationSummaryForAccount(ctx context
 		summary.RecentRuns = recent
 	}
 	return summary
+}
+
+func (r *accountLifecycleRepository) SyncDegradationTimeline(ctx context.Context, accountID int64, segments []service.AccountLifecycleDegradationSegment) error {
+	if r == nil || r.db == nil || accountID <= 0 || len(segments) == 0 {
+		return nil
+	}
+	// Cap stored segments to the latest 120 chronological segments to keep JSONB compact.
+	if len(segments) > 120 {
+		segments = segments[len(segments)-120:]
+	}
+	raw, err := json.Marshal(segments)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, `
+		UPDATE account_lifecycle_profiles
+		SET external_meta = jsonb_set(COALESCE(external_meta, '{}'::jsonb), '{degradation_timeline}', $1::jsonb, true),
+		    updated_at = NOW()
+		WHERE account_id = $2
+	`, string(raw), accountID)
+	return err
+}
+
+func (r *accountLifecycleRepository) reconcileAutoPlanStage(
+	ctx context.Context,
+	accountID int64,
+	existingStages []service.AccountLifecyclePlanStage,
+	prevPlanRaw, newPlanRaw string,
+	anchorAt, now time.Time,
+) {
+	newPlan := service.NormalizeLifecyclePlan(newPlanRaw)
+	if newPlan == "" {
+		return
+	}
+	prevPlan := service.NormalizeLifecyclePlan(prevPlanRaw)
+	if len(existingStages) == 0 {
+		initial := []service.AccountLifecyclePlanStage{
+			{Plan: newPlan, At: anchorAt.UTC(), Source: "auto"},
+		}
+		if prevPlan != "" && prevPlan != newPlan {
+			initial = []service.AccountLifecyclePlanStage{
+				{Plan: prevPlan, At: anchorAt.UTC(), Source: "auto"},
+				{Plan: newPlan, At: now.UTC(), Source: "auto"},
+			}
+			r.insertPlanChangedEvent(ctx, accountID, prevPlan, newPlan, now)
+		}
+		r.persistPlanHistoryMeta(ctx, accountID, initial)
+		return
+	}
+
+	last := existingStages[len(existingStages)-1]
+	lastPlan := service.NormalizeLifecyclePlan(last.Plan)
+	if lastPlan == newPlan {
+		return
+	}
+	updated := append(append([]service.AccountLifecyclePlanStage(nil), existingStages...), service.AccountLifecyclePlanStage{
+		Plan:   newPlan,
+		At:     now.UTC(),
+		Source: "auto",
+	})
+	if len(updated) > 30 {
+		updated = updated[len(updated)-30:]
+	}
+	r.persistPlanHistoryMeta(ctx, accountID, updated)
+	r.insertPlanChangedEvent(ctx, accountID, lastPlan, newPlan, now)
+}
+
+func (r *accountLifecycleRepository) persistPlanHistoryMeta(ctx context.Context, accountID int64, stages []service.AccountLifecyclePlanStage) {
+	raw, err := json.Marshal(stages)
+	if err != nil {
+		return
+	}
+	_, _ = r.db.ExecContext(ctx, `
+		UPDATE account_lifecycle_profiles
+		SET external_meta = jsonb_set(COALESCE(external_meta, '{}'::jsonb), '{plan_history}', $1::jsonb, true),
+		    updated_at = NOW()
+		WHERE account_id = $2
+	`, string(raw), accountID)
+}
+
+func (r *accountLifecycleRepository) insertPlanChangedEvent(ctx context.Context, accountID int64, fromPlan, toPlan string, occurredAt time.Time) {
+	sev := service.LifecycleSeverityInfo
+	if service.LifecyclePlanRank(toPlan) > service.LifecyclePlanRank(fromPlan) {
+		sev = service.LifecycleSeveritySuccess
+	}
+	_ = r.InsertEvent(ctx, &service.AccountLifecycleEvent{
+		AccountID: accountID,
+		EventType: service.LifecycleEventPlanChanged,
+		Severity:  sev,
+		Source:    service.LifecycleSourceSystem,
+		Title:     fmt.Sprintf("套餐变更：%s → %s", service.FormatLifecyclePlanLabel(fromPlan), service.FormatLifecyclePlanLabel(toPlan)),
+		Detail:    fmt.Sprintf("自动检测到套餐从 %s 变为 %s", service.FormatLifecyclePlanLabel(fromPlan), service.FormatLifecyclePlanLabel(toPlan)),
+		Metadata: map[string]any{
+			"from_plan": fromPlan,
+			"to_plan":   toPlan,
+		},
+		OccurredAt: occurredAt.UTC(),
+	})
+}
+
+func parsePlanHistoryFromMeta(meta map[string]any) []service.AccountLifecyclePlanStage {
+	if len(meta) == 0 {
+		return nil
+	}
+	raw, ok := meta["plan_history"]
+	if !ok || raw == nil {
+		return nil
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var stages []service.AccountLifecyclePlanStage
+	if json.Unmarshal(b, &stages) != nil || len(stages) == 0 {
+		return nil
+	}
+	out := make([]service.AccountLifecyclePlanStage, 0, len(stages))
+	for _, st := range stages {
+		p := service.NormalizeLifecyclePlan(st.Plan)
+		if p == "" || st.At.IsZero() {
+			continue
+		}
+		st.Plan = p
+		out = append(out, st)
+	}
+	return out
+}
+
+func parseDegradationTimelineFromMeta(meta map[string]any) []service.AccountLifecycleDegradationSegment {
+	if len(meta) == 0 {
+		return nil
+	}
+	raw, ok := meta["degradation_timeline"]
+	if !ok || raw == nil {
+		return nil
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var segs []service.AccountLifecycleDegradationSegment
+	if json.Unmarshal(b, &segs) != nil || len(segs) == 0 {
+		return nil
+	}
+	return segs
+}
+
+func buildFallbackSegmentsFromRuns(runs []service.AccountMonitorRun) []service.AccountLifecycleDegradationSegment {
+	if len(runs) == 0 {
+		return nil
+	}
+	// runs are newest-first; walk oldest-first.
+	segs := make([]service.AccountLifecycleDegradationSegment, 0, 8)
+	for i := len(runs) - 1; i >= 0; i-- {
+		run := runs[i]
+		if run.RoundResult != service.MonitorRoundNormal && run.RoundResult != service.MonitorRoundWobble && run.RoundResult != service.MonitorRoundDegraded {
+			continue
+		}
+		state := "normal"
+		wobble := 0
+		if run.RoundResult == service.MonitorRoundDegraded {
+			state = "degraded"
+		} else if run.RoundResult == service.MonitorRoundWobble {
+			wobble = 1
+		}
+		at := run.CreatedAt.UTC()
+		if n := len(segs); n > 0 && segs[n-1].State == state {
+			segs[n-1].Rounds++
+			segs[n-1].Wobble += wobble
+			if at.After(segs[n-1].Last) {
+				segs[n-1].Last = at
+			}
+			continue
+		}
+		if n := len(segs); n > 0 {
+			end := at
+			segs[n-1].End = &end
+		}
+		segs = append(segs, service.AccountLifecycleDegradationSegment{
+			State:  state,
+			Start:  at,
+			Last:   at,
+			Rounds: 1,
+			Wobble: wobble,
+		})
+	}
+	return segs
 }

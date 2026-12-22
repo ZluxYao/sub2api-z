@@ -4,6 +4,51 @@
 
 ---
 
+## 2026-12-22 · v0.2.31-z.9 全生命周期轨迹：套餐演进（Free → Plus → Pro）与正常/降智全过程可视化
+
+- **需求**：用户查看线上「账号生命周期」页面后反馈，希望在生命周期中**清晰明了地展示完整过程**——既包括每个账号从 `Free → Plus → Pro` 的完整套餐升级历程，也包括从头到尾「正常 ↔ 降智」的全过程轨迹；同时从线上截图发现既有 OpenAI OAuth 账号未显示套餐标签。
+- **根因定位与具体改动**：
+  - **修复 OpenAI OAuth 套餐提取缺失 & 自动追踪套餐升级历程（零新增迁移）**：
+    - 排查发现 `ExtractAccountLifecyclePlan` 此前仅读 `account.Extra`，未读官方存储 OAuth 套餐的 `account.Credentials["plan_type"]`；
+    - 更新 `backend/internal/service/account_lifecycle_service_z.go`、`backend/internal/repository/account_lifecycle_repo_z.go` 与 `backend/internal/handler/admin/account_lifecycle_handler_z.go`：
+      - 优先读取 `credentials.plan_type` / `chatgpt_plan_type` → 再读 `extra` → 最后回退解析账号名中的套餐标识，并统一规范化为 `free / go / plus / team / pro100 / pro200 / pro500 / enterprise / edu / api`；
+      - 新增 `LifecycleEventPlanChanged`（`plan_changed`）、`AccountLifecyclePlanStage` 与 `Profile.PlanHistory`：每次 5 分钟聚合或账号更新检测到套餐变化时，自动向 `external_meta.plan_history` 追加阶段并写入 `套餐变更：A → B` 事件；
+      - 扩展 `PATCH /api/v1/admin/account-lifecycle/:id/profile` 支持编辑/补录 `plan_history`（按时间自动排序并校验合法性）。
+  - **完整同步 `正常 ↔ 降智` 全过程分段（持久留档，删号不丢）**：
+    - 更新 `backend/internal/builtinmonitor/builtin_runtime_z.go` 与 `backend/internal/service/builtin_account_monitor_service_z.go`：`ExportLifecycleStates()` 改为通过 `buildTimeline(runs, degrade, recover)` 导出完整的交替 `normal` / `degraded` 分段（不再只导出降智段），并由 `handleStateSynced` 持久化至 `account_lifecycle_profiles.external_meta["degradation_timeline"]`，同时同步正常与降智双方向历史切换事件；
+    - 更新 `backend/internal/repository/account_lifecycle_repo_z.go`：在 `ListAccounts` 与 `GetDetail` 均直接解析 `degradation_timeline`（若缺失则按 `account_monitor_runs` 自动兜底合成），计算 `total_normal_seconds`、`total_degraded_seconds`、`normal_time_ratio` 与 `state_transitions`。
+  - **列表页与详情弹窗清晰明了的全过程可视化 UI**：
+    - 更新 `frontend/src/api/admin/accountLifecycle.ts` 与 `frontend/src/i18n/locales/{zh,en}/admin/accountLifecycle.ts`（双语完整对齐）；
+    - 更新 `frontend/src/views/admin/AccountLifecycleView.vue`：
+      - 「账号与档案」列：当存在多阶段套餐升级时直接展示紧凑路径徽章（如 `Free → Plus → Pro 200`），单阶段清晰展示规范化套餐徽章（如 `Pro 500`、`Pro 200`、`Plus`）；
+      - 「降智情况」列：展示当前状态 + `正常占 XX%`、迷你全过程比例色条（绿=正常、红=降智，悬浮查看各段时长）以及 `正常 X天 · 降智 Y小时（切换 Z 次）`。
+    - 更新 `frontend/src/components/account/AccountLifecycleDetailModal.vue`：
+      - 顶部身份卡下方新增统一**「全生命周期轨迹（套餐升级与智商过程）」**卡片：
+        - 上半部展示可视化水平套餐演进链（每段显示套餐名、停留时长、起始日期与备注，已归档账号末尾串联死因节点），支持点击「编辑套餐历程」展开内联编辑器（提供 `Free → Plus → Pro 200` / `Free → Plus → Pro 500` 一键预设、增删阶段、取消丢弃草稿、保存失败保留草稿）；
+        - 下半部展示全宽比例正常/降智时间条（含起止时间与逐段提示）、4 项核心指标（累计正常时长、累计降智时长、正常时长占比、切换次数与段数）、按时间顺序排列的 `正常 → 降智 → 正常` 分段路径卡片（超 6 段默认折叠可一键展开），并在底部无缝整合最近 15 轮智商色条（移除重复旧卡片）；
+      - 底部「生命周期事件时间线」新增分类筛选（`全部` / `套餐变更` / `降智与恢复` / `异常与运维`）。
+  - **内置监控新增 5h/7d 额度 ≥ 99% 自动跳过探针保护（排查 `#160` 开关消失问题）**：
+    - 排查用户线上截图反馈（账号 5h 额度已达 `100%` 且列表显示 `429 · 待处理`、`恢复调度` 按钮代替绿色开关）：由于原 `builtinmonitor` 仅检查宿主的 `RateLimitResetAt`/`ExpiresAt` 而不检查 `codex_5h_used_percent` / `codex_7d_used_percent`，额度耗尽账号仍被定时探针命中返回 `429`，并触发「按状态码停调（`429`）」进入 `held` 待处理态（界面将开关替换为「恢复调度」按钮）；
+    - 更新 `backend/internal/builtinmonitor/dispatch_actions.go` 与 `backend/internal/builtinmonitor/service.go`：新增 `quotaExhaustedForProbe`（`quotaProbeSkipPercent = 99.0`），当 OpenAI OAuth 账号 5h 或 7d 额度达到 `≥ 99%` 且未过重置时间（优先校验 `codex_5h_reset_at` / `codex_7d_reset_at`，其次 `codex_usage_updated_at + reset_after_seconds`，兜底窗口时长）时，**定时检测、批量检测与自动调度探针自动跳过并记录中文原因（`5h/7d 额度已用 XX%（≥99%），暂缓探针`）**，待重置窗口过后自动恢复探测，单账号手动点击「立即检测」仍可用；同步在 `ApplyConfig` 中将 `AccountHealthyGroups` 纳入免重启拷贝路径，避免调整健康分组时误重置定时探针节奏；
+    - 更新 `backend/internal/builtinmonitor/ui/{index.html,assets/dispatch-ui.js,assets/app.js}` 与 `backend/internal/builtinmonitor/dispatch_stop.go`：在「按状态码停调」选中 `429` 时增加醒目风险提示（提醒 5h/7d 额度耗尽与普通限流会永久关闭调度，建议仅留 `401、403`）；在「自动调度记录」弹窗新增「状态码停调」分类筛选与「一键恢复全部待处理 (N)」批量恢复按钮（支持部分成功明细提示）；清理 `dispatch_stop.go` 中遗留的「管理员 Key / 插件检测」旧文案；
+    - 补充 `TestQuotaExhaustedSkipsProbeAt99Percent` 覆盖 5h `100%`、5h `99.5%`、重置后恢复及正常额度场景。
+  - **版本与单测**：`backend/cmd/server/VERSION` 递增至 `0.2.31-z.9`；补充 `TestExtractAccountLifecyclePlanAndTimelineStats`、`TestQuotaExhaustedSkipsProbeAt99Percent` 与 `AccountLifecycleDetailModal.spec.ts` 套餐历程/全过程时间轴用例。
+- **验证方法与结果**（本机自动化测试、静态检查与前后端一体构建）：
+  - `go test -v -tags unit -count=1 ./internal/builtinmonitor/...`（4/4 通过，含 `TestQuotaExhaustedSkipsProbeAt99Percent`）；
+  - `go test -tags unit -count=1 ./migrations/... ./internal/handler/admin/... ./internal/web/...`：**全部通过**；
+  - `go test -v -tags unit -count=1 -timeout 30s -run "TestBuiltinAccountMonitor|TestLegacyPlugin|TestAccountMonitor|AccountLifecycle|TestExtractAccountLifecycle|ComputeLifecycle|InferAccountArchiveReason" ./internal/service/...`：**9/9 通过**；
+  - `go vet ./internal/builtinmonitor/... ./internal/service/... ./cmd/server/...`（二次复验通过，0 警告）及前期 `repository/handler` `go vet`：**通过（0 警告）**；
+  - `cd frontend && pnpm run check:i18n && pnpm exec vitest run src/views/admin/__tests__/AccountMonitorView.spec.ts src/views/admin/__tests__/AccountLifecycleView.spec.ts src/components/account/__tests__/AccountLifecycleDetailModal.spec.ts && pnpm run build`：**i18n 3/3 通过、Vitest 3 文件 7/7 通过、Vite 生产构建通过**；
+  - `cd backend && go build -tags embed -o /dev/null ./cmd/server`：**前后端一体单二进制编译通过（新增 ≥99% 额度跳过保护后复验通过）**；
+  - 本机浏览器模拟联调（`http://127.0.0.1:18080/admin/account-lifecycle`，基于 `backend/internal/web/dist` 生产产物 + 模拟数据）：验证列表页多阶段套餐演进（`Free → Plus → Pro 200 → Pro 500`）、迷你绿/红比例时间条与汇总文案、详情弹窗「全生命周期轨迹」卡片（套餐升级步进 + 内联编辑/取消 + 正常/降智全过程时间条与 5 段交替卡片 + 15 轮智商色条）渲染正常、无新增控制台报错。
+- **已知限制与未验证项**：
+  - 尚未在线上真实服务器（真实 PostgreSQL/Redis 数据）核对全量回填与窄屏/移动端布局细节；
+  - 升级后点击一次页面顶部「刷新聚合」（或等待 5 分钟定时同步）即可为所有既有 OAuth 账号自动补齐当前套餐徽章，而**升级前**发生过的历史 `Free → Plus` 升级节点因原库未保留历史套餐快照，需按需在详情弹窗点「编辑套餐历程」补录，**升级后**的所有套餐变化会自动记录。
+- **版本与交付物**：
+  - `main-z` 分支已完成 `0.2.31-z.9` 提交并推送至 `origin/main-z` 及发布标签 `v0.2.31-z.9`（由 GitHub Actions 自动构建发布多架构二进制与 Docker 镜像）。
+
+---
+
 ## 2026-12-22 · v0.2.31-z.8 内置账号检测深度原生化、免管理员 Key 与单账号健康分组恢复
 
 - **需求**：用户上线 `v0.2.31-z.7` 后依次确认并提出本版优化目标：

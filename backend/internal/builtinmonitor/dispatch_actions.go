@@ -22,7 +22,8 @@ func (c Config) bankQuestion(id string) (TestCase, bool) {
 }
 
 // dispatchProbeAllowed keeps the host's hard limits: no probes while the
-// account is rate limited or expired. Overload pauses may still be probed.
+// account is rate limited, expired, or has 5h/7d Codex quota >= 99% exhausted.
+// Overload pauses may still be probed.
 func dispatchProbeAllowed(raw []byte, now time.Time) bool {
 	var state struct {
 		AutoPauseOnExpired          bool
@@ -34,7 +35,110 @@ func dispatchProbeAllowed(raw []byte, now time.Time) bool {
 	if state.AutoPauseOnExpired && state.ExpiresAt != nil && !state.ExpiresAt.After(now) {
 		return false
 	}
-	return state.RateLimitResetAt == nil || !state.RateLimitResetAt.After(now)
+	if state.RateLimitResetAt != nil && state.RateLimitResetAt.After(now) {
+		return false
+	}
+	if exhausted, _ := quotaExhaustedForProbe(raw, now); exhausted {
+		return false
+	}
+	return true
+}
+
+const quotaProbeSkipPercent = 99.0
+
+// quotaExhaustedForProbe returns true when an OpenAI OAuth account's 5h or 7d Codex
+// quota utilization is >= 99% and its reset window has not yet elapsed.
+func quotaExhaustedForProbe(raw []byte, now time.Time) (bool, string) {
+	if len(raw) == 0 {
+		return false, ""
+	}
+	var snap struct {
+		Extra map[string]any `json:"Extra"`
+	}
+	if json.Unmarshal(raw, &snap) != nil || len(snap.Extra) == 0 {
+		return false, ""
+	}
+	extra := snap.Extra
+	updatedAt := parseExtraTime(extra["codex_usage_updated_at"])
+
+	type windowSpec struct {
+		label      string
+		pctKey     string
+		resetAtKey string
+		afterKey   string
+		maxAge     time.Duration
+	}
+	windows := []windowSpec{
+		{label: "5h", pctKey: "codex_5h_used_percent", resetAtKey: "codex_5h_reset_at", afterKey: "codex_5h_reset_after_seconds", maxAge: 5 * time.Hour},
+		{label: "7d", pctKey: "codex_7d_used_percent", resetAtKey: "codex_7d_reset_at", afterKey: "codex_7d_reset_after_seconds", maxAge: 7 * 24 * time.Hour},
+	}
+	for _, w := range windows {
+		pct, ok := parseExtraFloat(extra[w.pctKey])
+		if !ok || pct < quotaProbeSkipPercent {
+			continue
+		}
+		resetAt := parseExtraTime(extra[w.resetAtKey])
+		if resetAt.IsZero() && !updatedAt.IsZero() {
+			if afterSec, okAfter := parseExtraFloat(extra[w.afterKey]); okAfter && afterSec > 0 {
+				resetAt = updatedAt.Add(time.Duration(afterSec * float64(time.Second)))
+			}
+		}
+		if !resetAt.IsZero() {
+			if !resetAt.After(now) {
+				// Window already reset; resume probing.
+				continue
+			}
+			return true, fmt.Sprintf("%s 额度已用 %.0f%%（≥99%%），暂缓探针", w.label, pct)
+		}
+		// Without explicit reset time, trust snapshot only while within window age.
+		if !updatedAt.IsZero() && now.Sub(updatedAt) <= w.maxAge {
+			return true, fmt.Sprintf("%s 额度已用 %.0f%%（≥99%%），暂缓探针", w.label, pct)
+		}
+	}
+	return false, ""
+}
+
+func parseExtraFloat(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case int:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case json.Number:
+		f, err := x.Float64()
+		return f, err == nil
+	case string:
+		f, err := strconv.ParseFloat(x, 64)
+		return f, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func parseExtraTime(v any) time.Time {
+	switch x := v.(type) {
+	case string:
+		if t, err := time.Parse(time.RFC3339Nano, x); err == nil {
+			return t
+		}
+		if t, err := time.Parse(time.RFC3339, x); err == nil {
+			return t
+		}
+		if sec, err := strconv.ParseInt(x, 10, 64); err == nil && sec > 0 {
+			return time.Unix(sec, 0).UTC()
+		}
+	case float64:
+		if x > 0 {
+			return time.Unix(int64(x), 0).UTC()
+		}
+	case int64:
+		if x > 0 {
+			return time.Unix(x, 0).UTC()
+		}
+	}
+	return time.Time{}
 }
 
 // Called with s.mu held by the planner.
@@ -87,6 +191,11 @@ func (s *Service) dispatchProbe(id int64, kind string) {
 	}
 	code, managed, auto := s.dispatchManagedLocked(a)
 	if !managed || !auto || kind == "fast" && (code != channelNormal || d.action503(id, cfg) != "retest_clear" || !d.chain[id] || !(cfg.CountOther503 || cfg.CountOverloaded503)) || kind == "review" && code != channelReview || kind == "cooldown" && code != channelDown {
+		s.mu.Unlock()
+		return
+	}
+	if a.quotaExhausted {
+		retry(a.quotaExhaustedMsg)
 		s.mu.Unlock()
 		return
 	}

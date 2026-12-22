@@ -51,7 +51,8 @@ const (
 	LifecycleEventExpired            = "expired"
 	LifecycleEventArchived           = "archived"
 	LifecycleEventProfileUpdated     = "profile_updated"
-	LifecycleEventDegradationChanged = "degradation_changed" // reserved for Phase 3 native detection
+	LifecycleEventPlanChanged        = "plan_changed"
+	LifecycleEventDegradationChanged = "degradation_changed"
 
 	LifecycleSeverityInfo    = "info"
 	LifecycleSeveritySuccess = "success"
@@ -78,6 +79,25 @@ type AccountLifecycleGroupSnapshot struct {
 	Name string `json:"name"`
 }
 
+// AccountLifecyclePlanStage records one subscription plan phase in an account's journey (e.g. free -> plus -> pro200).
+type AccountLifecyclePlanStage struct {
+	Plan   string    `json:"plan"`
+	At     time.Time `json:"at"`
+	Note   string    `json:"note,omitempty"`
+	Source string    `json:"source,omitempty"` // "auto" | "manual"
+}
+
+// AccountLifecycleDegradationSegment records one continuous normal or degraded segment in an account's IQ process.
+type AccountLifecycleDegradationSegment struct {
+	State       string     `json:"state"` // "normal" | "degraded"
+	Start       time.Time  `json:"start"`
+	End         *time.Time `json:"end,omitempty"`
+	Last        time.Time  `json:"last"`
+	Rounds      int        `json:"rounds"`
+	Wobble      int        `json:"wobble,omitempty"`
+	Failures503 int        `json:"failures_503,omitempty"`
+}
+
 // AccountLifecycleProfile holds durable metadata and pre-delete snapshot for an account.
 type AccountLifecycleProfile struct {
 	AccountID            int64                           `json:"account_id"`
@@ -86,6 +106,7 @@ type AccountLifecycleProfile struct {
 	AccountType          string                          `json:"account_type"`
 	AccountEmail         string                          `json:"account_email"`
 	PlanType             string                          `json:"plan_type"`
+	PlanHistory          []AccountLifecyclePlanStage     `json:"plan_history,omitempty"`
 	LifecycleStage       string                          `json:"lifecycle_stage"`
 	LiveStatus           string                          `json:"live_status"`
 	LiveSchedulable      bool                            `json:"live_schedulable"`
@@ -144,21 +165,26 @@ type AccountLifecycleMetrics struct {
 	ROIMultiple          *float64 `json:"roi_multiple"`
 }
 
-// AccountLifecycleDegradationSummary aggregates degradation status and probe history for an account.
+// AccountLifecycleDegradationSummary aggregates degradation status and full normal/degraded process for an account.
 type AccountLifecycleDegradationSummary struct {
-	MonitorStatus     string              `json:"monitor_status"`
-	LastRoundResult   string              `json:"last_round_result"`
-	LastProbeAt       *time.Time          `json:"last_probe_at"`
-	LastDegradedAt    *time.Time          `json:"last_degraded_at"`
-	NormalStreakDays  float64             `json:"normal_streak_days"`
-	DegradedEvents    int64               `json:"degraded_events"`
-	TotalProbeRuns    int64               `json:"total_probe_runs"`
-	DegradedProbeRuns int64               `json:"degraded_probe_runs"`
-	WobbleProbeRuns   int64               `json:"wobble_probe_runs"`
-	ProbePassRate     *float64            `json:"probe_pass_rate"`
-	Region            string              `json:"region"`
-	StopCode          int                 `json:"stop_code"`
-	RecentRuns        []AccountMonitorRun `json:"recent_runs,omitempty"`
+	MonitorStatus        string                               `json:"monitor_status"`
+	LastRoundResult      string                               `json:"last_round_result"`
+	LastProbeAt          *time.Time                           `json:"last_probe_at"`
+	LastDegradedAt       *time.Time                           `json:"last_degraded_at"`
+	NormalStreakDays     float64                              `json:"normal_streak_days"`
+	DegradedEvents       int64                                `json:"degraded_events"`
+	TotalProbeRuns       int64                                `json:"total_probe_runs"`
+	DegradedProbeRuns    int64                                `json:"degraded_probe_runs"`
+	WobbleProbeRuns      int64                                `json:"wobble_probe_runs"`
+	ProbePassRate        *float64                             `json:"probe_pass_rate"`
+	Region               string                               `json:"region"`
+	StopCode             int                                  `json:"stop_code"`
+	TimelineSegments     []AccountLifecycleDegradationSegment `json:"timeline_segments,omitempty"`
+	TotalNormalSeconds   int64                                `json:"total_normal_seconds"`
+	TotalDegradedSeconds int64                                `json:"total_degraded_seconds"`
+	NormalTimeRatio      *float64                             `json:"normal_time_ratio"`
+	StateTransitions     int                                  `json:"state_transitions"`
+	RecentRuns           []AccountMonitorRun                  `json:"recent_runs,omitempty"`
 }
 
 // AccountLifecycleListItem represents one row in the Account Lifecycle table.
@@ -297,8 +323,10 @@ type UpdateAccountLifecycleProfileInput struct {
 	SourceBatch         *string    `json:"source_batch"`
 	MonthlyCost         *float64   `json:"monthly_cost"`
 	ClearMonthlyCost    bool       `json:"clear_monthly_cost"`
-	MonthlyCostCurrency *string    `json:"monthly_cost_currency"`
-	AccountEmail        *string    `json:"account_email"`
+	MonthlyCostCurrency *string                     `json:"monthly_cost_currency"`
+	AccountEmail        *string                     `json:"account_email"`
+	PlanHistory         []AccountLifecyclePlanStage `json:"plan_history,omitempty"`
+	UpdatePlanHistory   bool                        `json:"update_plan_history,omitempty"`
 }
 
 // AccountLifecycleSyncResult describes a sync/backfill run.
@@ -320,6 +348,7 @@ type AccountLifecycleRepository interface {
 	GetDetail(ctx context.Context, accountID int64, rangeKey string, startDate, endDate *time.Time, eventLimit int) (*AccountLifecycleDetailResponse, error)
 	ListEvents(ctx context.Context, accountID int64, eventType string, page, pageSize int) ([]AccountLifecycleEvent, int64, error)
 	UpdateProfile(ctx context.Context, accountID int64, input *UpdateAccountLifecycleProfileInput) (*AccountLifecycleProfile, error)
+	SyncDegradationTimeline(ctx context.Context, accountID int64, segments []AccountLifecycleDegradationSegment) error
 	GetRecentAccountErrorCounts(ctx context.Context, accountID int64, since time.Time) (count403 int64, count401 int64, err error)
 }
 
@@ -614,6 +643,23 @@ func (s *AccountLifecycleService) OnAccountUpdated(before, after *Account, group
 			map[string]any{"group_ids": newGroupIDs},
 		)
 	}
+	beforePlan := ExtractAccountLifecyclePlan(before)
+	afterPlan := ExtractAccountLifecyclePlan(after)
+	if beforePlan != "" && afterPlan != "" && beforePlan != afterPlan {
+		sev := LifecycleSeverityInfo
+		if LifecyclePlanRank(afterPlan) > LifecyclePlanRank(beforePlan) {
+			sev = LifecycleSeveritySuccess
+		}
+		s.RecordEvent(
+			after.ID,
+			LifecycleEventPlanChanged,
+			sev,
+			LifecycleSourceAdmin,
+			fmt.Sprintf("套餐变更：%s → %s", FormatLifecyclePlanLabel(beforePlan), FormatLifecyclePlanLabel(afterPlan)),
+			"",
+			map[string]any{"from_plan": beforePlan, "to_plan": afterPlan},
+		)
+	}
 }
 
 // OnBeforeAccountDelete captures groups/proxy/status snapshot and infers archive reason before account_groups is deleted.
@@ -811,6 +857,13 @@ func (s *AccountLifecycleService) UpdateProfile(ctx context.Context, accountID i
 		em := strings.ToLower(strings.TrimSpace(*input.AccountEmail))
 		input.AccountEmail = &em
 	}
+	if input.UpdatePlanHistory {
+		cleaned, err := NormalizeLifecyclePlanHistory(input.PlanHistory)
+		if err != nil {
+			return nil, err
+		}
+		input.PlanHistory = cleaned
+	}
 
 	profile, err := s.repo.UpdateProfile(ctx, accountID, input)
 	if err != nil {
@@ -826,6 +879,14 @@ func (s *AccountLifecycleService) UpdateProfile(ctx context.Context, accountID i
 		nil,
 	)
 	return profile, nil
+}
+
+// SyncDegradationTimeline persists the full alternating normal/degraded timeline segments for an account.
+func (s *AccountLifecycleService) SyncDegradationTimeline(ctx context.Context, accountID int64, segments []AccountLifecycleDegradationSegment) error {
+	if s == nil || s.repo == nil || accountID <= 0 {
+		return nil
+	}
+	return s.repo.SyncDegradationTimeline(ctx, accountID, segments)
 }
 
 // IsValidArchiveReason validates canonical archive reason codes.
@@ -1001,17 +1062,197 @@ func ExtractAccountLifecycleEmail(acc *Account) string {
 }
 
 // ExtractAccountLifecyclePlan extracts a concise plan label from account metadata.
+var lifecyclePlanNameTokenRegexp = regexp.MustCompile(`(?i)(?:^|[\s\-_./])(pro500|promax|pro200|pro100|prolite|plus|team|chatgptgo|go|free|pro)(?:$|[\s\-_./])`)
+
+// NormalizeLifecyclePlan canonicalizes raw subscription plan strings (from credentials, extra, or name).
+func NormalizeLifecyclePlan(raw string) string {
+	cleaned := strings.ToLower(strings.TrimSpace(raw))
+	if cleaned == "" {
+		return ""
+	}
+	compact := strings.NewReplacer(" ", "", "-", "", "_", "").Replace(cleaned)
+	switch compact {
+	case "free", "basic", "xbasic":
+		return "free"
+	case "go", "chatgptgo":
+		return "go"
+	case "plus":
+		return "plus"
+	case "team", "selfservebusinessusagebased", "selfservebusinessprolite":
+		return "team"
+	case "prolite", "pro100":
+		return "pro100"
+	case "pro", "chatgptpro", "pro200":
+		return "pro200"
+	case "promax", "pro500":
+		return "pro500"
+	case "business", "enterprise", "ent26", "enterprisecbpusagebased", "enterprisecbpautomation":
+		return "enterprise"
+	case "edu", "eduplus", "edupro":
+		return "edu"
+	case "api", "apikey":
+		return "api"
+	default:
+		if len(cleaned) > 32 {
+			return cleaned[:32]
+		}
+		return cleaned
+	}
+}
+
+// FormatLifecyclePlanLabel formats a canonical plan key into a crisp display label.
+func FormatLifecyclePlanLabel(plan string) string {
+	switch NormalizeLifecyclePlan(plan) {
+	case "free":
+		return "Free"
+	case "go":
+		return "Go"
+	case "plus":
+		return "Plus"
+	case "team":
+		return "Team"
+	case "pro100":
+		return "Pro 100"
+	case "pro200":
+		return "Pro 200"
+	case "pro500":
+		return "Pro 500"
+	case "enterprise":
+		return "Enterprise"
+	case "edu":
+		return "Edu"
+	case "api":
+		return "API"
+	default:
+		return strings.TrimSpace(plan)
+	}
+}
+
+// LifecyclePlanRank orders common plans so upgrades vs downgrades can be distinguished.
+func LifecyclePlanRank(plan string) int {
+	switch NormalizeLifecyclePlan(plan) {
+	case "free":
+		return 1
+	case "go":
+		return 2
+	case "plus":
+		return 3
+	case "team":
+		return 4
+	case "pro100":
+		return 5
+	case "pro200":
+		return 6
+	case "pro500":
+		return 7
+	case "enterprise":
+		return 8
+	default:
+		return 0
+	}
+}
+
+// NormalizeLifecyclePlanHistory validates, normalizes, and chronologically sorts plan stages.
+func NormalizeLifecyclePlanHistory(stages []AccountLifecyclePlanStage) ([]AccountLifecyclePlanStage, error) {
+	if len(stages) > 30 {
+		return nil, fmt.Errorf("plan_history cannot exceed 30 entries")
+	}
+	out := make([]AccountLifecyclePlanStage, 0, len(stages))
+	for _, st := range stages {
+		plan := NormalizeLifecyclePlan(st.Plan)
+		if plan == "" {
+			return nil, fmt.Errorf("plan stage requires a valid plan name")
+		}
+		if st.At.IsZero() {
+			return nil, fmt.Errorf("plan stage %q requires a timestamp", plan)
+		}
+		src := strings.TrimSpace(st.Source)
+		if src == "" {
+			src = "manual"
+		}
+		out = append(out, AccountLifecyclePlanStage{
+			Plan:   plan,
+			At:     st.At.UTC(),
+			Note:   truncateLifecycleText(st.Note, 120),
+			Source: src,
+		})
+	}
+	// Stable chronological order by At ascending.
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && out[j].At.Before(out[j-1].At); j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out, nil
+}
+
+// HydrateDegradationTimelineStats computes cumulative normal/degraded seconds, ratio, and transition count from segments.
+func HydrateDegradationTimelineStats(summary *AccountLifecycleDegradationSummary, segments []AccountLifecycleDegradationSegment, endCap *time.Time, now time.Time) {
+	if summary == nil || len(segments) == 0 {
+		return
+	}
+	summary.TimelineSegments = segments
+	var normalSec, degradedSec int64
+	for i, seg := range segments {
+		if seg.Start.IsZero() {
+			continue
+		}
+		end := now
+		if seg.End != nil && !seg.End.IsZero() {
+			end = *seg.End
+		} else if i+1 < len(segments) && !segments[i+1].Start.IsZero() {
+			end = segments[i+1].Start
+		} else if endCap != nil && !endCap.IsZero() && endCap.Before(end) {
+			end = *endCap
+		}
+		dur := int64(end.Sub(seg.Start).Seconds())
+		if dur < 0 {
+			dur = 0
+		}
+		if seg.State == "degraded" {
+			degradedSec += dur
+		} else {
+			normalSec += dur
+		}
+	}
+	summary.TotalNormalSeconds = normalSec
+	summary.TotalDegradedSeconds = degradedSec
+	if len(segments) > 1 {
+		summary.StateTransitions = len(segments) - 1
+	}
+	total := normalSec + degradedSec
+	if total > 0 {
+		ratio := float64(normalSec) * 100.0 / float64(total)
+		ratio = float64(int64(ratio*10+0.5)) / 10
+		summary.NormalTimeRatio = &ratio
+	}
+}
+
 func ExtractAccountLifecyclePlan(acc *Account) string {
 	if acc == nil {
 		return ""
 	}
+	for _, key := range []string{"plan_type", "chatgpt_plan_type"} {
+		if raw := strings.TrimSpace(acc.GetCredential(key)); raw != "" {
+			if norm := NormalizeLifecyclePlan(raw); norm != "" {
+				return norm
+			}
+		}
+	}
 	for _, key := range []string{"chatgpt_plan_type", "plan_type", "subscription_tier", "subscription_plan", "tier"} {
 		if raw := strings.TrimSpace(acc.GetExtraString(key)); raw != "" {
-			return strings.ToLower(raw)
+			if norm := NormalizeLifecyclePlan(raw); norm != "" {
+				return norm
+			}
 		}
 	}
 	if acc.Type == AccountTypeAPIKey {
 		return "api"
+	}
+	if m := lifecyclePlanNameTokenRegexp.FindStringSubmatch(acc.Name); len(m) >= 2 {
+		if norm := NormalizeLifecyclePlan(m[1]); norm != "" {
+			return norm
+		}
 	}
 	return ""
 }

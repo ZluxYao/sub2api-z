@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBuiltinProbeUsesNativeOAuthTransport(t *testing.T) {
@@ -161,5 +162,67 @@ func TestParseConfigValidatesAccountHealthyGroups(t *testing.T) {
 	raw, _ = json.Marshal(base)
 	if _, err := parseConfig(raw); err == nil {
 		t.Fatalf("expected error when binding mild channel group 20 as healthy group")
+	}
+}
+
+func TestQuotaExhaustedSkipsProbeAt99Percent(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+
+	// 5h = 100% with future reset -> skip probe & disallow dispatch probe
+	meta100, _ := json.Marshal(map[string]any{
+		"Extra": map[string]any{
+			"codex_5h_used_percent":  100.0,
+			"codex_5h_reset_at":      now.Add(3 * time.Hour).Format(time.RFC3339),
+			"codex_7d_used_percent":  88.0,
+			"codex_usage_updated_at": now.Add(-5 * time.Minute).Format(time.RFC3339),
+		},
+	})
+	if ok, msg := quotaExhaustedForProbe(meta100, now); !ok || msg == "" {
+		t.Fatalf("expected 5h=100%% future reset to be exhausted, got (%v, %q)", ok, msg)
+	}
+	if dispatchProbeAllowed(meta100, now) {
+		t.Fatalf("expected dispatchProbeAllowed=false when 5h=100%%")
+	}
+
+	// 5h = 99.5% with reset_after_seconds in future -> skip probe
+	meta99, _ := json.Marshal(map[string]any{
+		"Extra": map[string]any{
+			"codex_5h_used_percent":        99.5,
+			"codex_5h_reset_after_seconds": 7200,
+			"codex_usage_updated_at":       now.Add(-10 * time.Minute).Format(time.RFC3339),
+		},
+	})
+	if ok, _ := quotaExhaustedForProbe(meta99, now); !ok {
+		t.Fatalf("expected 5h=99.5%% with future reset_after_seconds to be exhausted")
+	}
+
+	// 5h = 100% but reset_at already in the past -> resume probing!
+	metaExpiredWindow, _ := json.Marshal(map[string]any{
+		"Extra": map[string]any{
+			"codex_5h_used_percent":  100.0,
+			"codex_5h_reset_at":      now.Add(-5 * time.Minute).Format(time.RFC3339),
+			"codex_usage_updated_at": now.Add(-4 * time.Hour).Format(time.RFC3339),
+		},
+	})
+	if ok, _ := quotaExhaustedForProbe(metaExpiredWindow, now); ok {
+		t.Fatalf("expected elapsed 5h reset window to resume probing")
+	}
+	if !dispatchProbeAllowed(metaExpiredWindow, now) {
+		t.Fatalf("expected dispatchProbeAllowed=true after 5h window reset")
+	}
+
+	// 5h = 50%, 7d = 88% -> normal probing allowed
+	metaNormal, _ := json.Marshal(map[string]any{
+		"Extra": map[string]any{
+			"codex_5h_used_percent":  50.0,
+			"codex_7d_used_percent":  88.0,
+			"codex_usage_updated_at": now.Add(-5 * time.Minute).Format(time.RFC3339),
+		},
+	})
+	if ok, _ := quotaExhaustedForProbe(metaNormal, now); ok {
+		t.Fatalf("expected 5h=50%%/7d=88%% to allow probing")
+	}
+	if !dispatchProbeAllowed(metaNormal, now) {
+		t.Fatalf("expected dispatchProbeAllowed=true for 5h=50%%/7d=88%%")
 	}
 }

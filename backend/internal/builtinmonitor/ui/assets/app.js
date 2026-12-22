@@ -2487,24 +2487,77 @@
   $("account-dispatch").addEventListener("change",accountDispatchHint);
   $("dispatch-summary").addEventListener("click",()=>bridge.manual?openDispatchRecord():openSettings("dispatch"));
   const record={kind:"",events:[],request:0};
+  function releasableHeldIDs(){
+    const stops=state.snapshot?.dispatch?.stops||{};
+    return Object.entries(stops).filter(([,h])=>h&&!h.pending).map(([id])=>Number(id)).filter(id=>id>0).sort((a,b)=>a-b);
+  }
+  function updateDispatchResumeAll(){
+    const btn=$("dispatch-resume-all");
+    if(!btn)return;
+    const ids=bridge.accounts?releasableHeldIDs():[];
+    btn.hidden=!ids.length;
+    btn.disabled=state.busy;
+    if(ids.length)btn.textContent=`一键恢复全部待处理 (${ids.length})`;
+  }
+  async function resumeAllHeldStops(){
+    if(state.busy||!bridge.accounts)return;
+    const ids=releasableHeldIDs();
+    if(!ids.length)return;
+    state.busy=true;controls();updateDispatchResumeAll();
+    const okIDs=[],failed=[];
+    try{
+      for(const id of ids){
+        try{
+          const response=await bridge.request("account.schedule",{account_id:id,enabled:true});
+          if(!state.alive)return;
+          applyAccount(response.account);
+          await bridge.request("dispatch.confirm",{account_id:id});
+          okIDs.push(id);
+        }catch(error){
+          failed.push(`#${id}（${error.message}）`);
+        }
+      }
+      await refresh();
+      if($("dispatch-dialog").open){
+        const pill=dispatch.status(state.snapshot);
+        $("dispatch-status-line").textContent=pill?.text||"自动调度未开启";
+        const result=await bridge.request("dispatch.events",{});
+        if(state.alive){record.events=result.events||[];renderDispatchRecord();}
+      }
+      if(!failed.length){
+        notify(`已一键恢复全部 ${okIDs.length} 个待处理账号的调度。`,true);
+      }else if(okIDs.length){
+        notify(`已恢复 ${okIDs.length} 个账号（#${okIDs.join("、#")}）；仍有 ${failed.length} 个失败：${failed.join("；")}`);
+      }else{
+        notify(`恢复失败：${failed.join("；")}`);
+      }
+    }catch(error){
+      notify(error.message);
+    }finally{
+      state.busy=false;controls();updateDispatchResumeAll();
+    }
+  }
   function renderDispatchRecord(){
-    const rows=record.events.filter(e=>!record.kind||e.kind===record.kind||(record.kind==="move"&&["move_failed","skip","human"].includes(e.kind))||(record.kind==="round"&&e.kind==="cooldown"));
+    const rows=record.events.filter(e=>!record.kind||e.kind===record.kind||(record.kind==="stop"&&["stop","stop_failed","resume"].includes(e.kind))||(record.kind==="move"&&["move_failed","skip","human"].includes(e.kind))||(record.kind==="round"&&e.kind==="cooldown"));
     $("dispatch-list").replaceChildren(...rows.map(e=>{const v=dispatch.eventView(e,state.saved.dispatch?.mode),item=node("div",undefined,"log-entry dispatch-event"),head=node("div",undefined,"dispatch-event-head");
       head.append(badge(v.kind,v.tone),node("strong",v.account));if(v.path)head.append(node("span",v.path,"dispatch-path"));head.append(node("small",time(e.at),"meta"));
       item.append(head,node("p",e.text,"dispatch-event-text"));return item;}));
     if(!rows.length)$("dispatch-list").append(node("p",record.events.length?"没有这一类的记录。":"还没有自动调度记录。","field-hint"));
     $("dispatch-count").textContent=`共 ${rows.length} 条`;
+    updateDispatchResumeAll();
     for(const b of $("dispatch-filter").querySelectorAll("button"))b.setAttribute("aria-pressed",String(b.dataset.kind===record.kind));
   }
   async function openDispatchRecord(){
     const pill=dispatch.status(state.snapshot);$("dispatch-status-line").textContent=pill?.text||"自动调度未开启";
     $("dispatch-filter").querySelector('[data-kind="move"]').textContent=dispatch.kindNames(state.saved.dispatch?.mode).move;
+    updateDispatchResumeAll();
     $("dispatch-dialog").showModal();$("dispatch-list").replaceChildren(node("p","正在读取…","field-hint"));
     const request=++record.request;
     try{const result=await bridge.request("dispatch.events",{});if(request!==record.request)return;record.events=result.events||[];renderDispatchRecord();}
     catch(error){if(request===record.request)$("dispatch-list").replaceChildren(node("p",error.message,"field-hint danger-text"));}
   }
   for(const b of $("dispatch-filter").querySelectorAll("button"))b.addEventListener("click",()=>{record.kind=b.dataset.kind;renderDispatchRecord();});
+  $("dispatch-resume-all")?.addEventListener("click",resumeAllHeldStops);
   $("close-dispatch").addEventListener("click",()=>$("dispatch-dialog").close());
   // Plugin's own log: the host discards plugin stderr, so crashes are kept here.
   const diag={view:null,request:0,tab:"critical"};
