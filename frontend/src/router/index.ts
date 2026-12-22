@@ -548,6 +548,19 @@ const routes: RouteRecordRaw[] = [
       descriptionKey: 'admin.accounts.description'
     }
   },
+  // sub2api-z: 账号生命周期与历史复盘页面
+  {
+    path: '/admin/account-lifecycle',
+    name: 'AdminAccountLifecycle',
+    component: () => import('@/views/admin/AccountLifecycleView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Account Lifecycle',
+      titleKey: 'admin.accountLifecycle.title',
+      descriptionKey: 'admin.accountLifecycle.description'
+    }
+  },
   {
     path: '/admin/plugins',
     name: 'AdminPlugins',

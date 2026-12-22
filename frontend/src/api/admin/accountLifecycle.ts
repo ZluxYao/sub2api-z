@@ -1,0 +1,268 @@
+/**
+ * sub2api-z: Admin Account Lifecycle API client
+ */
+
+import { apiClient } from '../client'
+import type { EndpointStat, ModelStat, PaginatedResponse } from '@/types'
+
+export type AccountLifecycleStage = 'active' | 'archived' | 'all'
+export type AccountLifecycleRange = 'today' | '7d' | '30d' | 'all' | 'custom'
+export type AccountArchiveReason =
+  | ''
+  | 'banned_403'
+  | 'auth_invalid'
+  | 'degraded'
+  | 'expired'
+  | 'manual'
+  | 'other'
+
+export interface AccountLifecycleGroupSnapshot {
+  id: number
+  name: string
+}
+
+export interface AccountLifecycleProfile {
+  account_id: number
+  account_name: string
+  platform: string
+  account_type: string
+  account_email: string
+  plan_type: string
+  lifecycle_stage: 'active' | 'archived' | string
+  live_status: string
+  live_schedulable: boolean
+  live_error_message: string
+  archive_reason: AccountArchiveReason | string
+  archive_reason_auto: boolean
+  review_notes: string
+  registered_at: string | null
+  upgrade_status: string
+  source_batch: string
+  monthly_cost: number | null
+  monthly_cost_currency: string
+  created_at: string
+  first_used_at: string | null
+  last_used_at: string | null
+  expires_at: string | null
+  archived_at: string | null
+  survival_days: number
+  snapshot_status: string
+  snapshot_error_message: string
+  snapshot_proxy_id: number | null
+  snapshot_proxy_name: string
+  snapshot_groups: AccountLifecycleGroupSnapshot[]
+  external_meta: Record<string, any>
+}
+
+export interface AccountLifecycleMetrics {
+  success_requests: number
+  error_total: number
+  error_401: number
+  error_403: number
+  error_429: number
+  error_503: number
+  error_5xx: number
+  error_other: number
+  non_429_errors: number
+  total_attempts: number
+  effective_attempts: number
+  effective_success_rate: number | null
+  total_success_rate: number | null
+  input_tokens: number
+  output_tokens: number
+  cache_creation_tokens: number
+  cache_read_tokens: number
+  total_tokens: number
+  cache_hit_rate: number | null
+  standard_cost: number
+  account_cost: number
+  user_cost: number
+  avg_duration_ms: number
+  avg_first_token_ms: number
+  model_mismatch_count: number
+  active_days: number
+  daily_avg_standard_cost: number
+  roi_multiple: number | null
+}
+
+export interface AccountLifecycleListItem {
+  profile: AccountLifecycleProfile
+  metrics: AccountLifecycleMetrics
+}
+
+export interface AccountLifecycleOverview {
+  total_accounts: number
+  active_accounts: number
+  archived_accounts: number
+  avg_survival_days: number
+  avg_standard_cost_per_account: number
+  metrics: AccountLifecycleMetrics
+  archive_reason_counts: Record<string, number>
+}
+
+export interface AccountLifecycleListResponse {
+  items: AccountLifecycleListItem[]
+  total: number
+  page: number
+  page_size: number
+  range: AccountLifecycleRange
+  start_date: string
+  end_date: string
+  overview: AccountLifecycleOverview
+  last_synced_at: string | null
+}
+
+export interface AccountLifecycleDailyPoint {
+  date: string
+  label: string
+  success_requests: number
+  error_total: number
+  error_401: number
+  error_403: number
+  error_429: number
+  error_503: number
+  error_5xx: number
+  error_other: number
+  effective_success_rate: number | null
+  total_success_rate: number | null
+  input_tokens: number
+  output_tokens: number
+  cache_creation_tokens: number
+  cache_read_tokens: number
+  total_tokens: number
+  standard_cost: number
+  account_cost: number
+  user_cost: number
+  avg_duration_ms: number
+  avg_first_token_ms: number
+}
+
+export interface AccountLifecycleEvent {
+  id: number
+  account_id: number
+  event_type: string
+  severity: 'info' | 'success' | 'warning' | 'error' | string
+  source: string
+  title: string
+  detail: string
+  metadata: Record<string, any>
+  occurred_at: string
+}
+
+export interface AccountLifecycleRelatedAccount {
+  account_id: number
+  account_name: string
+  platform: string
+  plan_type: string
+  lifecycle_stage: string
+  archive_reason: string
+  created_at: string
+  archived_at: string | null
+  survival_days: number
+  standard_cost: number
+  total_tokens: number
+}
+
+export interface AccountLifecycleDetailResponse {
+  profile: AccountLifecycleProfile
+  range: AccountLifecycleRange
+  start_date: string
+  end_date: string
+  summary: AccountLifecycleMetrics
+  lifetime: AccountLifecycleMetrics
+  daily_trend: AccountLifecycleDailyPoint[]
+  models: ModelStat[]
+  endpoints: EndpointStat[]
+  upstream_endpoints: EndpointStat[]
+  events: AccountLifecycleEvent[]
+  events_total: number
+  related_accounts: AccountLifecycleRelatedAccount[]
+  last_synced_at: string | null
+}
+
+export interface AccountLifecycleListQuery {
+  stage?: AccountLifecycleStage
+  range?: AccountLifecycleRange
+  start_date?: string
+  end_date?: string
+  platform?: string
+  type?: string
+  status?: string
+  archive_reason?: string
+  source_batch?: string
+  search?: string
+  sort_by?: string
+  sort_order?: 'asc' | 'desc'
+  page?: number
+  page_size?: number
+}
+
+export interface UpdateAccountLifecycleProfilePayload {
+  archive_reason?: string
+  review_notes?: string
+  registered_at?: string
+  clear_registered_at?: boolean
+  upgrade_status?: string
+  source_batch?: string
+  monthly_cost?: number | null
+  clear_monthly_cost?: boolean
+  monthly_cost_currency?: string
+  account_email?: string
+}
+
+export interface AccountLifecycleSyncResult {
+  full_backfill: boolean
+  synced_at: string | null
+  duration_ms: number
+}
+
+export async function list(params: AccountLifecycleListQuery): Promise<AccountLifecycleListResponse> {
+  const { data } = await apiClient.get('/admin/account-lifecycle', { params })
+  return data
+}
+
+export async function getDetail(
+  accountId: number,
+  params?: {
+    range?: AccountLifecycleRange
+    start_date?: string
+    end_date?: string
+    event_limit?: number
+  }
+): Promise<AccountLifecycleDetailResponse> {
+  const { data } = await apiClient.get(`/admin/account-lifecycle/${accountId}`, { params })
+  return data
+}
+
+export async function listEvents(
+  accountId: number,
+  params?: { event_type?: string; page?: number; page_size?: number }
+): Promise<PaginatedResponse<AccountLifecycleEvent>> {
+  const { data } = await apiClient.get(`/admin/account-lifecycle/${accountId}/events`, { params })
+  return data
+}
+
+export async function updateProfile(
+  accountId: number,
+  payload: UpdateAccountLifecycleProfilePayload
+): Promise<AccountLifecycleProfile> {
+  const { data } = await apiClient.patch(`/admin/account-lifecycle/${accountId}/profile`, payload)
+  return data
+}
+
+export async function triggerSync(fullBackfill = false): Promise<AccountLifecycleSyncResult> {
+  const { data } = await apiClient.post('/admin/account-lifecycle/sync', {
+    full_backfill: fullBackfill
+  })
+  return data
+}
+
+export const accountLifecycleAPI = {
+  list,
+  getDetail,
+  listEvents,
+  updateProfile,
+  triggerSync
+}
+
+export default accountLifecycleAPI

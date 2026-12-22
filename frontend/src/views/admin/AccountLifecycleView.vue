@@ -1,0 +1,724 @@
+<template>
+  <AppLayout>
+    <div class="space-y-5">
+      <!-- Top Controls: Stage Tabs + Range Pills + Sync Actions -->
+      <div class="card p-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <!-- Stage Tabs -->
+          <div class="inline-flex rounded-xl bg-gray-100 p-1 dark:bg-dark-800">
+            <button
+              v-for="tab in stageTabs"
+              :key="tab.value"
+              type="button"
+              :class="[
+                'flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-sm font-medium transition',
+                stage === tab.value
+                  ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
+                  : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
+              ]"
+              @click="switchStage(tab.value)"
+            >
+              <span>{{ tab.label }}</span>
+            </button>
+          </div>
+
+          <!-- Range Pills + Sync Buttons -->
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="inline-flex flex-wrap items-center gap-1 rounded-xl bg-gray-100 p-1 dark:bg-dark-800">
+              <button
+                v-for="r in rangeOptions"
+                :key="r.value"
+                type="button"
+                :class="[
+                  'rounded-lg px-2.5 py-1 text-xs font-medium transition',
+                  range === r.value
+                    ? 'bg-primary-600 text-white shadow-sm'
+                    : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
+                ]"
+                @click="selectRange(r.value)"
+              >
+                {{ r.label }}
+              </button>
+            </div>
+
+            <template v-if="range === 'custom'">
+              <input v-model="customStart" type="date" class="input h-8 w-36 py-1 text-xs" />
+              <span class="text-xs text-gray-400">-</span>
+              <input v-model="customEnd" type="date" class="input h-8 w-36 py-1 text-xs" />
+              <button type="button" class="btn btn-primary h-8 px-3 text-xs" @click="reload(true)">
+                {{ t('admin.accountLifecycle.actions.applyCustomRange') }}
+              </button>
+            </template>
+
+            <button
+              type="button"
+              class="btn btn-secondary h-8 px-3 text-xs"
+              :disabled="syncing"
+              @click="handleSync(false)"
+            >
+              <Icon name="refresh" size="sm" :class="['mr-1', syncing && 'animate-spin']" />
+              {{ syncing ? t('admin.accountLifecycle.actions.syncing') : t('admin.accountLifecycle.actions.syncRecent') }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary h-8 px-3 text-xs"
+              :disabled="syncing"
+              @click="handleSync(true)"
+            >
+              {{ t('admin.accountLifecycle.actions.fullBackfill') }}
+            </button>
+          </div>
+        </div>
+
+        <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500 dark:text-gray-400">
+          <span>{{ t('admin.accountLifecycle.description') }}</span>
+          <span>
+            {{
+              lastSyncedAt
+                ? t('admin.accountLifecycle.meta.lastSynced', { time: formatDateTime(lastSyncedAt) })
+                : t('admin.accountLifecycle.meta.notSyncedYet')
+            }}
+          </span>
+        </div>
+      </div>
+
+      <!-- Cohort Overview Cards -->
+      <div v-if="overview" class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
+        <div class="card p-4">
+          <div class="text-xs font-medium text-gray-500 dark:text-gray-400">
+            {{ t('admin.accountLifecycle.overview.accountsCount') }}
+          </div>
+          <div class="mt-1 text-2xl font-bold text-gray-900 dark:text-white">
+            {{ formatNumber(overview.total_accounts) }}
+          </div>
+          <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {{
+              t('admin.accountLifecycle.overview.activeArchivedSplit', {
+                active: formatNumber(overview.active_accounts),
+                archived: formatNumber(overview.archived_accounts)
+              })
+            }}
+          </div>
+        </div>
+
+        <div class="card p-4">
+          <div class="text-xs font-medium text-gray-500 dark:text-gray-400">
+            {{ t('admin.accountLifecycle.overview.totalStandardCost') }}
+          </div>
+          <div class="mt-1 text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+            ${{ formatCost(overview.metrics.standard_cost) }}
+          </div>
+          <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {{
+              t('admin.accountLifecycle.overview.userAndAccountCost', {
+                user: formatCost(overview.metrics.user_cost),
+                account: formatCost(overview.metrics.account_cost)
+              })
+            }}
+          </div>
+        </div>
+
+        <div class="card p-4">
+          <div class="text-xs font-medium text-gray-500 dark:text-gray-400">
+            {{ t('admin.accountLifecycle.overview.totalTokens') }}
+          </div>
+          <div class="mt-1 text-2xl font-bold text-gray-900 dark:text-white">
+            {{ formatTokens(overview.metrics.total_tokens) }}
+          </div>
+          <div class="mt-1 text-xs text-teal-600 dark:text-teal-400">
+            {{ t('admin.accountLifecycle.overview.cacheHitRate', { rate: formatPercent(overview.metrics.cache_hit_rate) }) }}
+          </div>
+        </div>
+
+        <div class="card p-4">
+          <div class="text-xs font-medium text-gray-500 dark:text-gray-400">
+            {{ t('admin.accountLifecycle.overview.effectiveSuccessRate') }}
+          </div>
+          <div :class="['mt-1 text-2xl font-bold', successRateColor(overview.metrics.effective_success_rate)]">
+            {{ formatPercent(overview.metrics.effective_success_rate) }}
+          </div>
+          <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {{
+              t('admin.accountLifecycle.overview.totalSuccessRate', {
+                rate: formatPercent(overview.metrics.total_success_rate),
+                errors: formatNumber(overview.metrics.non_429_errors)
+              })
+            }}
+          </div>
+        </div>
+
+        <div class="card p-4">
+          <div class="text-xs font-medium text-gray-500 dark:text-gray-400">
+            {{ t('admin.accountLifecycle.overview.avgSurvival') }}
+          </div>
+          <div class="mt-1 text-2xl font-bold text-indigo-600 dark:text-indigo-400">
+            {{ t('admin.accountLifecycle.meta.daysUnit', { days: overview.avg_survival_days }) }}
+          </div>
+          <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {{ t('admin.accountLifecycle.overview.avgCostPerAccount', { cost: formatCost(overview.avg_standard_cost_per_account) }) }}
+          </div>
+        </div>
+      </div>
+
+      <!-- Archive Reason Distribution Strip (visible when archived accounts exist) -->
+      <div
+        v-if="archiveReasonBreakdown.length > 0 && stage !== 'active'"
+        class="card flex flex-wrap items-center gap-2 px-4 py-3"
+      >
+        <span class="text-xs font-semibold text-gray-600 dark:text-gray-300">
+          {{ t('admin.accountLifecycle.archiveDistribution') }}:
+        </span>
+        <button
+          v-for="item in archiveReasonBreakdown"
+          :key="item.reason"
+          type="button"
+          :class="[
+            'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition',
+            filters.archive_reason === item.reason
+              ? 'bg-rose-600 text-white'
+              : 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-dark-700 dark:text-gray-200 dark:hover:bg-dark-600'
+          ]"
+          @click="toggleArchiveReasonFilter(item.reason)"
+        >
+          <span>{{ archiveReasonLabel(item.reason) }}</span>
+          <span class="font-semibold">{{ item.count }}</span>
+        </button>
+      </div>
+
+      <!-- Filter Bar -->
+      <div class="card p-4">
+        <div class="flex flex-wrap items-center gap-3">
+          <div class="relative min-w-[220px] flex-1">
+            <Icon
+              name="search"
+              size="sm"
+              class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
+            />
+            <input
+              v-model.trim="filters.search"
+              type="text"
+              class="input pl-9 text-sm"
+              :placeholder="t('admin.accountLifecycle.filters.searchPlaceholder')"
+              @keyup.enter="reload(true)"
+            />
+          </div>
+
+          <select v-model="filters.platform" class="input w-36 text-sm" @change="reload(true)">
+            <option value="">{{ t('admin.accountLifecycle.filters.allPlatforms') }}</option>
+            <option value="openai">OpenAI</option>
+            <option value="anthropic">Claude / Anthropic</option>
+            <option value="gemini">Gemini</option>
+            <option value="antigravity">Antigravity</option>
+            <option value="grok">Grok</option>
+          </select>
+
+          <select v-if="stage !== 'archived'" v-model="filters.status" class="input w-36 text-sm" @change="reload(true)">
+            <option value="">{{ t('admin.accountLifecycle.filters.allStatuses') }}</option>
+            <option value="active">active</option>
+            <option value="error">error</option>
+            <option value="disabled">disabled</option>
+          </select>
+
+          <select v-if="stage !== 'active'" v-model="filters.archive_reason" class="input w-40 text-sm" @change="reload(true)">
+            <option value="">{{ t('admin.accountLifecycle.filters.allArchiveReasons') }}</option>
+            <option value="banned_403">{{ t('admin.accountLifecycle.archiveReasons.banned_403') }}</option>
+            <option value="auth_invalid">{{ t('admin.accountLifecycle.archiveReasons.auth_invalid') }}</option>
+            <option value="degraded">{{ t('admin.accountLifecycle.archiveReasons.degraded') }}</option>
+            <option value="expired">{{ t('admin.accountLifecycle.archiveReasons.expired') }}</option>
+            <option value="manual">{{ t('admin.accountLifecycle.archiveReasons.manual') }}</option>
+            <option value="other">{{ t('admin.accountLifecycle.archiveReasons.other') }}</option>
+          </select>
+
+          <select v-model="sortBy" class="input w-44 text-sm" @change="reload(true)">
+            <option v-for="opt in sortOptions" :key="opt.value" :value="opt.value">
+              {{ opt.label }}
+            </option>
+          </select>
+
+          <button
+            type="button"
+            class="btn btn-secondary h-9 px-3 text-xs"
+            @click="toggleSortOrder"
+          >
+            {{ sortOrder === 'desc' ? '↓ DESC' : '↑ ASC' }}
+          </button>
+
+          <button type="button" class="btn btn-primary h-9 px-4 text-sm" :disabled="loading" @click="reload(true)">
+            {{ t('common.search') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Data Table -->
+      <div class="card overflow-hidden">
+        <div v-if="loading" class="flex items-center justify-center py-16">
+          <LoadingSpinner />
+        </div>
+
+        <div v-else-if="items.length === 0" class="py-16 text-center text-sm text-gray-500 dark:text-gray-400">
+          {{ emptyMessage }}
+        </div>
+
+        <div v-else class="overflow-x-auto">
+          <table class="min-w-full divide-y divide-gray-200 dark:divide-dark-700">
+            <thead class="bg-gray-50 dark:bg-dark-800/80">
+              <tr>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400">
+                  {{ t('admin.accountLifecycle.columns.account') }}
+                </th>
+                <th class="px-3 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400">
+                  {{ t('admin.accountLifecycle.columns.stageAndStatus') }}
+                </th>
+                <th class="px-3 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400">
+                  {{ t('admin.accountLifecycle.columns.survival') }}
+                </th>
+                <th class="px-3 py-3 text-right text-xs font-semibold text-gray-500 dark:text-gray-400">
+                  {{ t('admin.accountLifecycle.columns.cost') }}
+                </th>
+                <th class="px-3 py-3 text-right text-xs font-semibold text-gray-500 dark:text-gray-400">
+                  {{ t('admin.accountLifecycle.columns.tokens') }}
+                </th>
+                <th class="px-3 py-3 text-right text-xs font-semibold text-gray-500 dark:text-gray-400">
+                  {{ t('admin.accountLifecycle.columns.successRate') }}
+                </th>
+                <th class="px-3 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400">
+                  {{ t('admin.accountLifecycle.columns.errors') }}
+                </th>
+                <th class="px-3 py-3 text-right text-xs font-semibold text-gray-500 dark:text-gray-400">
+                  {{ t('admin.accountLifecycle.columns.latency') }}
+                </th>
+                <th class="px-4 py-3 text-right text-xs font-semibold text-gray-500 dark:text-gray-400">
+                  {{ t('admin.accountLifecycle.columns.actions') }}
+                </th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100 bg-white dark:divide-dark-700/70 dark:bg-dark-900/40">
+              <tr
+                v-for="row in items"
+                :key="row.profile.account_id"
+                class="cursor-pointer transition hover:bg-gray-50/90 dark:hover:bg-dark-800/70"
+                @click="openDetail(row.profile.account_id)"
+              >
+                <!-- Account -->
+                <td class="px-4 py-3">
+                  <div class="max-w-[260px]">
+                    <div class="flex items-center gap-1.5">
+                      <span class="truncate font-medium text-gray-900 dark:text-white" :title="row.profile.account_name">
+                        {{ row.profile.account_name || `#${row.profile.account_id}` }}
+                      </span>
+                      <span class="shrink-0 font-mono text-[11px] text-gray-400">#{{ row.profile.account_id }}</span>
+                    </div>
+                    <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
+                      <span class="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium dark:bg-dark-700">
+                        {{ row.profile.platform }}
+                      </span>
+                      <span
+                        v-if="row.profile.plan_type"
+                        class="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium uppercase text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+                      >
+                        {{ row.profile.plan_type }}
+                      </span>
+                      <span
+                        v-if="row.profile.source_batch"
+                        class="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-700 dark:bg-amber-900/30 dark:text-amber-300"
+                      >
+                        {{ row.profile.source_batch }}
+                      </span>
+                      <span v-if="row.profile.account_email" class="truncate max-w-[160px]" :title="row.profile.account_email">
+                        {{ row.profile.account_email }}
+                      </span>
+                    </div>
+                  </div>
+                </td>
+
+                <!-- Stage / Status -->
+                <td class="whitespace-nowrap px-3 py-3">
+                  <div class="flex flex-col gap-1">
+                    <span
+                      :class="[
+                        'inline-flex w-fit rounded-full px-2 py-0.5 text-xs font-medium',
+                        row.profile.lifecycle_stage === 'archived'
+                          ? 'bg-gray-200 text-gray-700 dark:bg-dark-600 dark:text-gray-200'
+                          : row.profile.live_status === 'active'
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                            : row.profile.live_status === 'error'
+                              ? 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
+                              : 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
+                      ]"
+                    >
+                      {{
+                        row.profile.lifecycle_stage === 'archived'
+                          ? archiveReasonLabel(row.profile.archive_reason)
+                          : row.profile.live_status || 'active'
+                      }}
+                    </span>
+                    <span v-if="row.profile.snapshot_proxy_name" class="text-[11px] text-gray-400">
+                      {{ row.profile.snapshot_proxy_name }}
+                    </span>
+                  </div>
+                </td>
+
+                <!-- Survival & Active Days -->
+                <td class="whitespace-nowrap px-3 py-3 text-xs">
+                  <div class="font-semibold text-gray-900 dark:text-gray-100">
+                    {{ t('admin.accountLifecycle.meta.daysUnit', { days: row.profile.survival_days }) }}
+                  </div>
+                  <div class="text-gray-500 dark:text-gray-400">
+                    {{ t('admin.accountLifecycle.meta.activeDaysHint', { days: row.metrics.active_days }) }}
+                  </div>
+                </td>
+
+                <!-- Cost -->
+                <td class="whitespace-nowrap px-3 py-3 text-right text-xs">
+                  <div class="font-semibold text-emerald-600 dark:text-emerald-400">
+                    ${{ formatCost(row.metrics.standard_cost) }}
+                  </div>
+                  <div class="text-gray-500 dark:text-gray-400">
+                    ${{ formatCost(row.metrics.user_cost) }}
+                    <span
+                      v-if="row.metrics.roi_multiple !== null"
+                      class="ml-1 rounded bg-primary-50 px-1 py-0.5 text-[10px] font-semibold text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
+                    >
+                      {{ row.metrics.roi_multiple.toFixed(1) }}x
+                    </span>
+                  </div>
+                </td>
+
+                <!-- Tokens & Cache -->
+                <td class="whitespace-nowrap px-3 py-3 text-right text-xs">
+                  <div class="font-semibold text-gray-900 dark:text-gray-100">
+                    {{ formatTokens(row.metrics.total_tokens) }}
+                  </div>
+                  <div class="text-teal-600 dark:text-teal-400">
+                    {{ formatPercent(row.metrics.cache_hit_rate) }}
+                  </div>
+                </td>
+
+                <!-- Success Rate -->
+                <td class="whitespace-nowrap px-3 py-3 text-right text-xs">
+                  <div :class="['font-semibold', successRateColor(row.metrics.effective_success_rate)]">
+                    {{ formatPercent(row.metrics.effective_success_rate) }}
+                  </div>
+                  <div class="text-gray-500 dark:text-gray-400">
+                    {{ formatNumber(row.metrics.success_requests) }} ok
+                  </div>
+                </td>
+
+                <!-- Errors -->
+                <td class="px-3 py-3">
+                  <div v-if="row.metrics.error_total > 0" class="flex flex-wrap gap-1">
+                    <span
+                      v-if="row.metrics.error_403 > 0"
+                      class="rounded bg-rose-100 px-1.5 py-0.5 text-[11px] font-medium text-rose-700 dark:bg-rose-900/40 dark:text-rose-300"
+                    >
+                      403: {{ row.metrics.error_403 }}
+                    </span>
+                    <span
+                      v-if="row.metrics.error_503 > 0"
+                      class="rounded bg-orange-100 px-1.5 py-0.5 text-[11px] font-medium text-orange-700 dark:bg-orange-900/40 dark:text-orange-300"
+                    >
+                      503: {{ row.metrics.error_503 }}
+                    </span>
+                    <span
+                      v-if="row.metrics.error_401 > 0"
+                      class="rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-medium text-red-700 dark:bg-red-900/40 dark:text-red-300"
+                    >
+                      401: {{ row.metrics.error_401 }}
+                    </span>
+                    <span
+                      v-if="row.metrics.error_429 > 0"
+                      class="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
+                    >
+                      429: {{ row.metrics.error_429 }}
+                    </span>
+                    <span
+                      v-if="row.metrics.error_5xx > 0"
+                      class="rounded bg-purple-100 px-1.5 py-0.5 text-[11px] font-medium text-purple-700 dark:bg-purple-900/40 dark:text-purple-300"
+                    >
+                      5xx: {{ row.metrics.error_5xx }}
+                    </span>
+                  </div>
+                  <span v-else class="text-xs text-gray-400">0</span>
+                </td>
+
+                <!-- Latency -->
+                <td class="whitespace-nowrap px-3 py-3 text-right text-xs text-gray-600 dark:text-gray-300">
+                  <div>{{ formatDuration(row.metrics.avg_first_token_ms) }}</div>
+                  <div class="text-gray-400">{{ formatDuration(row.metrics.avg_duration_ms) }}</div>
+                </td>
+
+                <!-- Actions -->
+                <td class="whitespace-nowrap px-4 py-3 text-right" @click.stop>
+                  <button
+                    type="button"
+                    class="rounded-lg bg-primary-50 px-2.5 py-1 text-xs font-medium text-primary-700 transition hover:bg-primary-100 dark:bg-primary-900/30 dark:text-primary-300 dark:hover:bg-primary-900/50"
+                    @click="openDetail(row.profile.account_id)"
+                  >
+                    {{ t('admin.accountLifecycle.actions.viewDetail') }}
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Pagination -->
+        <div
+          v-if="total > pageSize"
+          class="flex items-center justify-between border-t border-gray-200 px-4 py-3 text-xs text-gray-600 dark:border-dark-700 dark:text-gray-400"
+        >
+          <span>{{ page }} / {{ totalPages }} ({{ formatNumber(total) }})</span>
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              class="btn btn-secondary h-8 px-3 text-xs"
+              :disabled="page <= 1 || loading"
+              @click="goToPage(page - 1)"
+            >
+              ‹
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary h-8 px-3 text-xs"
+              :disabled="page >= totalPages || loading"
+              @click="goToPage(page + 1)"
+            >
+              ›
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <AccountLifecycleDetailModal
+      :show="showDetail"
+      :account-id="detailAccountId"
+      :initial-range="range"
+      @close="showDetail = false"
+      @updated="reload(false)"
+    />
+  </AppLayout>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import AppLayout from '@/components/layout/AppLayout.vue'
+import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import Icon from '@/components/icons/Icon.vue'
+import AccountLifecycleDetailModal from '@/components/account/AccountLifecycleDetailModal.vue'
+import { useAppStore } from '@/stores'
+import {
+  accountLifecycleAPI,
+  type AccountLifecycleListItem,
+  type AccountLifecycleOverview,
+  type AccountLifecycleRange,
+  type AccountLifecycleStage
+} from '@/api/admin/accountLifecycle'
+
+const { t } = useI18n()
+const appStore = useAppStore()
+
+const stage = ref<AccountLifecycleStage>('active')
+const range = ref<AccountLifecycleRange>('all')
+const customStart = ref('')
+const customEnd = ref('')
+const sortBy = ref('standard_cost')
+const sortOrder = ref<'asc' | 'desc'>('desc')
+const page = ref(1)
+const pageSize = ref(20)
+const total = ref(0)
+const loading = ref(false)
+const syncing = ref(false)
+const lastSyncedAt = ref<string | null>(null)
+const items = ref<AccountLifecycleListItem[]>([])
+const overview = ref<AccountLifecycleOverview | null>(null)
+
+const filters = reactive({
+  search: '',
+  platform: '',
+  status: '',
+  archive_reason: ''
+})
+
+const showDetail = ref(false)
+const detailAccountId = ref<number | null>(null)
+
+const stageTabs = computed(() => [
+  { value: 'active' as const, label: t('admin.accountLifecycle.tabs.active') },
+  { value: 'archived' as const, label: t('admin.accountLifecycle.tabs.archived') },
+  { value: 'all' as const, label: t('admin.accountLifecycle.tabs.all') }
+])
+
+const rangeOptions = computed(() => [
+  { value: 'today' as const, label: t('admin.accountLifecycle.ranges.today') },
+  { value: '7d' as const, label: t('admin.accountLifecycle.ranges.7d') },
+  { value: '30d' as const, label: t('admin.accountLifecycle.ranges.30d') },
+  { value: 'all' as const, label: t('admin.accountLifecycle.ranges.all') },
+  { value: 'custom' as const, label: t('admin.accountLifecycle.ranges.custom') }
+])
+
+const sortOptions = computed(() => [
+  { value: 'standard_cost', label: t('admin.accountLifecycle.filters.sortOptions.standard_cost') },
+  { value: 'user_cost', label: t('admin.accountLifecycle.filters.sortOptions.user_cost') },
+  { value: 'total_tokens', label: t('admin.accountLifecycle.filters.sortOptions.total_tokens') },
+  { value: 'success_requests', label: t('admin.accountLifecycle.filters.sortOptions.success_requests') },
+  { value: 'effective_success_rate', label: t('admin.accountLifecycle.filters.sortOptions.effective_success_rate') },
+  { value: 'error_total', label: t('admin.accountLifecycle.filters.sortOptions.error_total') },
+  { value: 'error_403', label: t('admin.accountLifecycle.filters.sortOptions.error_403') },
+  { value: 'error_503', label: t('admin.accountLifecycle.filters.sortOptions.error_503') },
+  { value: 'survival_days', label: t('admin.accountLifecycle.filters.sortOptions.survival_days') },
+  { value: 'archived_at', label: t('admin.accountLifecycle.filters.sortOptions.archived_at') },
+  { value: 'created_at', label: t('admin.accountLifecycle.filters.sortOptions.created_at') }
+])
+
+const archiveReasonBreakdown = computed(() => {
+  const counts = overview.value?.archive_reason_counts || {}
+  return Object.entries(counts)
+    .filter(([, count]) => count > 0)
+    .map(([reason, count]) => ({ reason, count }))
+    .sort((a, b) => b.count - a.count)
+})
+
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
+
+const emptyMessage = computed(() => {
+  if (stage.value === 'archived') return t('admin.accountLifecycle.empty.archived')
+  if (stage.value === 'all') return t('admin.accountLifecycle.empty.all')
+  return t('admin.accountLifecycle.empty.active')
+})
+
+async function reload(resetPage = false) {
+  if (resetPage) page.value = 1
+  loading.value = true
+  try {
+    const res = await accountLifecycleAPI.list({
+      stage: stage.value,
+      range: range.value,
+      start_date: range.value === 'custom' ? customStart.value || undefined : undefined,
+      end_date: range.value === 'custom' ? customEnd.value || undefined : undefined,
+      platform: filters.platform || undefined,
+      status: stage.value !== 'archived' ? filters.status || undefined : undefined,
+      archive_reason: stage.value !== 'active' ? filters.archive_reason || undefined : undefined,
+      search: filters.search || undefined,
+      sort_by: sortBy.value,
+      sort_order: sortOrder.value,
+      page: page.value,
+      page_size: pageSize.value
+    })
+    items.value = res.items || []
+    total.value = res.total || 0
+    overview.value = res.overview || null
+    lastSyncedAt.value = res.last_synced_at || null
+  } catch (err: any) {
+    appStore.showError(err?.message || 'Failed to load account lifecycle')
+  } finally {
+    loading.value = false
+  }
+}
+
+function switchStage(next: AccountLifecycleStage) {
+  if (stage.value === next) return
+  stage.value = next
+  if (next === 'archived') {
+    filters.status = ''
+    if (sortBy.value === 'standard_cost') sortBy.value = 'archived_at'
+  } else if (next === 'active') {
+    filters.archive_reason = ''
+    if (sortBy.value === 'archived_at') sortBy.value = 'standard_cost'
+  }
+  reload(true)
+}
+
+function selectRange(next: AccountLifecycleRange) {
+  range.value = next
+  if (next !== 'custom') {
+    reload(true)
+  }
+}
+
+function toggleSortOrder() {
+  sortOrder.value = sortOrder.value === 'desc' ? 'asc' : 'desc'
+  reload(true)
+}
+
+function toggleArchiveReasonFilter(reason: string) {
+  filters.archive_reason = filters.archive_reason === reason ? '' : reason
+  reload(true)
+}
+
+function goToPage(p: number) {
+  page.value = p
+  reload(false)
+}
+
+function openDetail(accountId: number) {
+  detailAccountId.value = accountId
+  showDetail.value = true
+}
+
+async function handleSync(fullBackfill: boolean) {
+  syncing.value = true
+  try {
+    const res = await accountLifecycleAPI.triggerSync(fullBackfill)
+    appStore.showSuccess(t('admin.accountLifecycle.actions.syncSuccess', { ms: res.duration_ms }))
+    await reload(false)
+  } catch (err: any) {
+    appStore.showError(err?.message || t('admin.accountLifecycle.actions.syncFailed'))
+  } finally {
+    syncing.value = false
+  }
+}
+
+function archiveReasonLabel(reason: string): string {
+  const key = `admin.accountLifecycle.archiveReasons.${reason || 'none'}`
+  const translated = t(key)
+  return translated === key ? reason || '-' : translated
+}
+
+function successRateColor(rate: number | null): string {
+  if (rate === null) return 'text-gray-400 dark:text-gray-500'
+  if (rate >= 95) return 'text-emerald-600 dark:text-emerald-400'
+  if (rate >= 85) return 'text-amber-600 dark:text-amber-400'
+  return 'text-rose-600 dark:text-rose-400'
+}
+
+function formatCost(v: number): string {
+  if (!Number.isFinite(v)) return '0.00'
+  if (v >= 100) return v.toFixed(2)
+  if (v >= 1) return v.toFixed(3)
+  return v.toFixed(4)
+}
+
+function formatNumber(v: number): string {
+  return new Intl.NumberFormat().format(Math.round(v || 0))
+}
+
+function formatTokens(v: number): string {
+  const n = v || 0
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
+  return String(n)
+}
+
+function formatPercent(v: number | null): string {
+  if (v === null || v === undefined) return '—'
+  return `${v.toFixed(2)}%`
+}
+
+function formatDuration(ms: number): string {
+  if (!ms || ms <= 0) return '—'
+  if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`
+  return `${Math.round(ms)}ms`
+}
+
+function formatDateTime(raw: string): string {
+  const d = new Date(raw)
+  return Number.isNaN(d.getTime()) ? raw : d.toLocaleString()
+}
+
+onMounted(() => {
+  reload(false)
+})
+</script>

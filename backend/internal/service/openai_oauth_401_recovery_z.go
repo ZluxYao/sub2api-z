@@ -22,6 +22,13 @@ import (
 
 const openAI401PeekMaxBytes = 64 << 10
 
+// SetAccountLifecycleService attaches optional lifecycle tracking to OpenAIGatewayService.
+func (s *OpenAIGatewayService) SetAccountLifecycleService(lifecycle *AccountLifecycleService) {
+	if s != nil {
+		s.lifecycleService = lifecycle
+	}
+}
+
 func canRecoverOpenAIOAuth(account *Account) bool {
 	return account != nil &&
 		account.IsOpenAIOAuth() &&
@@ -211,6 +218,9 @@ func (s *OpenAIGatewayService) doOpenAIUpstreamWith401Recovery(request *http.Req
 			slog.Info("openai_oauth_401_reloaded_from_db", "account_id", account.ID)
 			resp, err = s.doOpenAIUpstreamOnce(retry, proxyURL, account)
 			if err != nil || !isOpenAIHTTPUnauthorizedForRecovery(resp) || request.Context().Err() != nil {
+				if err == nil && resp != nil && resp.StatusCode < 400 && s.lifecycleService != nil {
+					s.lifecycleService.RecordEvent(account.ID, LifecycleEventOAuth401Recovered, LifecycleSeveritySuccess, LifecycleSourceRuntime, "OAuth 401 自愈成功（DB 复用新令牌）", "", nil)
+				}
 				return resp, err
 			}
 			currentAccount = latest
@@ -235,7 +245,11 @@ func (s *OpenAIGatewayService) doOpenAIUpstreamWith401Recovery(request *http.Req
 		_ = resp.Body.Close()
 	}
 	slog.Info("openai_oauth_401_refreshed_and_replaying", "account_id", account.ID)
-	return s.doOpenAIUpstreamOnce(retry, proxyURL, account)
+	replayedResp, replayedErr := s.doOpenAIUpstreamOnce(retry, proxyURL, account)
+	if replayedErr == nil && replayedResp != nil && replayedResp.StatusCode < 400 && s.lifecycleService != nil {
+		s.lifecycleService.RecordEvent(account.ID, LifecycleEventOAuth401Recovered, LifecycleSeveritySuccess, LifecycleSourceRuntime, "OAuth 401 自愈成功（单飞刷新令牌）", "", nil)
+	}
+	return replayedResp, replayedErr
 }
 
 // recoverOpenAIOAuthHeaders 在 WS 握手等 header 级 401 恢复场景下，复用单飞刷新并保留当前请求身份头。

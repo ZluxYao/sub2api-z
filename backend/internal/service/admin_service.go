@@ -734,6 +734,13 @@ type adminServiceImpl struct {
 	userPlatformQuotaRepo UserPlatformQuotaRepository
 	// 分组平台变更后用来失效渠道缓存；可为 nil（缓存会在 TTL 到期后自然重建）
 	channelCacheInvalidator ChannelCacheInvalidator
+	// sub2api-z: 账号生命周期服务（可选，用于记录生命周期事件与删前快照）
+	lifecycleService *AccountLifecycleService
+}
+
+// SetAccountLifecycleService attaches optional lifecycle tracking to AdminService.
+func (s *adminServiceImpl) SetAccountLifecycleService(lifecycle *AccountLifecycleService) {
+	s.lifecycleService = lifecycle
 }
 
 // ChannelCacheInvalidator 失效渠道缓存。

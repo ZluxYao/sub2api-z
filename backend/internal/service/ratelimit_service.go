@@ -31,6 +31,8 @@ type RateLimitService struct {
 	settingService        *SettingService
 	tokenCacheInvalidator TokenCacheInvalidator
 	runtimeBlocker        AccountRuntimeBlocker
+	// sub2api-z: 账号生命周期服务（可选，记录运行期 401/403/429/503 阻塞事件）
+	lifecycleService *AccountLifecycleService
 	// ollamaCloudUsageProbe is the optional Ollama Cloud usage probe scheduler
 	// injected via SetOllamaCloudUsageProbeScheduler. See
 	// ratelimit_service_ollama_429.go for how real-Ollama 429s schedule an async
@@ -136,6 +138,11 @@ func (s *RateLimitService) SetAccountRuntimeBlocker(blocker AccountRuntimeBlocke
 	s.runtimeBlocker = blocker
 }
 
+// SetAccountLifecycleService attaches optional lifecycle event tracking.
+func (s *RateLimitService) SetAccountLifecycleService(lifecycle *AccountLifecycleService) {
+	s.lifecycleService = lifecycle
+}
+
 func (s *RateLimitService) IsOpenAIAdvancedSchedulerStickyWeightedEnabled(ctx context.Context) bool {
 	if s == nil || s.settingService == nil {
 		return false
@@ -145,7 +152,14 @@ func (s *RateLimitService) IsOpenAIAdvancedSchedulerStickyWeightedEnabled(ctx co
 }
 
 func (s *RateLimitService) notifyAccountSchedulingBlocked(account *Account, until time.Time, reason string) {
-	if s == nil || s.runtimeBlocker == nil || account == nil {
+	if s == nil || account == nil {
+		return
+	}
+	// sub2api-z: 记录运行期限流/403/过载生命周期事件
+	if s.lifecycleService != nil {
+		s.lifecycleService.OnSchedulingBlocked(account, until, reason)
+	}
+	if s.runtimeBlocker == nil {
 		return
 	}
 	s.runtimeBlocker.BlockAccountScheduling(account, until, reason)
@@ -984,6 +998,10 @@ func (s *RateLimitService) handleAuthError(ctx context.Context, account *Account
 		return
 	}
 	slog.Warn("account_disabled_auth_error", "account_id", account.ID, "error", errorMsg)
+	// sub2api-z: 记录认证/403 停用事件
+	if s.lifecycleService != nil {
+		s.lifecycleService.OnAuthErrorDisabled(account, errorMsg)
+	}
 }
 
 func buildForbiddenErrorMessage(prefix string, upstreamMsg string, responseBody []byte, fallback string) string {

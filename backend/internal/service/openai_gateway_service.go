@@ -474,6 +474,8 @@ type OpenAIGatewayService struct {
 	billingService        *BillingService
 	rateLimitService      *RateLimitService
 	billingCacheService   *BillingCacheService
+	// sub2api-z: 账号生命周期服务（可选，记录 401 单飞恢复事件）
+	lifecycleService      *AccountLifecycleService
 	userGroupRateResolver *userGroupRateResolver
 	httpUpstream          HTTPUpstream
 	pluginManager         *PluginManager

@@ -149,6 +149,7 @@ func provideCleanup(
 	ollamaCloudUsage *service.OllamaCloudUsageService,
 	opencodeGoUsage *service.OpenCodeGoUsageService,
 	auditLog *service.AuditLogService,
+	accountLifecycle *service.AccountLifecycleService,
 	openAIAutoReset *service.OpenAIQuotaAutoResetService,
 	promptAudit *securityaudit.PromptService,
 	pluginManager *service.PluginManager,
@@ -204,6 +205,7 @@ func provideCleanup(
 		ollamaCloudUsage,
 		opencodeGoUsage,
 		auditLog,
+		accountLifecycle,
 		openAIAutoReset,
 		promptAudit,
 		pluginManager,
@@ -261,6 +263,7 @@ func provideAppLifecycle(
 	ollamaCloudUsage *service.OllamaCloudUsageService,
 	opencodeGoUsage *service.OpenCodeGoUsageService,
 	auditLog *service.AuditLogService,
+	accountLifecycle *service.AccountLifecycleService,
 	openAIAutoReset *service.OpenAIQuotaAutoResetService,
 	promptAudit *securityaudit.PromptService,
 	pluginManager *service.PluginManager,
@@ -512,6 +515,12 @@ func provideAppLifecycle(
 				{"AuditLogService", func() error {
 					if auditLog != nil {
 						auditLog.Stop()
+					}
+					return nil
+				}},
+				{"AccountLifecycleService", func() error {
+					if accountLifecycle != nil {
+						accountLifecycle.Stop()
 					}
 					return nil
 				}},

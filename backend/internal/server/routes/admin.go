@@ -132,6 +132,9 @@ func RegisterAdminRoutes(
 
 		// 操作审计日志
 		registerAuditLogRoutes(admin, h, stepUpAuth)
+
+		// sub2api-z: 账号生命周期与历史复盘
+		registerAccountLifecycleRoutes(admin, h)
 	}
 }
 
@@ -158,6 +161,21 @@ func registerAuditLogRoutes(admin *gin.RouterGroup, h *handler.Handlers, _ middl
 		auditLogs.GET("/:id", h.Admin.AuditLog.Get)
 		// 清空需现场 TOTP 校验（在 handler 内强制），不复用 step-up sudo 窗口
 		auditLogs.POST("/clear", h.Admin.AuditLog.Clear)
+	}
+}
+
+// sub2api-z: 注册账号生命周期路由。
+func registerAccountLifecycleRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	if h == nil || h.Admin == nil || h.Admin.AccountLifecycle == nil {
+		return
+	}
+	lifecycle := admin.Group("/account-lifecycle")
+	{
+		lifecycle.GET("", h.Admin.AccountLifecycle.List)
+		lifecycle.POST("/sync", h.Admin.AccountLifecycle.TriggerSync)
+		lifecycle.GET("/:id", h.Admin.AccountLifecycle.GetDetail)
+		lifecycle.GET("/:id/events", h.Admin.AccountLifecycle.ListEvents)
+		lifecycle.PATCH("/:id/profile", h.Admin.AccountLifecycle.UpdateProfile)
 	}
 }
 

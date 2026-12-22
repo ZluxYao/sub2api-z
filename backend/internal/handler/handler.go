@@ -43,6 +43,8 @@ type AdminHandlers struct {
 	Affiliate              *admin.AffiliateHandler
 	Compliance             *admin.ComplianceHandler
 	AuditLog               *admin.AuditLogHandler
+	// sub2api-z: 账号生命周期管理与历史复盘
+	AccountLifecycle       *admin.AccountLifecycleHandler
 }
 
 // Handlers contains all HTTP handlers

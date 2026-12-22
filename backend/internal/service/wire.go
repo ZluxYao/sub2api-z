@@ -475,6 +475,31 @@ func ProvideOpenAIRequestTimezoneRefreshWorker(
 	return w
 }
 
+// sub2api-z: ProvideAccountLifecycleService 构造并启动账号生命周期聚合与事件服务，
+// 同时向 AdminService、RateLimitService 与 OpenAIGatewayService 注入事件钩子。
+func ProvideAccountLifecycleService(
+	repo AccountLifecycleRepository,
+	usageLogRepo UsageLogRepository,
+	adminService AdminService,
+	rateLimitService *RateLimitService,
+	openAIGateway *OpenAIGatewayService,
+) *AccountLifecycleService {
+	svc := NewAccountLifecycleService(repo, usageLogRepo)
+	if setter, ok := adminService.(interface {
+		SetAccountLifecycleService(*AccountLifecycleService)
+	}); ok && setter != nil {
+		setter.SetAccountLifecycleService(svc)
+	}
+	if rateLimitService != nil {
+		rateLimitService.SetAccountLifecycleService(svc)
+	}
+	if openAIGateway != nil {
+		openAIGateway.SetAccountLifecycleService(svc)
+	}
+	svc.Start()
+	return svc
+}
+
 // ProvideSubscriptionExpiryService creates and starts SubscriptionExpiryService.
 func ProvideSubscriptionExpiryService(userSubRepo UserSubscriptionRepository, settingRepo SettingRepository, notificationEmailService *NotificationEmailService, lockCache LeaderLockCache, db *sql.DB) *SubscriptionExpiryService {
 	svc := NewSubscriptionExpiryService(userSubRepo, time.Minute)
@@ -1009,6 +1034,8 @@ var ProviderSet = wire.NewSet(
 	ProvideProxyExpiryService,
 	// sub2api-z: 出口 IP 时区解析与定时刷新任务
 	ProvideOpenAIRequestTimezoneRefreshWorker,
+	// sub2api-z: 账号生命周期管理与历史复盘服务
+	ProvideAccountLifecycleService,
 	ProvideSubscriptionExpiryService,
 	ProvideTimingWheelService,
 	ProvideDashboardAggregationService,

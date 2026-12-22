@@ -4,6 +4,45 @@
 
 ---
 
+## 2026-12-22 · v0.2.31-z.5 原生账号生命周期管理与历史复盘（Z-05 / Phase 1）
+
+- **需求**：作为后续渐进式收编外部资产台账（`/zlux/test`）与降智检测插件（`account-monitor`）的第一阶段零风险底座，在 `sub2api-z` 中以「独立新表 + 独立文件 + 最小侵入钩子」落地完整的**账号生命周期管理与历史复盘**模块：区分「当前使用（在役）」与「历史账号（已软删除/归档）」，支持今日 / 近 7 天 / 近 30 天 / 全生命周期（All-time） / 自定义区间统计，覆盖三套费用口径、Token 构成与缓存命中率、有效成功率（剔除 429）与总成功率、401/403/429/503/5xx 错误拆解、TTFT/平均耗时、存活天数、删号自动归档快照、同邮箱多服役周期关联、关键生命周期事件时间线与可编辑复盘档案（预留注册时间、升级状态、批次、月费/ROI 与降智事件槽位）。
+- **具体改动与涉及文件**：
+  - **独立数据库迁移（不改动官方表结构）**：
+    - 新增 `backend/migrations/255_account_lifecycle.sql` 及单测 `account_lifecycle_migration_test.go`：幂等创建 `account_lifecycle_profiles`（单号档案与删前分组/代理/状态快照）、`account_lifecycle_daily_stats`（按日永久归档统计，避免日志清理或删号后丢账）、`account_lifecycle_events`（生命周期事件流水，预留 `degradation_changed` 事件类型）及 `account_lifecycle_sync_state`（同步水位状态）。
+  - **后端仓储、聚合服务与最小侵入钩子**：
+    - 新增 `backend/internal/repository/account_lifecycle_repo_z.go`：实现全量账号档案同步（自动纳管既有在役与已软删除历史账号，回填 `first_used_at`）、`usage_logs` + `ops_error_logs` 按日 `FULL OUTER JOIN` 聚合滚算（全量回填采用 `GREATEST` 保护被清理日志的历史总账，近 2 天增量滚算保持实时准确）、在役/历史/全部队列与聚合概览查询（含归档死因分布）、单号全维度详情、每日趋势、事件分页、同邮箱关联历史及档案更新；
+    - 新增 `backend/internal/service/account_lifecycle_service_z.go` 及单测 `account_lifecycle_service_z_test.go`：实现后台每 5 分钟增量滚算 + 首次自动全量回填、非阻塞异步事件写入队列（随 `AppLifecycle` 优雅排空）、衍生指标计算（有效/总成功率、缓存命中率、ROI 回本倍数、存活天数）、删号淘汰原因自动推断（过期 / 403 / 401 / 手动）以及兼容通道/套餐前缀（如 `0-plus-user@example.com`）的邮箱与套餐提取；
+    - 最小侵入挂载点：`backend/internal/service/{admin_service,admin_account,ratelimit_service,openai_gateway_service,openai_oauth_401_recovery_z}.go`（通过可选 setter 注入，不破坏任何既有构造函数与单测；覆盖建号、修改状态/调度/代理/分组、删号前捕获 `account_groups` 分组快照并推断淘汰原因、清错/标错、运行期 401/403/429/503 阻塞与 401 单飞自愈事件）；
+    - 新增 `backend/internal/handler/admin/account_lifecycle_handler_z.go` 及单测 `account_lifecycle_handler_z_test.go`，在 `backend/internal/server/routes/admin.go` 注册 `/api/v1/admin/account-lifecycle`（列表、手动刷新/全量回填、单号详情、事件分页、档案更新）；
+    - 同步更新 Wire 注入：`backend/internal/repository/wire.go`、`backend/internal/service/wire.go`、`backend/internal/handler/{handler,wire}.go`、`backend/cmd/server/{wire,wire_gen,wire_gen_test}.go`。
+  - **前端界面与双语 i18n**：
+    - 新增 `frontend/src/api/admin/accountLifecycle.ts` 并导出至 `frontend/src/api/admin/index.ts`；
+    - 新增 `frontend/src/i18n/locales/{zh,en}/admin/accountLifecycle.ts` 并同步挂载 `admin/index.ts`、`common.ts`（`nav.accountLifecycle`）与 `admin/accounts.ts`（`viewLifecycle`）；
+    - 新增 `frontend/src/views/admin/AccountLifecycleView.vue` 及单测 `AccountLifecycleView.spec.ts`：顶部「当前使用 / 历史账号 / 全部账号」切换 + 时间区间 pills + 刷新聚合/全量回填、5 项队列概览 KPI 卡、可点击筛选的历史归档死因分布条、筛选/排序工具栏与全周期数据表格；
+    - 新增 `frontend/src/components/account/AccountLifecycleDetailModal.vue` 及单测 `AccountLifecycleDetailModal.spec.ts`：身份与代理/分组快照头部、6 节点生命周期里程碑条、同邮箱历史服役记录一键切换条、4 项核心 KPI 卡（三套费用+ROI / Token 细分+缓存命中率 / 有效与总成功率+TTFT / 上游错误拆解）、每日趋势双轴图、模型与端点分布、事件时间线及可编辑复盘档案（取消丢弃草稿、保存失败保留草稿并报错）；
+    - 最小侵入挂载：`frontend/src/router/index.ts`（`/admin/account-lifecycle`）、`frontend/src/components/layout/AppSidebar.vue`（侧边栏菜单项）、`frontend/src/components/admin/account/AccountActionMenu.vue` 与 `frontend/src/views/admin/AccountsView.vue`（账号操作菜单新增「生命周期档案」入口）。
+  - **版本与交接文档**：`backend/cmd/server/VERSION` 递增至 `0.2.31-z.5`；同步更新 `docs/z/{PROJECT,TASKS,DEVELOPMENT_LOG}.md`。
+- **验证方法与结果**（本机自动化测试、静态检查与前后端一体构建）：
+  - 前端校验与构建：
+    - `pnpm run check:i18n`：**3/3 通过**（中英文 schema 一致、无空叶子、无断引用）；
+    - `pnpm exec vitest run src/views/admin/__tests__/AccountLifecycleView.spec.ts src/components/account/__tests__/AccountLifecycleDetailModal.spec.ts`：**2 文件 4/4 通过（0 警告）**（验证在役/历史切换、区间切换、详情渲染、取消丢弃草稿、失败保留草稿与同邮箱切换）；
+    - `pnpm run build`（含 `check:i18n && vue-tsc -b && vite build`）：**通过**（产物写入 `backend/internal/web/dist`）。
+  - 后端单测、静态检查与一体编译：
+    - `go test -tags unit -count=1 ./migrations/... ./internal/handler/admin/...`：**全部通过**；
+    - `go test -tags unit -count=1 -run "TestProvide" ./cmd/server/...`：**通过**（验证 `provideCleanup` / `AppLifecycle` 含 `AccountLifecycleService` 无 panic）；
+    - `go test -tags unit -count=1 -run "AccountLifecycle|ComputeLifecycle|InferAccountArchiveReason|OpenAI401Recovery|EdgeChallenge" ./internal/service/...`：**全部通过**（含衍生指标、归档推断、带前缀邮箱提取、删前快照与事件落库）；
+    - `go vet ./migrations/... ./internal/repository/... ./internal/service/... ./internal/handler/... ./internal/server/routes/... ./cmd/server/...`：**通过（0 警告）**；
+    - `go build -tags embed -o /dev/null ./cmd/server`：**前后端一体编译通过**。
+- **已知限制与未验证项**：
+  - 本机命令沙箱禁止 `127.0.0.1` 回环 TCP 监听，因此 `cmd/server` 中依赖本地监听端口的 `TestShutdownServer_BlueGreenDrain...` 未在本次沙箱内执行；
+  - 尚未在真实 PostgreSQL 数据库实例执行 `255_account_lifecycle.sql` 迁移与真实历史账号/日志回填 SQL 实测；
+  - 尚未在本地启动完整服务并在真实浏览器中打开 `/admin/account-lifecycle` 检查桌面/窄屏渲染与真实接口交互（组件交互已由 Vitest 覆盖）。
+- **版本与交付物**：
+  - `main-z` 分支已完成 `0.2.31-z.5` 本地代码变更与前后端构建验证，待确认提交、推送并按需打标签发版。
+
+---
+
 ## 2026-12-22 · v0.2.31-z.4 账号安全三项加固（出口 IP 时区改写 / 边缘 403 豁免 / OAuth 401 单飞恢复，Z-04）
 
 - **需求**：在已推送 `v0.2.31-z.3`（`ebc011517`）的基础上，从 `zuchengchen/sub2api`（`41863ade5`）按最小侵入原则移植三项对账号安全收益最高的能力，不引入 SIWC/BPS 等高侵入重耦合体系：

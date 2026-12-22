@@ -655,6 +655,10 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 
 	AfterAccountCommit(ctx, func(_ context.Context) {
 		s.invalidateOpenAIVideoOptInCache()
+		// sub2api-z: 记录账号创建快照与生命周期事件
+		if s.lifecycleService != nil {
+			s.lifecycleService.OnAccountCreated(context.Background(), account)
+		}
 		// OAuth 账号：创建后异步设置隐私。
 		// 使用 Ensure（幂等）而非 Force：新建账号 Extra 为空时效果相同，但更安全。
 		if account.Type == AccountTypeOAuth {
@@ -688,6 +692,11 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	account, err := s.accountRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	// sub2api-z: 保存修改前状态快照用于生命周期事件比对
+	var beforeLifecycleCopy Account
+	if account != nil {
+		beforeLifecycleCopy = *account
 	}
 	if account.Platform == PlatformTypeSafe && input.Type != "" && input.Type != AccountTypeAPIKey {
 		return nil, errors.New("typesafe accounts only support apikey credentials")
@@ -1101,6 +1110,15 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	}
 	AfterAccountCommit(ctx, func(context.Context) {
 		s.invalidateOpenAIVideoOptInCache()
+		// sub2api-z: 记录账号关键配置/状态变更生命周期事件
+		if s.lifecycleService != nil {
+			var newGroupIDs []int64
+			groupsChanged := input.GroupIDs != nil
+			if input.GroupIDs != nil {
+				newGroupIDs = *input.GroupIDs
+			}
+			s.lifecycleService.OnAccountUpdated(&beforeLifecycleCopy, updated, groupsChanged, newGroupIDs)
+		}
 	})
 	return updated, nil
 }
@@ -1590,6 +1608,12 @@ func (s *adminServiceImpl) resolveBulkUpdateTargetIDs(ctx context.Context, filte
 }
 
 func (s *adminServiceImpl) DeleteAccount(ctx context.Context, id int64) error {
+	// sub2api-z: 在删除 account_groups 与软删之前捕获归档快照并推断淘汰原因
+	if s.lifecycleService != nil {
+		if target, getErr := s.accountRepo.GetByID(ctx, id); getErr == nil && target != nil {
+			s.lifecycleService.OnBeforeAccountDelete(ctx, target)
+		}
+	}
 	// 级联删除 spark 影子账号（先删影子，再删母账号）
 	shadows, err := s.accountRepo.ListShadowsByParent(ctx, id)
 	if err != nil {
@@ -1652,6 +1676,10 @@ func (s *adminServiceImpl) ClearAccountError(ctx context.Context, id int64) (*Ac
 			s.runtimeBlocker.ClearAccountSchedulingBlock(id)
 		}
 		s.invalidateOpenAIVideoOptInCache()
+		// sub2api-z: 记录手动清除错误事件
+		if s.lifecycleService != nil {
+			s.lifecycleService.RecordEvent(id, LifecycleEventErrorCleared, LifecycleSeveritySuccess, LifecycleSourceAdmin, "手动清除错误/限流状态", "", nil)
+		}
 	})
 	return account, nil
 }
@@ -1662,6 +1690,10 @@ func (s *adminServiceImpl) SetAccountError(ctx context.Context, id int64, errorM
 	}
 	AfterAccountCommit(ctx, func(context.Context) {
 		s.invalidateOpenAIVideoOptInCache()
+		// sub2api-z: 记录账号标记错误事件
+		if s.lifecycleService != nil {
+			s.lifecycleService.RecordEvent(id, LifecycleEventStatusChanged, LifecycleSeverityError, LifecycleSourceAdmin, "标记账号错误状态", errorMsg, map[string]any{"to": StatusError})
+		}
 	})
 	return nil
 }
@@ -1691,6 +1723,16 @@ func (s *adminServiceImpl) SetAccountSchedulable(ctx context.Context, id int64, 
 	}
 	AfterAccountCommit(ctx, func(context.Context) {
 		s.invalidateOpenAIVideoOptInCache()
+		// sub2api-z: 记录调度开关变更事件
+		if s.lifecycleService != nil {
+			title := "关闭调度"
+			sev := LifecycleSeverityWarning
+			if schedulable {
+				title = "开启调度"
+				sev = LifecycleSeveritySuccess
+			}
+			s.lifecycleService.RecordEvent(id, LifecycleEventSchedulableChanged, sev, LifecycleSourceAdmin, title, "", map[string]any{"to": schedulable})
+		}
 	})
 	return updated, nil
 }
