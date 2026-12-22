@@ -39,6 +39,20 @@ vi.mock('@/components/account/AccountLifecycleDetailModal.vue', () => ({
   }
 }))
 
+vi.mock('@/components/account/AccountLifecycleWeComModal.vue', () => ({
+  default: {
+    props: ['show'],
+    template: '<div v-if="show" data-testid="wecom-modal" />'
+  }
+}))
+
+vi.mock('@/components/account/AccountLifecyclePanoramaModal.vue', () => ({
+  default: {
+    props: ['show'],
+    template: '<div v-if="show" data-testid="panorama-modal" />'
+  }
+}))
+
 vi.mock('@/api/admin/accountLifecycle', () => ({
   accountLifecycleAPI: {
     list: vi.fn(),
@@ -209,7 +223,7 @@ describe('AccountLifecycleView', () => {
     await flushPromises()
 
     expect(accountLifecycleAPI.list).toHaveBeenCalledWith(
-      expect.objectContaining({ stage: 'paid_active', range: 'all', sort_by: 'email', sort_order: 'asc' })
+      expect.objectContaining({ stage: 'paid_active', range: 'all', sort_by: 'account_name', sort_order: 'asc' })
     )
     expect(wrapper.text()).toContain('plus-alpha@example.com')
     expect(wrapper.text()).toContain('95.00%')

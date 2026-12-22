@@ -4,6 +4,40 @@
 
 ---
 
+## 2026-12-22 · v0.2.31-z.11 默认按账号名称排序 + 内置企业微信群机器人每日运营日报
+
+- **需求**：
+  1. 将「账号生命周期」列表默认排序改为按第一行加粗的 **账号名称（`account_name` A→Z）** 排序，使已规范命名的 `01/02/04`（正常）→ `1x`（微降智）→ `21/22/24`（降智）→ `5x`（到期）自然分段有序；
+  2. 原生内置**企业微信群机器人每日运营日报**，每天按设定时间自动汇总昨日官方产额、总 Token、缓存命中率、总请求数、有效成功率（不含 429）、上游总成功率、报错数与主要报错拆解、号池在役付费套餐与智商分布、昨日变化、即将到期账号数量与可升级候选名单并推送到企微群。
+- **具体改动与涉及文件**：
+  - **默认按账号名称排序**：
+    - `backend/internal/service/account_lifecycle_service_z.go`、`backend/internal/repository/account_lifecycle_repo_z.go`：新增 `sort_by=account_name`（`LOWER(account_name)`）并设为默认排序（`sort_order=asc`），保留 `email` / `standard_cost` 等全部排序项；
+    - `frontend/src/views/admin/AccountLifecycleView.vue`、`frontend/src/views/admin/__tests__/AccountLifecycleView.spec.ts`：默认选中「按账号名称 (A→Z)」，切换账号名/邮箱默认升序、数值项默认降序。
+  - **内置企业微信每日运营日报（零新增迁移，复用 `account_lifecycle_sync_state`）**：
+    - 新增 `backend/internal/service/account_lifecycle_wecom_z.go`：提供 Webhook 校验（强制 HTTPS、禁止回环/内网地址）与脱敏展示、`BuildWeComDailyReportMarkdown`（紧凑高信号企微 Markdown 排版，内置 4096 字节安全截断）、`SendWeComMarkdown`（解析企微 `errcode` 返回明确错误）、以及挂入 `AccountLifecycleService.Start()` 的 1 分钟定时检查循环（按 `Asia/Shanghai` 时间触发，发送前自动增量同步，按日期幂等去重防重启重复发送）；
+    - `backend/internal/repository/account_lifecycle_repo_z.go`：实现 `GetWeComDailyReportData`，一次聚合昨日产出/Token/缓存命中率/总请求/有效与总成功率/错误码拆解与 Top3 报错账号、当前在役付费套餐与智商分布、昨日新增降智/恢复正常/到期转 Free 数、未来 N 天即将到期账号及连续正常 ≥ M 天 Plus 可升级候选；
+    - `backend/internal/handler/admin/account_lifecycle_handler_z.go`、`backend/internal/server/routes/admin.go`：新增 `GET/PUT /api/v1/admin/account-lifecycle/wecom-report` 与 `POST /api/v1/admin/account-lifecycle/wecom-report/test`；
+    - 新增 `frontend/src/components/account/AccountLifecycleWeComModal.vue`，并在 `AccountLifecycleView.vue`、`frontend/src/api/admin/accountLifecycle.ts`、`frontend/src/i18n/locales/{zh,en}/admin/accountLifecycle.ts` 接入「企微日报」弹窗入口：支持开关、Webhook 脱敏保存/清空、北京时间定时、到期与升级天数阈值、昨日日报实时预览、一键「立即发送测试到群」与取消丢弃草稿/失败保留草稿；
+    - `backend/cmd/server/VERSION` 递增至 `0.2.31-z.11`；新增 `TestWeComDailyReportConfigAndMarkdown` 单元测试并更新 handler stub 与 `docs/z/PROJECT.md`。
+  - **全池付费账号 30 天降智 / 正常全景图（纯 Go 高清 PNG + 企微自动附图 + 网页交互弹窗）与视觉细节打磨**：
+    - 新增 `backend/internal/service/account_lifecycle_panorama_z.go`：仅统计付费套餐账号（严格排除 `free`/非付费/API Key），按 **`套餐 · 地区`** 分组（每组标注当前正常率）并在上下双图均绘制清晰日期刻度与纵向网格；底部双轴叠加「全池付费实时正常率 (%)」深钴蓝折线（左 `%` 轴，标注峰值与当前值）+「每日付费产额 ($)」暖金橙柱状图（右 `$` 轴，细化刻度档位与柱高严格 1:1 对齐）+ **「日均产额参考虚线」**（深琥珀水平虚线配左侧 `日均 $X` 标签，与右侧 `当前` 标签零遮挡）；自动发现系统 CJK 字体（无中文字体时安全回退 Go Regular 英文标签防乱码），支持企业微信原生 `msgtype: "image"`（Base64 + MD5）紧随文字日报发送；
+    - 扩展 `backend/internal/service/account_lifecycle_wecom_z.go`、`backend/internal/repository/account_lifecycle_repo_z.go`、`backend/internal/handler/admin/account_lifecycle_handler_z.go`、`backend/internal/server/routes/admin.go`：新增 `include_panorama` 开关（默认开启）、`GET /api/v1/admin/account-lifecycle/panorama`（结构化数据）与 `GET /api/v1/admin/account-lifecycle/panorama.png`（实时 PNG）；
+    - 新增 `frontend/src/components/account/AccountLifecyclePanoramaModal.vue`（支持近 14/30/60 天、「交互视图：点账号直达档案」与「企微原图 PNG 预览」切换、一键下载 PNG、日均产额参考虚线与图例、独立固定高度单行悬停槽 `h-5` + 无缝行热区彻底消除跨行悬停抖动、原生 SVG 透明度属性消除非法 Tailwind `/8` 发黑问题），并在 `AccountLifecycleWeComModal.vue` 内增加全景图附图开关与缩略图预览；
+    - 更新 `frontend/src/components/account/AccountLifecycleDetailModal.vue`：将双轨日历上方套餐色带加粗至 `h-2` 并拉开各档位高区分度配色（`Free 灰 → Plus 天蓝 → Pro 200 亮紫红 → Pro 500 琥珀金`），解决此前蓝紫相邻色段难以分辨的问题；
+    - 视觉自检 `panorama_preview.png` 时发现 Go `color.RGBA` 非预乘 Alpha 导致底图半透明面积与警示带偏色，已改用 `color.NRGBA` 并上移底图图例消除与 100% 峰值的遮挡。
+- **验证方法与结果**（本机自动化测试、PNG 视觉复检、用户本机实测验收与前后端一体编译）：
+  - `go test -v -tags unit -count=1 -timeout 30s -run "TestBuildAndRenderPanoramaPNG|TestWeComDailyReport|AccountLifecycle" ./internal/service/... ./internal/handler/admin/...`：**全部通过（含 72 账号全景图 PNG 渲染校验）**；
+  - `go vet ./internal/service/... ./internal/repository/... ./internal/handler/admin/... ./internal/server/...`：**通过（0 警告）**；
+  - `cd frontend && pnpm run check:i18n && pnpm exec vitest run src/views/admin/__tests__/AccountLifecycleView.spec.ts && pnpm run build`：**i18n 3/3 通过、Vitest 通过、`vue-tsc -b` + Vite 构建通过**；
+  - `cd backend && go build -tags embed -o /dev/null ./cmd/server`：**前后端一体单二进制编译通过**；
+  - 本机实图复检 `panorama_preview.png` 与用户本机页面实测验收（验证悬停无抖动、冷暖对比、日均产额虚线与套餐色带区分度）。
+- **已知限制与未验证项**：
+  - 尚未连接真实企业微信群 Webhook 实测文字+PNG双消息推送；Linux 服务器若未安装中文字体会自动降级为清晰英文标签（执行 `sudo apt-get install -y fonts-wqy-zenhei` 即可启用高清中文渲染）。
+- **版本与交付物**：
+  - `main-z` 分支已完成 `0.2.31-z.11` 提交并推送至 `origin/main-z` 及发布标签 `v0.2.31-z.11`（由 GitHub Actions 自动构建发布多架构二进制与 Docker 镜像）。
+
+---
+
 ## 2026-12-22 · v0.2.31-z.10 账号生命周期体验重构：双轨日历、1 小时降噪主线、4 分栏默认在役付费、邮箱排序与到期自动改名首位 5
 
 - **需求**：用户实测 `v0.2.31-z.9` 线上「账号生命周期」详情页后提出 4 项具体优化：

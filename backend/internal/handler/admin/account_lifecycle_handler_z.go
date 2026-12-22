@@ -235,6 +235,96 @@ func (h *AccountLifecycleHandler) TriggerSync(c *gin.Context) {
 	response.Success(c, res)
 }
 
+// GetWeComReportConfig handles GET /api/v1/admin/account-lifecycle/wecom-report
+func (h *AccountLifecycleHandler) GetWeComReportConfig(c *gin.Context) {
+	if h == nil || h.lifecycleService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Account lifecycle service unavailable")
+		return
+	}
+	view, err := h.lifecycleService.GetWeComDailyReportConfig(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, view)
+}
+
+// UpdateWeComReportConfig handles PUT /api/v1/admin/account-lifecycle/wecom-report
+func (h *AccountLifecycleHandler) UpdateWeComReportConfig(c *gin.Context) {
+	if h == nil || h.lifecycleService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Account lifecycle service unavailable")
+		return
+	}
+	var req service.UpdateWeComDailyReportInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid WeCom report settings payload")
+		return
+	}
+	view, err := h.lifecycleService.UpdateWeComDailyReportConfig(c.Request.Context(), &req)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.Success(c, view)
+}
+
+type testWeComReportRequest struct {
+	WebhookURL        string `json:"webhook_url"`
+	ExpiringDays      int    `json:"expiring_days"`
+	UpgradeStreakDays int    `json:"upgrade_streak_days"`
+	IncludePanorama   *bool  `json:"include_panorama"`
+}
+
+// TestWeComReport handles POST /api/v1/admin/account-lifecycle/wecom-report/test
+func (h *AccountLifecycleHandler) TestWeComReport(c *gin.Context) {
+	if h == nil || h.lifecycleService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Account lifecycle service unavailable")
+		return
+	}
+	var req testWeComReportRequest
+	_ = c.ShouldBindJSON(&req)
+	md, err := h.lifecycleService.SendWeComDailyReportNow(c.Request.Context(), req.WebhookURL, req.ExpiringDays, req.UpgradeStreakDays, req.IncludePanorama)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.Success(c, gin.H{
+		"sent":     true,
+		"markdown": md,
+	})
+}
+
+// GetPanorama handles GET /api/v1/admin/account-lifecycle/panorama
+func (h *AccountLifecycleHandler) GetPanorama(c *gin.Context) {
+	if h == nil || h.lifecycleService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Account lifecycle service unavailable")
+		return
+	}
+	days, _ := strconv.Atoi(c.DefaultQuery("days", "30"))
+	data, err := h.lifecycleService.GetPanorama(c.Request.Context(), days)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, data)
+}
+
+// GetPanoramaPNG handles GET /api/v1/admin/account-lifecycle/panorama.png
+func (h *AccountLifecycleHandler) GetPanoramaPNG(c *gin.Context) {
+	if h == nil || h.lifecycleService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Account lifecycle service unavailable")
+		return
+	}
+	days, _ := strconv.Atoi(c.DefaultQuery("days", "30"))
+	pngBytes, _, err := h.lifecycleService.RenderPanoramaImage(c.Request.Context(), days)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.Data(http.StatusOK, "image/png", pngBytes)
+}
+
 func parseLifecycleDateBounds(startStr, endStr string) (*time.Time, *time.Time, error) {
 	startStr = strings.TrimSpace(startStr)
 	endStr = strings.TrimSpace(endStr)

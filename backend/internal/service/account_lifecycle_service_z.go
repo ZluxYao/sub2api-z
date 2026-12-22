@@ -388,6 +388,8 @@ type AccountLifecycleRepository interface {
 	UpdateProfile(ctx context.Context, accountID int64, input *UpdateAccountLifecycleProfileInput) (*AccountLifecycleProfile, error)
 	SyncDegradationTimeline(ctx context.Context, accountID int64, segments []AccountLifecycleDegradationSegment) error
 	GetRecentAccountErrorCounts(ctx context.Context, accountID int64, since time.Time) (count403 int64, count401 int64, err error)
+	GetWeComDailyReportData(ctx context.Context, reportDate time.Time, expiringDays, upgradeStreakDays int) (*WeComDailyReportData, error)
+	GetPanoramaData(ctx context.Context, days int) (*AccountLifecyclePanoramaData, error)
 }
 
 // AccountLifecycleService coordinates lifecycle rollups, event recording, and queries.
@@ -422,9 +424,10 @@ func (s *AccountLifecycleService) Start() {
 		return
 	}
 	s.startOnce.Do(func() {
-		s.wg.Add(2)
+		s.wg.Add(3)
 		go s.runEventWriter()
 		go s.runRollupLoop()
+		go s.runWeComReportLoop()
 	})
 }
 
@@ -1716,7 +1719,7 @@ func normalizeLifecycleListFilter(filter AccountLifecycleListFilter) AccountLife
 	filter.Search = strings.TrimSpace(filter.Search)
 	filter.SortBy = strings.ToLower(strings.TrimSpace(filter.SortBy))
 	if filter.SortBy == "" {
-		filter.SortBy = "email"
+		filter.SortBy = "account_name"
 	}
 	if filter.Page <= 0 {
 		filter.Page = 1
@@ -1725,7 +1728,7 @@ func normalizeLifecycleListFilter(filter AccountLifecycleListFilter) AccountLife
 		filter.PageSize = 20
 	}
 	if filter.SortOrder != "asc" && filter.SortOrder != "desc" {
-		if filter.SortBy == "email" {
+		if filter.SortBy == "account_name" || filter.SortBy == "email" {
 			filter.SortOrder = "asc"
 		} else {
 			filter.SortOrder = "desc"

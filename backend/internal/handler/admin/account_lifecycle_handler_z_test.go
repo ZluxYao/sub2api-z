@@ -74,6 +74,17 @@ func (r *handlerTestLifecycleRepo) GetRecentAccountErrorCounts(context.Context, 
 func (r *handlerTestLifecycleRepo) SyncDegradationTimeline(context.Context, int64, []service.AccountLifecycleDegradationSegment) error {
 	return nil
 }
+func (r *handlerTestLifecycleRepo) GetWeComDailyReportData(_ context.Context, reportDate time.Time, expiringDays, upgradeStreakDays int) (*service.WeComDailyReportData, error) {
+	return &service.WeComDailyReportData{
+		ReportDate:        reportDate.Format("2006-01-02"),
+		PlanCounts:        map[string]int64{},
+		ExpiringDays:      expiringDays,
+		UpgradeStreakDays: upgradeStreakDays,
+	}, nil
+}
+func (r *handlerTestLifecycleRepo) GetPanoramaData(_ context.Context, days int) (*service.AccountLifecyclePanoramaData, error) {
+	return service.BuildPanoramaData(nil, nil, days, time.Now().UTC()), nil
+}
 
 func TestAccountLifecycleHandlerEndpoints(t *testing.T) {
 	gin.SetMode(gin.TestMode)

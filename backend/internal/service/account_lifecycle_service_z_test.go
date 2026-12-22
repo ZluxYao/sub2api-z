@@ -2,6 +2,10 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -132,6 +136,82 @@ func (r *stubAccountLifecycleRepo) SyncDegradationTimeline(_ context.Context, _ 
 
 func (r *stubAccountLifecycleRepo) GetRecentAccountErrorCounts(_ context.Context, _ int64, _ time.Time) (int64, int64, error) {
 	return r.recent403, r.recent401, nil
+}
+
+func (r *stubAccountLifecycleRepo) GetWeComDailyReportData(_ context.Context, reportDate time.Time, expiringDays, upgradeStreakDays int) (*WeComDailyReportData, error) {
+	eff := 99.35
+	tot := 99.16
+	cache := 93.4
+	return &WeComDailyReportData{
+		ReportDate:             reportDate.Format("2006-01-02"),
+		StandardCost:           1842.5,
+		UserCost:               1842.5,
+		TotalTokens:            2_650_000_000,
+		CacheHitRate:           &cache,
+		SuccessRequests:        28210,
+		ErrorTotal:             240,
+		Error503:               120,
+		Error5xx:               60,
+		Error429:               55,
+		Error403:               2,
+		Error401:               3,
+		Non429Errors:           185,
+		TotalAttempts:          28450,
+		EffectiveSuccessRate:   &eff,
+		TotalSuccessRate:       &tot,
+		PaidActiveTotal:        83,
+		PlanCounts:             map[string]int64{"pro500": 12, "pro200": 28, "plus": 43},
+		NormalCount:            29,
+		MildCount:              2,
+		DegradedCount:          52,
+		YesterdayNewDegraded:   3,
+		YesterdayRecovered:     5,
+		YesterdayExpiredToFree: 1,
+		ExpiringDays:           expiringDays,
+		ExpiringCount:          2,
+		ExpiringTop:            []WeComDailyReportAccountBrief{{AccountID: 1, AccountName: "04 plus exp@example.com", Detail: "12-24"}},
+		UpgradeStreakDays:      upgradeStreakDays,
+		UpgradeCount:           3,
+		UpgradeTop:             []WeComDailyReportAccountBrief{{AccountID: 2, AccountName: "04 plus up@example.com", Detail: "12天"}},
+		TopErrorAccounts:       []WeComDailyReportAccountBrief{{AccountID: 3, AccountName: "21 pro500 err@example.com", Detail: "38次·503:20"}},
+	}, nil
+}
+
+func (r *stubAccountLifecycleRepo) GetPanoramaData(_ context.Context, days int) (*AccountLifecyclePanoramaData, error) {
+	now := time.Now().UTC()
+	return BuildPanoramaData([]AccountLifecyclePanoramaAccount{
+		{
+			AccountID:     1,
+			AccountName:   "01 pro500 a@example.com",
+			PlanType:      "pro500",
+			Region:        "美区",
+			MonitorStatus: AccountMonitorStatusNormal,
+			Segments: []AccountLifecycleDegradationSegment{
+				{State: "normal", Start: now.AddDate(0, 0, -25), Last: now, Rounds: 40},
+			},
+		},
+		{
+			AccountID:     2,
+			AccountName:   "04 plus b@example.com",
+			PlanType:      "plus",
+			Region:        "智利",
+			MonitorStatus: AccountMonitorStatusDegraded,
+			Segments: []AccountLifecycleDegradationSegment{
+				{State: "normal", Start: now.AddDate(0, 0, -20), Last: now.AddDate(0, 0, -4), Rounds: 30},
+				{State: "degraded", Start: now.AddDate(0, 0, -4), Last: now, Rounds: 12},
+			},
+		},
+		{
+			AccountID:     3,
+			AccountName:   "54 free c@example.com",
+			PlanType:      "free",
+			Region:        "菲区",
+			MonitorStatus: AccountMonitorStatusDegraded,
+			Segments: []AccountLifecycleDegradationSegment{
+				{State: "degraded", Start: now.AddDate(0, 0, -10), Last: now, Rounds: 8},
+			},
+		},
+	}, nil, days, now), nil
 }
 
 func TestComputeLifecycleDerivedMetrics(t *testing.T) {
@@ -400,4 +480,200 @@ func TestMergeShortDegradationSegmentsAndExpiredRename(t *testing.T) {
 	require.Equal(t, 35.5, stageMetrics[0].StandardCost)
 	require.Equal(t, "pro200", stageMetrics[1].Plan)
 	require.Equal(t, 210.0, stageMetrics[1].StandardCost)
+}
+
+func TestWeComDailyReportConfigAndMarkdown(t *testing.T) {
+	require.NoError(t, ValidateWeComWebhookURL("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=12345678-abcd-efgh"))
+	require.Error(t, ValidateWeComWebhookURL("http://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc"))
+	require.Error(t, ValidateWeComWebhookURL("https://127.0.0.1/webhook"))
+	require.Equal(t, "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=1234****efgh", MaskWeComWebhookURL("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=12345678-abcd-efgh"))
+
+	repo := newStubAccountLifecycleRepo()
+	svc := NewAccountLifecycleService(repo, nil)
+
+	// Enabling without webhook fails validation
+	enabled := true
+	_, err := svc.UpdateWeComDailyReportConfig(context.Background(), &UpdateWeComDailyReportInput{Enabled: &enabled})
+	require.Error(t, err)
+
+	// Saving valid config succeeds and returns masked URL + preview markdown
+	url := "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=12345678-abcd-efgh"
+	sendTime := "09:30"
+	view, err := svc.UpdateWeComDailyReportConfig(context.Background(), &UpdateWeComDailyReportInput{
+		Enabled:    &enabled,
+		WebhookURL: &url,
+		SendTime:   &sendTime,
+	})
+	require.NoError(t, err)
+	require.True(t, view.Enabled)
+	require.True(t, view.HasWebhook)
+	require.Equal(t, "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=1234****efgh", view.MaskedWebhookURL)
+	require.Equal(t, "09:30", view.SendTime)
+	require.Contains(t, view.PreviewMarkdown, "Sub2API 昨日运营日报")
+	require.Contains(t, view.PreviewMarkdown, "$1842.50")
+	require.Contains(t, view.PreviewMarkdown, "2.65B")
+	require.Contains(t, view.PreviewMarkdown, "93.40%")
+	require.Contains(t, view.PreviewMarkdown, "99.35%")
+	require.Contains(t, view.PreviewMarkdown, "Pro 500: **12**")
+	require.Contains(t, view.PreviewMarkdown, "即将到期（3天内）")
+	require.Contains(t, view.PreviewMarkdown, "可升级候选（连续正常≥7天 Plus）")
+}
+
+func TestBuildAndRenderPanoramaPNG(t *testing.T) {
+	now := time.Date(2026, 12, 22, 14, 0, 0, 0, time.UTC)
+	endT := func(d float64) *time.Time {
+		x := now.Add(-time.Duration(d * float64(24*time.Hour)))
+		return &x
+	}
+	tAgo := func(d float64) time.Time {
+		return now.Add(-time.Duration(d * float64(24*time.Hour)))
+	}
+	accounts := []AccountLifecyclePanoramaAccount{
+		{
+			AccountID: 1, AccountName: "01 pro500 us1@example.com", PlanType: "pro500", Region: "美区", MonitorStatus: AccountMonitorStatusNormal,
+			Segments: []AccountLifecycleDegradationSegment{{State: "normal", Start: tAgo(28), Last: now, Rounds: 80}},
+		},
+		{
+			AccountID: 2, AccountName: "21 pro500 cl1@example.com", PlanType: "pro500", Region: "智利", MonitorStatus: AccountMonitorStatusDegraded,
+			Segments: []AccountLifecycleDegradationSegment{
+				{State: "normal", Start: tAgo(26), End: endT(3), Last: tAgo(3), Rounds: 60},
+				{State: "degraded", Start: tAgo(3), Last: now, Rounds: 15},
+			},
+		},
+		{
+			AccountID: 3, AccountName: "02 pro200 ph1@example.com", PlanType: "pro200", Region: "菲区", MonitorStatus: AccountMonitorStatusNormal,
+			Segments: []AccountLifecycleDegradationSegment{
+				{State: "normal", Start: tAgo(24), End: endT(14), Last: tAgo(14), Rounds: 30},
+				{State: "degraded", Start: tAgo(14), End: endT(13.97), Last: tAgo(13.97), Rounds: 1}, // <1h amber flicker
+				{State: "normal", Start: tAgo(13.97), Last: now, Rounds: 45},
+			},
+		},
+		{
+			AccountID: 4, AccountName: "24 plus cl2@example.com", PlanType: "plus", Region: "智利", MonitorStatus: AccountMonitorStatusDegraded,
+			Segments: []AccountLifecycleDegradationSegment{
+				{State: "normal", Start: tAgo(20), End: endT(5), Last: tAgo(5), Rounds: 40},
+				{State: "degraded", Start: tAgo(5), Last: now, Rounds: 22},
+			},
+		},
+		{
+			// Free account MUST be excluded from panorama!
+			AccountID: 5, AccountName: "54 free ignored@example.com", PlanType: "free", Region: "美区", MonitorStatus: AccountMonitorStatusDegraded,
+			Segments: []AccountLifecycleDegradationSegment{{State: "degraded", Start: tAgo(15), Last: now, Rounds: 10}},
+		},
+	}
+	dailyCosts := []AccountLifecyclePanoramaDailyCost{
+		{Date: "2026-12-10", Label: "12-10", StandardCost: 1850},
+		{Date: "2026-12-18", Label: "12-18", StandardCost: 1120},
+		{Date: "2026-12-21", Label: "12-21", StandardCost: 960},
+	}
+	data := BuildPanoramaData(accounts, dailyCosts, 30, now)
+	require.Equal(t, 4, data.TotalAccounts) // Free excluded!
+	require.Len(t, data.Groups, 4)          // (pro500,美区), (pro500,智利), (pro200,菲区), (plus,智利)
+	require.Equal(t, "pro500", data.Groups[0].PlanType)
+	require.NotEmpty(t, data.RateSeries)
+
+	pngBytes, err := RenderPanoramaPNG(data)
+	require.NoError(t, err)
+	require.Greater(t, len(pngBytes), 4000)
+	require.Less(t, len(pngBytes), wecomImageMaxBytes)
+	// Verify valid PNG magic header
+	require.Equal(t, []byte{0x89, 0x50, 0x4e, 0x47}, pngBytes[:4])
+
+	// Optional local preview artifact export when PANORAMA_PREVIEW_OUT is set.
+	if outDir := os.Getenv("PANORAMA_PREVIEW_OUT"); outDir != "" {
+		specs := []struct {
+			plan, region string
+			count, norm  int
+			startBase    float64
+		}{
+			{"pro500", "美区", 3, 2, 29},
+			{"pro500", "智利", 2, 1, 27},
+			{"pro200", "美区", 5, 3, 26},
+			{"pro200", "智利", 4, 1, 24},
+			{"plus", "智利", 16, 4, 22},
+			{"plus", "菲区", 24, 5, 27},
+			{"plus", "加拿大", 14, 2, 9},
+			{"plus", "其他", 2, 1, 19},
+			{"go", "菲区", 2, 0, 12},
+		}
+		demoNow := time.Now().UTC()
+		dAgo := func(d float64) time.Time { return demoNow.Add(-time.Duration(d * float64(24*time.Hour))) }
+		dEnd := func(d float64) *time.Time { x := dAgo(d); return &x }
+		demoAccts := make([]AccountLifecyclePanoramaAccount, 0, 80)
+		aid := int64(101)
+		for _, sp := range specs {
+			for i := 0; i < sp.count; i++ {
+				isNorm := i < sp.norm
+				startD := sp.startBase - float64(i%7)*1.4
+				if startD < 4 {
+					startD = 4
+				}
+				var segs []AccountLifecycleDegradationSegment
+				if isNorm {
+					if startD > 16 {
+						segs = []AccountLifecycleDegradationSegment{
+							{State: "normal", Start: dAgo(startD), End: dEnd(15.2), Last: dAgo(15.2), Rounds: 24},
+							{State: "degraded", Start: dAgo(15.2), End: dEnd(15.17), Last: dAgo(15.17), Rounds: 1},
+							{State: "normal", Start: dAgo(15.17), End: dEnd(9.0), Last: dAgo(9.0), Rounds: 20},
+							{State: "degraded", Start: dAgo(9.0), End: dEnd(7.5), Last: dAgo(7.5), Rounds: 6},
+							{State: "normal", Start: dAgo(7.5), Last: demoNow, Rounds: 32},
+						}
+					} else {
+						segs = []AccountLifecycleDegradationSegment{{State: "normal", Start: dAgo(startD), Last: demoNow, Rounds: 30}}
+					}
+				} else {
+					waveD := 2.0 + float64((aid+int64(i))%4)*1.1
+					if waveD >= startD-1 {
+						waveD = startD * 0.6
+					}
+					midD := startD * 0.55
+					if midD > waveD+2 {
+						segs = []AccountLifecycleDegradationSegment{
+							{State: "degraded", Start: dAgo(startD), End: dEnd(midD + 2.5), Last: dAgo(midD + 2.5), Rounds: 12},
+							{State: "normal", Start: dAgo(midD + 2.5), End: dEnd(waveD), Last: dAgo(waveD), Rounds: 28},
+							{State: "degraded", Start: dAgo(waveD), Last: demoNow, Rounds: 18},
+						}
+					} else {
+						segs = []AccountLifecycleDegradationSegment{
+							{State: "normal", Start: dAgo(startD), End: dEnd(waveD), Last: dAgo(waveD), Rounds: 14},
+							{State: "degraded", Start: dAgo(waveD), Last: demoNow, Rounds: 16},
+						}
+					}
+				}
+				prefix := "04"
+				if sp.plan == "pro500" {
+					prefix = "01"
+				} else if sp.plan == "pro200" {
+					prefix = "02"
+				}
+				st := AccountMonitorStatusNormal
+				if !isNorm {
+					prefix = "2" + prefix[1:]
+					st = AccountMonitorStatusDegraded
+				}
+				demoAccts = append(demoAccts, AccountLifecyclePanoramaAccount{
+					AccountID: aid, AccountName: fmt.Sprintf("%s %s acct-%d@example.com", prefix, sp.plan, aid),
+					PlanType: sp.plan, Region: sp.region, MonitorStatus: st,
+					StandardCost: math.Round((120+float64(aid%17)*140)*100) / 100, Segments: segs,
+				})
+				aid++
+			}
+		}
+		demoCosts := make([]AccountLifecyclePanoramaDailyCost, 0, 30)
+		for i := 29; i >= 0; i-- {
+			d := demoNow.AddDate(0, 0, -i)
+			ds := d.Format("2006-01-02")
+			cost := 1350 + float64(30-i)*28 + math.Sin(float64(i))*180
+			if i < 5 {
+				cost *= 0.58
+			}
+			demoCosts = append(demoCosts, AccountLifecyclePanoramaDailyCost{Date: ds, Label: ds[5:], StandardCost: math.Round(cost*100) / 100})
+		}
+		demoData := BuildPanoramaData(demoAccts, demoCosts, 30, demoNow)
+		demoPNG, renderErr := RenderPanoramaPNG(demoData)
+		require.NoError(t, renderErr)
+		require.NoError(t, os.WriteFile(outDir+"/panorama_preview.png", demoPNG, 0o644))
+		rawJSON, _ := json.Marshal(demoData)
+		require.NoError(t, os.WriteFile(outDir+"/panorama_preview.json", rawJSON, 0o644))
+	}
 }

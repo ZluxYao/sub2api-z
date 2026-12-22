@@ -1713,6 +1713,8 @@ func (r *accountLifecycleRepository) parseLastSyncedAt(ctx context.Context) *tim
 
 func resolveLifecycleOrderExpr(sortBy, stage string) string {
 	switch strings.ToLower(strings.TrimSpace(sortBy)) {
+	case "account_name":
+		return "LOWER(account_name)"
 	case "email":
 		return "LOWER(COALESCE(NULLIF(account_email, ''), account_name))"
 	case "standard_cost":
@@ -1751,7 +1753,7 @@ func resolveLifecycleOrderExpr(sortBy, stage string) string {
 		if stage == service.LifecycleStageArchived {
 			return "archived_at"
 		}
-		return "LOWER(COALESCE(NULLIF(account_email, ''), account_name))"
+		return "LOWER(account_name)"
 	}
 }
 
@@ -2214,4 +2216,404 @@ func buildFallbackSegmentsFromRuns(runs []service.AccountMonitorRun) []service.A
 		})
 	}
 	return segs
+}
+
+func (r *accountLifecycleRepository) GetWeComDailyReportData(ctx context.Context, reportDate time.Time, expiringDays, upgradeStreakDays int) (*service.WeComDailyReportData, error) {
+	if r == nil || r.db == nil {
+		return nil, fmt.Errorf("db not initialized")
+	}
+	if expiringDays <= 0 {
+		expiringDays = 3
+	}
+	if upgradeStreakDays <= 0 {
+		upgradeStreakDays = 7
+	}
+	loc := timezone.Location()
+	dayStart := time.Date(reportDate.In(loc).Year(), reportDate.In(loc).Month(), reportDate.In(loc).Day(), 0, 0, 0, 0, loc)
+	dayEnd := dayStart.AddDate(0, 0, 1)
+	dateStr := dayStart.Format("2006-01-02")
+
+	out := &service.WeComDailyReportData{
+		ReportDate:        dateStr,
+		PlanCounts:        make(map[string]int64),
+		ExpiringDays:      expiringDays,
+		UpgradeStreakDays: upgradeStreakDays,
+	}
+
+	// 1. Yesterday's aggregated production, tokens, requests, and errors.
+	var m service.AccountLifecycleMetrics
+	if err := r.db.QueryRowContext(ctx, `
+		SELECT
+			COALESCE(SUM(standard_cost), 0)::double precision,
+			COALESCE(SUM(account_cost), 0)::double precision,
+			COALESCE(SUM(user_cost), 0)::double precision,
+			COALESCE(SUM(input_tokens), 0),
+			COALESCE(SUM(output_tokens), 0),
+			COALESCE(SUM(cache_creation_tokens), 0),
+			COALESCE(SUM(cache_read_tokens), 0),
+			COALESCE(SUM(total_tokens), 0),
+			COALESCE(SUM(success_requests), 0),
+			COALESCE(SUM(error_total), 0),
+			COALESCE(SUM(error_401), 0),
+			COALESCE(SUM(error_403), 0),
+			COALESCE(SUM(error_429), 0),
+			COALESCE(SUM(error_503), 0),
+			COALESCE(SUM(error_5xx), 0),
+			COALESCE(SUM(error_other), 0)
+		FROM account_lifecycle_daily_stats
+		WHERE stat_date = $1::date
+	`, dateStr).Scan(
+		&m.StandardCost, &m.AccountCost, &m.UserCost,
+		&m.InputTokens, &m.OutputTokens, &m.CacheCreationTokens, &m.CacheReadTokens, &m.TotalTokens,
+		&m.SuccessRequests, &m.ErrorTotal,
+		&m.Error401, &m.Error403, &m.Error429, &m.Error503, &m.Error5xx, &m.ErrorOther,
+	); err != nil {
+		return nil, fmt.Errorf("query yesterday daily stats: %w", err)
+	}
+	service.ComputeLifecycleDerivedMetrics(&m, 0, 0, 0, 0, nil)
+	out.StandardCost = m.StandardCost
+	out.AccountCost = m.AccountCost
+	out.UserCost = m.UserCost
+	out.InputTokens = m.InputTokens
+	out.OutputTokens = m.OutputTokens
+	out.CacheCreationTokens = m.CacheCreationTokens
+	out.CacheReadTokens = m.CacheReadTokens
+	out.TotalTokens = m.TotalTokens
+	out.CacheHitRate = m.CacheHitRate
+	out.SuccessRequests = m.SuccessRequests
+	out.ErrorTotal = m.ErrorTotal
+	out.Error401 = m.Error401
+	out.Error403 = m.Error403
+	out.Error429 = m.Error429
+	out.Error503 = m.Error503
+	out.Error5xx = m.Error5xx
+	out.ErrorOther = m.ErrorOther
+	out.Non429Errors = m.Non429Errors
+	out.TotalAttempts = m.TotalAttempts
+	out.EffectiveSuccessRate = m.EffectiveSuccessRate
+	out.TotalSuccessRate = m.TotalSuccessRate
+
+	// 2. Top 3 accounts with most errors yesterday.
+	if errRows, err := r.db.QueryContext(ctx, `
+		SELECT
+			d.account_id,
+			COALESCE(NULLIF(a.name, ''), p.account_name, '#' || d.account_id::text),
+			COALESCE(p.plan_type, ''),
+			d.error_total,
+			d.error_503,
+			d.error_5xx,
+			d.error_429,
+			d.error_403,
+			d.error_401
+		FROM account_lifecycle_daily_stats d
+		LEFT JOIN account_lifecycle_profiles p ON p.account_id = d.account_id
+		LEFT JOIN accounts a ON a.id = d.account_id
+		WHERE d.stat_date = $1::date AND d.error_total > 0
+		ORDER BY d.error_total DESC, d.account_id ASC
+		LIMIT 3
+	`, dateStr); err == nil {
+		defer func() { _ = errRows.Close() }()
+		for errRows.Next() {
+			var aid, errTot, e503, e5xx, e429, e403, e401 int64
+			var name, plan string
+			if errRows.Scan(&aid, &name, &plan, &errTot, &e503, &e5xx, &e429, &e403, &e401) == nil {
+				mainCode := fmt.Sprintf("%d次", errTot)
+				switch {
+				case e403 > 0 && e403 >= e503 && e403 >= e5xx && e403 >= e429:
+					mainCode = fmt.Sprintf("%d次·403:%d", errTot, e403)
+				case e401 > 0 && e401 >= e503 && e401 >= e5xx && e401 >= e429:
+					mainCode = fmt.Sprintf("%d次·401:%d", errTot, e401)
+				case e503 > 0 && e503 >= e5xx && e503 >= e429:
+					mainCode = fmt.Sprintf("%d次·503:%d", errTot, e503)
+				case e5xx > 0 && e5xx >= e429:
+					mainCode = fmt.Sprintf("%d次·5xx:%d", errTot, e5xx)
+				case e429 > 0:
+					mainCode = fmt.Sprintf("%d次·429:%d", errTot, e429)
+				}
+				out.TopErrorAccounts = append(out.TopErrorAccounts, service.WeComDailyReportAccountBrief{
+					AccountID:   aid,
+					AccountName: name,
+					PlanType:    plan,
+					Value:       float64(errTot),
+					Detail:      mainCode,
+				})
+			}
+		}
+	}
+
+	// 3. Current paid-active pool plan & IQ distribution.
+	const paidActiveWhere = `(p.lifecycle_stage = 'active' AND p.account_type <> 'apikey' AND p.plan_type IN ('go','plus','team','pro100','pro200','pro500','enterprise','edu') AND COALESCE(a.status, p.snapshot_status) <> 'disabled' AND (a.expires_at IS NULL OR a.expires_at > NOW()))`
+	if poolRows, err := r.db.QueryContext(ctx, `
+		SELECT
+			COALESCE(p.plan_type, ''),
+			COALESCE(ms.monitor_status, 'unknown'),
+			COUNT(*)
+		FROM account_lifecycle_profiles p
+		LEFT JOIN accounts a ON a.id = p.account_id
+		LEFT JOIN account_monitor_account_state ms ON ms.account_id = p.account_id
+		WHERE `+paidActiveWhere+`
+		GROUP BY COALESCE(p.plan_type, ''), COALESCE(ms.monitor_status, 'unknown')
+	`); err == nil {
+		defer func() { _ = poolRows.Close() }()
+		for poolRows.Next() {
+			var plan, monStatus string
+			var cnt int64
+			if poolRows.Scan(&plan, &monStatus, &cnt) == nil {
+				normPlan := service.NormalizeLifecyclePlan(plan)
+				out.PaidActiveTotal += cnt
+				out.PlanCounts[normPlan] += cnt
+				switch monStatus {
+				case service.AccountMonitorStatusNormal:
+					out.NormalCount += cnt
+				case service.AccountMonitorStatusMildDegraded:
+					out.MildCount += cnt
+				case service.AccountMonitorStatusDegraded:
+					out.DegradedCount += cnt
+				}
+			}
+		}
+	}
+
+	// 4. Yesterday's degradation & expiry changes.
+	_ = r.db.QueryRowContext(ctx, `
+		SELECT
+			COUNT(DISTINCT CASE WHEN event_type = 'degradation_changed' AND COALESCE(metadata->>'to_status', '') IN ('mild_degraded', 'degraded') THEN account_id END),
+			COUNT(DISTINCT CASE WHEN event_type = 'degradation_changed' AND COALESCE(metadata->>'to_status', '') = 'normal' THEN account_id END),
+			COUNT(DISTINCT CASE WHEN (event_type = 'plan_changed' AND COALESCE(metadata->>'to_plan', '') = 'free') OR event_type = 'expired' THEN account_id END)
+		FROM account_lifecycle_events
+		WHERE occurred_at >= $1 AND occurred_at < $2
+	`, dayStart.UTC(), dayEnd.UTC()).Scan(
+		&out.YesterdayNewDegraded,
+		&out.YesterdayRecovered,
+		&out.YesterdayExpiredToFree,
+	)
+
+	// 5. Expiring soon paid-active accounts (within expiringDays).
+	nowUTC := time.Now().UTC()
+	expDeadline := nowUTC.AddDate(0, 0, expiringDays)
+	if expRows, err := r.db.QueryContext(ctx, `
+		WITH exp_cte AS (
+			SELECT
+				p.account_id,
+				COALESCE(NULLIF(a.name, ''), p.account_name) AS account_name,
+				p.plan_type,
+				COALESCE(
+					a.expires_at,
+					CASE
+						WHEN COALESCE(p.external_meta->>'subscription_expires_at', '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+						THEN (p.external_meta->>'subscription_expires_at')::timestamptz
+						ELSE NULL
+					END
+				) AS effective_expires_at
+			FROM account_lifecycle_profiles p
+			LEFT JOIN accounts a ON a.id = p.account_id
+			WHERE `+paidActiveWhere+`
+		)
+		SELECT account_id, account_name, plan_type, effective_expires_at
+		FROM exp_cte
+		WHERE effective_expires_at IS NOT NULL
+		  AND effective_expires_at > $1
+		  AND effective_expires_at <= $2
+		ORDER BY effective_expires_at ASC, account_id ASC
+	`, nowUTC, expDeadline); err == nil {
+		defer func() { _ = expRows.Close() }()
+		for expRows.Next() {
+			var aid int64
+			var name, plan string
+			var expAt time.Time
+			if expRows.Scan(&aid, &name, &plan, &expAt) == nil {
+				out.ExpiringCount++
+				if len(out.ExpiringTop) < 5 {
+					daysLeft := expAt.Sub(nowUTC).Hours() / 24.0
+					out.ExpiringTop = append(out.ExpiringTop, service.WeComDailyReportAccountBrief{
+						AccountID:   aid,
+						AccountName: name,
+						PlanType:    plan,
+						Value:       daysLeft,
+						Detail:      expAt.In(loc).Format("01-02"),
+					})
+				}
+			}
+		}
+	}
+
+	// 6. Upgrade candidates: paid-active Plus accounts continuously normal >= upgradeStreakDays.
+	streakCutoff := nowUTC.AddDate(0, 0, -upgradeStreakDays)
+	if upRows, err := r.db.QueryContext(ctx, `
+		SELECT
+			p.account_id,
+			COALESCE(NULLIF(a.name, ''), p.account_name),
+			p.plan_type,
+			ms.streak_since
+		FROM account_lifecycle_profiles p
+		LEFT JOIN accounts a ON a.id = p.account_id
+		JOIN account_monitor_account_state ms ON ms.account_id = p.account_id
+		WHERE `+paidActiveWhere+`
+		  AND p.plan_type = 'plus'
+		  AND ms.monitor_status = 'normal'
+		  AND ms.streak_since IS NOT NULL
+		  AND ms.streak_since <= $1
+		ORDER BY ms.streak_since ASC, p.account_id ASC
+	`, streakCutoff); err == nil {
+		defer func() { _ = upRows.Close() }()
+		for upRows.Next() {
+			var aid int64
+			var name, plan string
+			var streakSince time.Time
+			if upRows.Scan(&aid, &name, &plan, &streakSince) == nil {
+				out.UpgradeCount++
+				if len(out.UpgradeTop) < 5 {
+					days := int(nowUTC.Sub(streakSince).Hours() / 24.0)
+					out.UpgradeTop = append(out.UpgradeTop, service.WeComDailyReportAccountBrief{
+						AccountID:   aid,
+						AccountName: name,
+						PlanType:    plan,
+						Value:       float64(days),
+						Detail:      fmt.Sprintf("%d天", days),
+					})
+				}
+			}
+		}
+	}
+
+	return out, nil
+}
+
+func (r *accountLifecycleRepository) GetPanoramaData(ctx context.Context, days int) (*service.AccountLifecyclePanoramaData, error) {
+	if r == nil || r.db == nil {
+		return nil, fmt.Errorf("db not initialized")
+	}
+	if days <= 0 || days > 90 {
+		days = 30
+	}
+	now := time.Now().UTC()
+	loc := timezone.Location()
+	localNow := now.In(loc)
+	endDay := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc)
+	startDay := endDay.AddDate(0, 0, -(days - 1))
+	startDateStr := startDay.Format("2006-01-02")
+	endDateStr := endDay.Format("2006-01-02")
+
+	// 1. Load strictly paid active accounts (excludes free, API keys, disabled, expired, archived).
+	const paidActiveWhere = `(p.lifecycle_stage = 'active' AND p.account_type <> 'apikey' AND p.plan_type IN ('go','plus','team','pro100','pro200','pro500','enterprise','edu') AND COALESCE(a.status, p.snapshot_status) <> 'disabled' AND (a.expires_at IS NULL OR a.expires_at > NOW()))`
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT
+			p.account_id,
+			COALESCE(NULLIF(a.name, ''), p.account_name),
+			COALESCE(p.plan_type, ''),
+			COALESCE(ms.region, ''),
+			COALESCE(ms.monitor_status, 'unknown'),
+			p.external_meta,
+			COALESCE(cost_agg.std_cost, 0)::double precision
+		FROM account_lifecycle_profiles p
+		LEFT JOIN accounts a ON a.id = p.account_id
+		LEFT JOIN account_monitor_account_state ms ON ms.account_id = p.account_id
+		LEFT JOIN (
+			SELECT account_id, SUM(standard_cost) AS std_cost
+			FROM account_lifecycle_daily_stats
+			WHERE stat_date >= $1::date AND stat_date <= $2::date
+			GROUP BY account_id
+		) cost_agg ON cost_agg.account_id = p.account_id
+		WHERE `+paidActiveWhere+`
+		ORDER BY p.account_id ASC
+	`, startDateStr, endDateStr)
+	if err != nil {
+		return nil, fmt.Errorf("query paid accounts for panorama: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	accounts := make([]service.AccountLifecyclePanoramaAccount, 0, 128)
+	missingSegIDs := make([]int64, 0, 16)
+	idxByID := make(map[int64]int, 128)
+	for rows.Next() {
+		var (
+			acct     service.AccountLifecyclePanoramaAccount
+			extBytes []byte
+		)
+		if scanErr := rows.Scan(
+			&acct.AccountID,
+			&acct.AccountName,
+			&acct.PlanType,
+			&acct.Region,
+			&acct.MonitorStatus,
+			&extBytes,
+			&acct.StandardCost,
+		); scanErr != nil {
+			return nil, fmt.Errorf("scan panorama account: %w", scanErr)
+		}
+		if len(extBytes) > 0 {
+			var meta map[string]any
+			if json.Unmarshal(extBytes, &meta) == nil {
+				acct.Segments = parseDegradationTimelineFromMeta(meta)
+			}
+		}
+		if len(acct.Segments) == 0 {
+			missingSegIDs = append(missingSegIDs, acct.AccountID)
+		}
+		idxByID[acct.AccountID] = len(accounts)
+		accounts = append(accounts, acct)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Fallback: synthesize timeline segments from account_monitor_runs for any paid account lacking persisted segments.
+	if len(missingSegIDs) > 0 {
+		for _, aid := range missingSegIDs {
+			runRows, rErr := r.db.QueryContext(ctx, `
+				SELECT round_result, created_at
+				FROM account_monitor_runs
+				WHERE account_id = $1 AND created_at >= $2
+				ORDER BY created_at DESC
+				LIMIT 120
+			`, aid, startDay.UTC())
+			if rErr != nil {
+				continue
+			}
+			runs := make([]service.AccountMonitorRun, 0, 32)
+			for runRows.Next() {
+				var run service.AccountMonitorRun
+				if runRows.Scan(&run.RoundResult, &run.CreatedAt) == nil {
+					runs = append(runs, run)
+				}
+			}
+			_ = runRows.Close()
+			if segs := buildFallbackSegmentsFromRuns(runs); len(segs) > 0 {
+				if idx, ok := idxByID[aid]; ok {
+					accounts[idx].Segments = segs
+				}
+			}
+		}
+	}
+
+	// 2. Load daily total standard cost across paid active accounts in the window.
+	dailyCosts := make([]service.AccountLifecyclePanoramaDailyCost, 0, days)
+	if costRows, cErr := r.db.QueryContext(ctx, `
+		SELECT
+			d.stat_date,
+			COALESCE(SUM(d.standard_cost), 0)::double precision
+		FROM account_lifecycle_daily_stats d
+		JOIN account_lifecycle_profiles p ON p.account_id = d.account_id
+		LEFT JOIN accounts a ON a.id = p.account_id
+		WHERE d.stat_date >= $1::date AND d.stat_date <= $2::date
+		  AND `+paidActiveWhere+`
+		GROUP BY d.stat_date
+		ORDER BY d.stat_date ASC
+	`, startDateStr, endDateStr); cErr == nil {
+		defer func() { _ = costRows.Close() }()
+		for costRows.Next() {
+			var dt time.Time
+			var stdCost float64
+			if costRows.Scan(&dt, &stdCost) == nil {
+				ds := dt.Format("2006-01-02")
+				dailyCosts = append(dailyCosts, service.AccountLifecyclePanoramaDailyCost{
+					Date:         ds,
+					Label:        ds[5:],
+					StandardCost: stdCost,
+				})
+			}
+		}
+	}
+
+	return service.BuildPanoramaData(accounts, dailyCosts, days, now), nil
 }

@@ -298,6 +298,84 @@ export interface AccountLifecycleSyncResult {
   duration_ms: number
 }
 
+export interface WeComDailyReportStatus {
+  last_sent_date: string
+  last_sent_at: string | null
+  last_error: string
+}
+
+export interface WeComDailyReportConfigView {
+  enabled: boolean
+  has_webhook: boolean
+  masked_webhook_url: string
+  send_time: string
+  expiring_days: number
+  upgrade_streak_days: number
+  include_panorama?: boolean
+  status: WeComDailyReportStatus
+  preview_markdown: string
+  preview_date: string
+}
+
+export interface UpdateWeComDailyReportPayload {
+  enabled?: boolean
+  webhook_url?: string
+  clear_webhook?: boolean
+  send_time?: string
+  expiring_days?: number
+  upgrade_streak_days?: number
+  include_panorama?: boolean
+}
+
+export interface AccountLifecyclePanoramaAccount {
+  account_id: number
+  account_name: string
+  plan_type: string
+  region: string
+  monitor_status: string
+  normal_ratio: number
+  standard_cost: number
+  first_monitor_at?: string | null
+  segments: AccountLifecycleDegradationSegment[]
+}
+
+export interface AccountLifecyclePanoramaGroup {
+  key: string
+  plan_type: string
+  plan_label: string
+  region: string
+  total_count: number
+  normal_count: number
+  normal_rate: number
+  accounts: AccountLifecyclePanoramaAccount[]
+}
+
+export interface AccountLifecyclePanoramaRatePoint {
+  at: string
+  normal_rate: number
+  normal_count: number
+  monitored_count: number
+}
+
+export interface AccountLifecyclePanoramaDailyCost {
+  date: string
+  label: string
+  standard_cost: number
+}
+
+export interface AccountLifecyclePanoramaData {
+  window_start: string
+  window_end: string
+  days: number
+  total_accounts: number
+  current_normal_rate: number
+  peak_normal_rate: number
+  peak_at?: string | null
+  groups: AccountLifecyclePanoramaGroup[]
+  rate_series: AccountLifecyclePanoramaRatePoint[]
+  daily_costs: AccountLifecyclePanoramaDailyCost[]
+}
+
 export async function list(params: AccountLifecycleListQuery): Promise<AccountLifecycleListResponse> {
   const { data } = await apiClient.get('/admin/account-lifecycle', { params })
   return data
@@ -339,12 +417,52 @@ export async function triggerSync(fullBackfill = false): Promise<AccountLifecycl
   return data
 }
 
+export async function getWeComReportConfig(): Promise<WeComDailyReportConfigView> {
+  const { data } = await apiClient.get('/admin/account-lifecycle/wecom-report')
+  return data
+}
+
+export async function updateWeComReportConfig(
+  payload: UpdateWeComDailyReportPayload
+): Promise<WeComDailyReportConfigView> {
+  const { data } = await apiClient.put('/admin/account-lifecycle/wecom-report', payload)
+  return data
+}
+
+export async function testWeComReport(payload?: {
+  webhook_url?: string
+  expiring_days?: number
+  upgrade_streak_days?: number
+  include_panorama?: boolean
+}): Promise<{ sent: boolean; markdown: string }> {
+  const { data } = await apiClient.post('/admin/account-lifecycle/wecom-report/test', payload || {})
+  return data
+}
+
+export async function getPanorama(days = 30): Promise<AccountLifecyclePanoramaData> {
+  const { data } = await apiClient.get('/admin/account-lifecycle/panorama', { params: { days } })
+  return data
+}
+
+export async function getPanoramaPngBlob(days = 30): Promise<Blob> {
+  const resp = await apiClient.get('/admin/account-lifecycle/panorama.png', {
+    params: { days },
+    responseType: 'blob'
+  })
+  return resp.data as Blob
+}
+
 export const accountLifecycleAPI = {
   list,
   getDetail,
   listEvents,
   updateProfile,
-  triggerSync
+  triggerSync,
+  getWeComReportConfig,
+  updateWeComReportConfig,
+  testWeComReport,
+  getPanorama,
+  getPanoramaPngBlob
 }
 
 export default accountLifecycleAPI

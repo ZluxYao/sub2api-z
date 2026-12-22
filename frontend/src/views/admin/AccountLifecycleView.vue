@@ -78,6 +78,20 @@
             >
               {{ t('admin.accountLifecycle.actions.fullBackfill') }}
             </button>
+            <button
+              type="button"
+              class="btn btn-secondary h-8 px-3 text-xs"
+              @click="showPanoramaModal = true"
+            >
+              {{ t('admin.accountLifecycle.actions.panorama') }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary h-8 px-3 text-xs"
+              @click="showWeComModal = true"
+            >
+              {{ t('admin.accountLifecycle.actions.wecomReport') }}
+            </button>
           </div>
         </div>
 
@@ -616,6 +630,14 @@
       @close="showDetail = false"
       @updated="reload(false)"
     />
+
+    <AccountLifecycleWeComModal :show="showWeComModal" @close="showWeComModal = false" />
+
+    <AccountLifecyclePanoramaModal
+      :show="showPanoramaModal"
+      @close="showPanoramaModal = false"
+      @select-account="handleSelectPanoramaAccount"
+    />
   </AppLayout>
 </template>
 
@@ -627,6 +649,8 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Icon from '@/components/icons/Icon.vue'
 import AccountLifecycleDetailModal from '@/components/account/AccountLifecycleDetailModal.vue'
+import AccountLifecycleWeComModal from '@/components/account/AccountLifecycleWeComModal.vue'
+import AccountLifecyclePanoramaModal from '@/components/account/AccountLifecyclePanoramaModal.vue'
 import { useAppStore } from '@/stores'
 import {
   accountLifecycleAPI,
@@ -646,7 +670,7 @@ const stage = ref<AccountLifecycleStage>('paid_active')
 const range = ref<AccountLifecycleRange>('all')
 const customStart = ref('')
 const customEnd = ref('')
-const sortBy = ref('email')
+const sortBy = ref('account_name')
 const sortOrder = ref<'asc' | 'desc'>('asc')
 const page = ref(1)
 const pageSize = ref(20)
@@ -667,6 +691,8 @@ const filters = reactive({
 
 const showDetail = ref(false)
 const detailAccountId = ref<number | null>(null)
+const showWeComModal = ref(false)
+const showPanoramaModal = ref(false)
 
 const stageTabs = computed(() => [
   {
@@ -700,6 +726,7 @@ const rangeOptions = computed(() => [
 ])
 
 const sortOptions = computed(() => [
+  { value: 'account_name', label: t('admin.accountLifecycle.filters.sortOptions.account_name') },
   { value: 'email', label: t('admin.accountLifecycle.filters.sortOptions.email') },
   { value: 'standard_cost', label: t('admin.accountLifecycle.filters.sortOptions.standard_cost') },
   { value: 'user_cost', label: t('admin.accountLifecycle.filters.sortOptions.user_cost') },
@@ -774,7 +801,7 @@ function switchStage(next: AccountLifecycleStage) {
 }
 
 function handleSortByChange() {
-  sortOrder.value = sortBy.value === 'email' ? 'asc' : 'desc'
+  sortOrder.value = sortBy.value === 'account_name' || sortBy.value === 'email' ? 'asc' : 'desc'
   reload(true)
 }
 
@@ -803,6 +830,11 @@ function goToPage(p: number) {
 function openDetail(accountId: number) {
   detailAccountId.value = accountId
   showDetail.value = true
+}
+
+function handleSelectPanoramaAccount(accountId: number) {
+  showPanoramaModal.value = false
+  openDetail(accountId)
 }
 
 async function handleSync(fullBackfill: boolean) {

@@ -177,7 +177,7 @@
                   ]"
                 >
                   <div class="flex items-center gap-1.5">
-                    <span :class="['h-2 w-2 rounded-full', planDotClass(stage.plan)]" />
+                    <span :class="['h-2.5 w-2.5 rounded-full', planDotClass(stage.plan)]" />
                     <span class="font-semibold">{{ formatPlanLabel(stage.plan) }}</span>
                     <span
                       v-if="stage.isCurrent"
@@ -321,7 +321,7 @@
                 <div
                   v-for="cell in dailyHealthList"
                   :key="`plan-${cell.date}`"
-                  :class="['h-1.5 flex-1 rounded-sm transition-opacity', planDotClass(cell.plan_type), hoveredDayDate === cell.date ? 'opacity-100 ring-1 ring-gray-400' : 'opacity-80']"
+                  :class="['h-2 flex-1 rounded-sm transition-opacity', planDotClass(cell.plan_type), hoveredDayDate === cell.date ? 'opacity-100 ring-1 ring-gray-700 dark:ring-white' : 'opacity-95']"
                   @mouseenter="hoveredDayDate = cell.date"
                   @click="hoveredDayDate = cell.date"
                 />
@@ -1133,19 +1133,19 @@ const activeDailyCell = computed(() => {
 function planDotClass(plan: string): string {
   switch ((plan || '').toLowerCase()) {
     case 'pro500':
-      return 'bg-violet-500'
+      return 'bg-amber-500'
     case 'pro200':
-      return 'bg-indigo-500'
+      return 'bg-fuchsia-500'
     case 'pro100':
-      return 'bg-sky-500'
+      return 'bg-blue-700'
     case 'plus':
-      return 'bg-blue-500'
+      return 'bg-sky-500'
     case 'team':
-      return 'bg-teal-500'
+      return 'bg-orange-500'
     case 'go':
-      return 'bg-cyan-500'
+      return 'bg-teal-500'
     default:
-      return 'bg-gray-400 dark:bg-gray-500'
+      return 'bg-slate-400 dark:bg-slate-500'
   }
 }
 
