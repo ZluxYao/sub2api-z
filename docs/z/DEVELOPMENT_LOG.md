@@ -4,6 +4,31 @@
 
 ---
 
+## 2026-12-23 · v0.2.32-z.1 同步官方 v0.2.32 主线并发版
+
+- **需求**：合并官方 `Wei-Shaw/sub2api` 最新主线 `v0.2.32` 到 `sub2api-z`，按二开版本号规范归 1 发布 `v0.2.32-z.1`，并提供线上更新命令。
+- **具体改动与涉及文件**：
+  - **官方同步与合并**：
+    - `main` 分支通过 `git merge --ff-only upstream/main` 快进至官方 `v0.2.32`（commit `998890b2d`，共合入 105 个文件，**无新增 SQL 迁移文件**，与二开 `254~257` 迁移零冲突）；
+    - 主要合入官方特性与修复：Claude Opus 5.6 / Sonnet 5.6 模型与定价（含 Bedrock 全球推理配置）、组合分组选号失败自定义错误规则（`composite_no_available_accounts`）、Kimi / 智谱 / MiniMax 模型列表与兜底定价、MiniMax 国内站 `api.minimax.cn` M Plan 额度与白名单适配、Codex OAuth 剥离 `max_tool_calls` 与 Responses 占位工具清理、MiniMax Codex 图片能力与远程图片保留、HTTP 透传 `UpstreamModel` 记录修复、管理后台用量分页下界标注、前端并发刷新用户信息防余额回退、`parse5 >= 8.1.1` 安全覆写；
+    - 合并至 `main-z` 时仅 `backend/cmd/server/VERSION` 发生冲突，已按规范更新为 `0.2.32-z.1`；其余 9 个与二开有交集的原版文件（`config.go`、`account.go`、`openai_codex_models_service.go`、`openai_codex_transform.go`、`openai_gateway_forward.go`、`openai_gateway_passthrough.go`、`openai_gateway_request_body.go`、`openai_oauth_passthrough_test.go`、`frontend/src/types/index.ts`）全部自动合并，且逐一人工复核 diff 确认与 Z-01～Z-07 无语义冲突。
+  - **文档同步**：更新 `docs/z/PROJECT.md`、`docs/z/TASKS.md` 与 `docs/z/DEVELOPMENT_LOG.md`。
+- **验证方法与结果**（本机自动化测试与前后端一体构建）：
+  - 前端：`cd frontend && pnpm run build`：**`check:i18n` 3/3、`vue-tsc -b` 与 Vite 构建全部通过**；
+  - 前端单测：`pnpm exec vitest run` 覆盖本次官方变更（`auth.spec.ts`、`Pagination.lowerBound.spec.ts`、`UsageView.spec.ts`）与二开页面/弹窗（`AccountLifecycleView`、`AccountMonitorView`、`OpenAIRequestTimezoneField`、`BulkEditAccountModal`、`AccountLifecycleDetailModal`）：**8 个测试文件 131/131 全部通过**；
+  - 后端静态检查与一体构建：`go vet ./cmd/server/... ./internal/service/... ./internal/repository/... ./internal/handler/... ./internal/server/... ./internal/builtinmonitor/... ./internal/config/...` **通过（0 警告）**；`go build -tags embed -o /dev/null ./cmd/server` **前后端一体单二进制编译通过**；
+  - 后端单测：
+    - `internal/config`、`internal/domain`、`migrations`、`internal/pkg/claude`、`internal/pkg/oauth`、`internal/pkg/apicompat`、`internal/builtinmonitor`、`internal/handler`（含 `handler/admin`）及 `TestUsageLogRepo`：**全部通过**；
+    - `internal/service` 中本次 `v0.2.32` 新增/改动及二开生命周期/企微/全景图/降智监控/安全加固单测（`OAuthPassthrough_PopulatesUpstreamModel`、`CompactFallbackUpdatesUpstreamModelAndResetsObserver`、`OpenAIResponsesPlaceholder`、`OpenAIResponsesRejectedField`、`MiniMax`、`BillingService`、`Bedrock`、`PricingService`、`ErrorPassthrough`、`AccountLifecycle`、`WeCom`、`PanoramaPNG`、`AccountMonitor`、`OpenAI403Edge`、`OpenAIRequestTimezone`、`OpenAILocalTime` 等）：**全部通过**。
+- **已知限制与未验证项**：
+  - 本机执行环境沙盒限制本地 `127.0.0.1` 环回端口拨号（`connect: operation not permitted`），依赖本地 `httptest.NewServer` / `miniredis` 的 Go 单测未在沙盒中执行；
+  - 两项既有 Z-02 刻意设计差异单测保持预期行为差异：`TestCodexCLIVersionMeetsEmbeddedModelMinimums`（Z-02 锁定白名单版本 `0.166.0` vs 上游 `0.177.0`）与 `TestOpenAIGatewayService_OAuthPassthrough_CompactUsesJSONAndKeepsNonStreaming` / `TestAccountTestService_TestAccountConnection_OpenAICompactProbeIdentityMatchesRealTraffic`（Z-02 会话与 compact 协议规则）；
+  - 未做真机/线上环境运行验证，待推送标签由 GitHub Actions 构建完成后线上升级核对。
+- **版本与交付物**：
+  - 已推送 `origin/main`、`origin/main-z` 与 annotated tag `v0.2.32-z.1`，触发 GitHub Actions Release 自动发布多架构二进制（`sub2api_0.2.32-z.1_linux_amd64.tar.gz` 等）与 GHCR 镜像（`ghcr.io/zluxyao/sub2api:0.2.32-z.1` / `latest`）。
+
+---
+
 ## 2026-12-23 · v0.2.31-z.13 企微日报接入 7 天额度容量与自定义模版模式 + 修复全景图产额与午夜刻度偏差
 
 - **需求**：

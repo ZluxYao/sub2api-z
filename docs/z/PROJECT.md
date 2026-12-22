@@ -1,6 +1,6 @@
 # sub2api-z · 项目说明
 
-本文件描述 `sub2api-z` 当前状态与二开改动全景，供新开对话窗口快速接续。维护日期：2026-12-22。
+本文件描述 `sub2api-z` 当前状态与二开改动全景，供新开对话窗口快速接续。维护日期：2026-12-23。
 开发约定见 [AGENTS.md](../../AGENTS.md)，任务与待办见 [TASKS.md](TASKS.md)，完整变更与验证日志见 [DEVELOPMENT_LOG.md](DEVELOPMENT_LOG.md)。
 
 ---
@@ -12,10 +12,10 @@
 | **仓库目录** | `sub2api-z/`（独立 Git 仓库） |
 | **上游仓库 (`upstream`)** | `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推） |
 | **远端仓库 (`origin`)** | `https://github.com/ZluxYao/sub2api-z.git`（当前 Public，未来可随时一键切 Private 转内部） |
-| **当前上游基线版本** | **`v0.2.31`**（commit `eb78a3370`，含进程级蓝绿热重载 PR #9589） |
-| **当前二开版本** | **`v0.2.31-z.11`**（遵循 `v<官方版>-z.<序号>` 标准 SemVer，0 改动兼容官方 Release Actions） |
+| **当前上游基线版本** | **`v0.2.32`**（commit `998890b2d`，含 Claude 5.6、组合分组自定义选号错误、国产模型目录/定价与 Codex/OAuth 修复） |
+| **当前二开版本** | **`v0.2.32-z.1`**（遵循 `v<官方版>-z.<序号>` 标准 SemVer，0 改动兼容官方 Release Actions） |
 | **官方镜像分支** | `main`（严格只快进同步 `upstream/main`，禁止直接提交二开） |
-| **二开主分支** | `main-z`（当前开发分支，基于 `v0.2.31` 切出） |
+| **二开主分支** | `main-z`（当前开发分支，已合并官方 `v0.2.32`） |
 | **参考仓库（只读）** | `../sub2api-zuchengchen`（`zuchengchen/sub2api`，仅按需参考不直接合并） |
 
 ---
