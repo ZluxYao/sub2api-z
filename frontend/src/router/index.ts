@@ -561,6 +561,19 @@ const routes: RouteRecordRaw[] = [
       descriptionKey: 'admin.accountLifecycle.description'
     }
   },
+  // sub2api-z: 原生账号智商监控与健康分组调度页面（不修改原版账号管理）
+  {
+    path: '/admin/account-monitor',
+    name: 'AdminAccountMonitor',
+    component: () => import('@/views/admin/AccountMonitorView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Degradation Monitor',
+      titleKey: 'admin.accountMonitor.title',
+      descriptionKey: 'admin.accountMonitor.description'
+    }
+  },
   {
     path: '/admin/plugins',
     name: 'AdminPlugins',

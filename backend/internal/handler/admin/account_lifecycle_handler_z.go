@@ -48,6 +48,7 @@ func (h *AccountLifecycleHandler) List(c *gin.Context) {
 		Platform:      c.Query("platform"),
 		AccountType:   c.Query("type"),
 		Status:        c.Query("status"),
+		MonitorStatus: c.Query("monitor_status"),
 		ArchiveReason: c.Query("archive_reason"),
 		SourceBatch:   c.Query("source_batch"),
 		Search:        c.Query("search"),

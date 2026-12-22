@@ -37,6 +37,7 @@ import adminComplianceAPI from './compliance'
 import auditAPI from './audit'
 import pluginsAPI from './plugins'
 import accountLifecycleAPI from './accountLifecycle'
+import accountMonitorAPI from './accountMonitor'
 
 /**
  * Unified admin API object for convenient access
@@ -75,7 +76,8 @@ export const adminAPI = {
   compliance: adminComplianceAPI,
   audit: auditAPI,
   plugins: pluginsAPI,
-  accountLifecycle: accountLifecycleAPI
+  accountLifecycle: accountLifecycleAPI,
+  accountMonitor: accountMonitorAPI
 }
 
 export {
@@ -112,7 +114,8 @@ export {
   adminComplianceAPI,
   auditAPI,
   pluginsAPI,
-  accountLifecycleAPI
+  accountLifecycleAPI,
+  accountMonitorAPI
 }
 
 export default adminAPI

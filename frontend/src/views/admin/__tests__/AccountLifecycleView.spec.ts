@@ -116,6 +116,20 @@ const mockListResp = {
         active_days: 15,
         daily_avg_standard_cost: 5.9,
         roi_multiple: 4.43
+      },
+      degradation: {
+        monitor_status: 'degraded',
+        last_round_result: 'degraded',
+        last_probe_at: '2026-12-22T05:00:00Z',
+        last_degraded_at: '2026-12-22T05:00:00Z',
+        normal_streak_days: 0,
+        degraded_events: 2,
+        total_probe_runs: 10,
+        degraded_probe_runs: 3,
+        wobble_probe_runs: 1,
+        probe_pass_rate: 70,
+        region: 'US',
+        stop_code: 0
       }
     }
   ],
@@ -129,6 +143,9 @@ const mockListResp = {
     total_accounts: 1,
     active_accounts: 1,
     archived_accounts: 2,
+    normal_monitor_accounts: 0,
+    mild_degraded_accounts: 0,
+    degraded_accounts: 1,
     avg_survival_days: 21,
     avg_standard_cost_per_account: 88.5,
     metrics: {
@@ -189,6 +206,7 @@ describe('AccountLifecycleView', () => {
     expect(wrapper.text()).toContain('plus-alpha@example.com')
     expect(wrapper.text()).toContain('95.00%')
     expect(wrapper.text()).toContain('4.4x')
+    expect(wrapper.text()).toContain('降智 3 次 · 通过率 70.00%')
 
     // Switch to historical accounts tab
     const archivedTab = wrapper.findAll('button').find((b) => b.text().trim() === '历史账号')

@@ -4,6 +4,57 @@
 
 ---
 
+## 2026-12-22 · v0.2.31-z.6 原生降智监控与「健康分组 + 微降智/降智」三规则自动调度（Z-06 / Phase 2）
+
+- **需求**：将独立插件 `account-monitor` 的核心降智检测与自动分组调度能力原生移植到 `sub2api-z` 独立页面与独立数据表（**零修改原版 `AccountsView.vue` 及官方表**），并采用更直观零黑盒的「全局 2 分组槽 + 单号健康分组」三规则模型：
+  - 全局（按平台默认 OpenAI）仅配置 2 个槽位：`微降智分组`（可选，未设则微降智只标记不挪组）与 `降智分组`；运行模式支持 `off`（默认）/ `shadow`（影子模式：正常探测并写模拟日志，绝不挪组）/ `active`（自动调度生效）；
+  - 每个 OpenAI OAuth 主账号仅绑定 1 项「健康分组（多选）」，未绑定则只检测不挪组（明示提示），支持批量勾选设置与一键将当前分组设为健康分组（自动剔除微降智/降智组）；自动跳过 Spark 影子账号（`parent_account_id IS NOT NULL`）；
+  - OpenAI API Key 账号永不挪动分组，但全量支持定时/手动智商监控、色条与上游返回查看；
+  - 3 条固定集合规则（保留账号上其他无关分组不动）：`正常` → 移出微降智/降智组并放回健康分组；`微降智` → 移出健康/降智组并放入微降智组；`降智` → 移出健康/微降智组并放入降智组；
+  - 预置用户线上正在使用的 3 道核心题目（`Ciallo 暗号` / `糖果推理` / `tibo探针`），并联动 Z-05 生命周期事件（状态变化自动记录 `degradation_changed`）。
+- **具体改动与涉及文件**：
+  - **独立数据库迁移与预置题库（不改动官方表结构）**：
+    - 新增 `backend/migrations/256_account_monitor.sql` 及单测 `account_monitor_migration_test.go`：幂等创建 `account_monitor_config`、`account_monitor_questions`、`account_monitor_policies`、`account_monitor_account_state`、`account_monitor_runs`、`account_monitor_dispatch_logs` 6 张独立表，并按 `WHERE NOT EXISTS` 幂等预置 OpenAI 默认配置（`dispatch_mode = 'off'`）、3 道内置题目及 `默认策略`。
+  - **后端领域规则、仓储、原生探测引擎、调度服务与管理接口**：
+    - 新增 `backend/internal/service/account_monitor_types_z.go`：定义监控配置/题库/策略/单号状态/探测记录/调度日志模型，以及纯函数 `EvaluateMonitorAnswer`（支持 `contains` / `number` / `exact` / `regex`）、`GradeMonitorRound`（区分 `judge` 与 `observe`）与 `ComputeMonitorTargetGroups`（3 条固定集合规则，严格保留无关分组、未绑健康组/API Key 永不挪组）；
+    - 新增 `backend/internal/repository/account_monitor_repo_z.go`：实现 6 张监控表完整 CRUD、live 账号与分组加载（自动过滤 `parent_account_id IS NULL` 跳过 Spark 影子号并纳管 OAuth 主号与 API Key）、最近 N 轮智商窗口查询及 `ops_error_logs` 503 计数查询；
+    - 新增 `backend/internal/service/account_monitor_probe_z.go`：复用 `sub2api-z` 既有 `codexwire` Linux CLI TLS/指纹通道发起 OAuth 探测，支持 API Key 的 Responses / Chat Completions 探测、SSE 与 JSON 响应解析及脱敏 `response_preview` 截取；
+    - 新增 `backend/internal/service/account_monitor_service_z.go` 及单测 `account_monitor_service_z_test.go`：实现完整看板汇总（含付费号正常率与按充值地区正常率/可升级存活率）、题库/策略 CRUD 与引用冲突保护（`409` 返回具体引用名称列表，支持 `force_unbind=true` 解绑并删除）、题库拖拽重排与 JSON 导入导出、批量设置健康分组（`set` / `clear` / `from_current`）、单号/批量并发探测、降智/恢复连续轮数状态机、微降智复查与降智冷却、503 观察转微降智、命中状态码停调与一键恢复、正常池最低保留熔断、`shadow` 影子日志与 `active` 实际挪组、30s 后台定时巡检调度器以及向 `AccountLifecycleService` 写入 `degradation_changed` 事件；
+    - 新增 `backend/internal/handler/admin/account_monitor_handler_z.go` 及单测 `account_monitor_handler_z_test.go`，在 `backend/internal/server/routes/admin.go` 注册 `/api/v1/admin/account-monitor/*` 全部接口；
+    - 同步更新 Wire 注入与生命周期清理：`backend/internal/repository/wire.go`、`backend/internal/service/wire.go`、`backend/internal/handler/{handler,wire}.go`、`backend/cmd/server/{wire,wire_gen,wire_gen_test}.go`。
+  - **前端独立页面、4 标签设置弹窗与双语 i18n（零改动 `AccountsView.vue`）**：
+    - 新增 `frontend/src/api/admin/accountMonitor.ts` 并导出至 `frontend/src/api/admin/index.ts`；
+    - 新增 `frontend/src/i18n/locales/{zh,en}/admin/accountMonitor.ts` 并挂载 `admin/index.ts` 与 `common.ts`（`nav.accountMonitor`）；
+    - 新增 `frontend/src/components/account/AccountMonitorSettingsModal.vue`：4 标签页（调度与分组含三规则说明卡与 503/停调/熔断配置、题库管理含拖拽与键盘排序/JSON 导入导出/删除引用冲突提示与解绑删除、检测策略与状态槽位、调度与影子日志），统一草稿编辑与「保存并完成」；
+    - 新增 `frontend/src/views/admin/AccountMonitorView.vue` 及单测 `AccountMonitorView.spec.ts`：顶部运行模式与双槽位状态条、6 项 KPI 概览卡与可展开地区正常率面板、`OAuth 主账号 / API Key（仅测智商）/ 全部账号` 分页、多维筛选（含未绑定健康分组/可升级/快到期/停调）、勾选批量操作条（批量检测 / 批量设健康分组 / 一键当前分组设为健康分组）、智商色条点击查详情与脱敏上游返回弹窗、单账号监控与健康分组弹窗、以及「从旧插件导入」只读预览与一键导入弹窗；
+    - 最小侵入挂载：`frontend/src/router/index.ts`（`/admin/account-monitor`）与 `frontend/src/components/layout/AppSidebar.vue`（侧边栏菜单项）。
+  - **旧插件数据一键只读预览与幂等导入（`local.account-monitor`）**：
+    - 新增 `backend/internal/service/plugin_manager_legacy_export_z.go`（只读封装 `PluginManager` 解密配置与读取 `PluginKVStore`，零改动官方 `plugin_manager.go`）；
+    - 新增 `backend/internal/service/account_monitor_legacy_import_z.go` 及单测 `account_monitor_legacy_import_z_test.go`：提供 `GET /legacy-plugin/preview` 与 `POST /legacy-plugin/import`，支持分项勾选导入旧插件全局分组槽/阈值、题库、策略、单号状态/地区/取消续订/停调、以旧插件正常通道组初始化 OAuth 健康分组、历史探测轮次（保留原始 `created_at` 与脱敏返回，按时间窗去重）、调度事件日志，并将历史 `timeline/*` 中的降智段按原始时间回填到 `account_lifecycle_events`（`source = 'monitor_import'`，可重复执行且绝不修改旧插件数据、绝不自动开启 `active` 调组）。
+  - **账号生命周期补齐降智监控情况**：
+    - 更新 `backend/internal/service/account_lifecycle_service_z.go`、`backend/internal/repository/account_lifecycle_repo_z.go` 与 `backend/internal/handler/admin/account_lifecycle_handler_z.go`：在 `ListAccounts` 与 `GetDetail` 中联表汇总 `account_monitor_account_state`、`account_monitor_runs` 与 `degradation_changed` 事件，返回单号降智状态/最近轮次/最近降智时间/连续正常天数/降智次数/总轮次/智商通过率及详情页最近 15 轮智商色条；支持按 `monitor_status`（含 `ever_degraded`）筛选；删号归档时若无 403/401/过期且当前监控状态为 `degraded` 自动推断淘汰原因为 `degraded`；
+    - 更新 `frontend/src/api/admin/accountLifecycle.ts`、`frontend/src/i18n/locales/{zh,en}/admin/accountLifecycle.ts`、`frontend/src/views/admin/AccountLifecycleView.vue`（新增「降智监控分布」概览卡、「降智状态」筛选下拉、「降智情况」表格列）及 `frontend/src/components/account/AccountLifecycleDetailModal.vue`（头部降智状态徽章 + 「降智监控与智商记录」汇总与色条卡片）。
+  - **版本与交接文档**：`backend/cmd/server/VERSION` 递增至 `0.2.31-z.6`；同步更新 `docs/z/{PROJECT,TASKS,DEVELOPMENT_LOG}.md`。
+- **验证方法与结果**（本机自动化测试、静态检查与前后端一体构建）：
+  - 后端单测与静态检查：
+    - `go test -tags unit -count=1 ./migrations/... ./internal/handler/admin/...`：**全部通过**（含 `256_account_monitor.sql` 迁移校验与 `409` 删除冲突/参数校验 handler 单测）；
+    - `go test -tags unit -count=1 -run "TestProvide" ./cmd/server/...`：**通过**（验证 Wire `provideCleanup` / `AppLifecycle` 含 `AccountMonitorService` 无 panic）；
+    - `go test -tags unit -count=1 -run "TestEvaluateMonitorAnswer|TestGradeMonitorRound|TestComputeMonitorTargetGroups|TestAccountMonitorService|TestLegacyPluginPreviewAndIdempotentImport|AccountLifecycle|ComputeLifecycle|InferAccountArchiveReason" ./internal/service/...`：**全部通过**（含 4 种答题匹配、判题/观察分级、三规则集合计算与无关组保留、API Key 与未绑号永不挪组、删除引用保护与 `force_unbind`、`shadow` vs `active` 调度、`from_current` 批量健康分组、最低保留熔断、旧插件预览与幂等导入含历史生命周期事件回填及生命周期全套单测）；
+    - `go vet ./migrations/... ./internal/repository/... ./internal/service/... ./internal/handler/... ./internal/server/routes/... ./cmd/server/...`：**通过（0 警告）**。
+  - 前端校验、单测与一体构建：
+    - `pnpm run check:i18n`：**3/3 通过**（中英文 schema 完全一致、无空叶子、无断引用）；
+    - `pnpm exec vitest run src/views/admin/__tests__/AccountMonitorView.spec.ts src/views/admin/__tests__/AccountLifecycleView.spec.ts src/components/account/__tests__/AccountLifecycleDetailModal.spec.ts`：**3 文件 7/7 通过（0 警告）**（验证 OAuth/API Key 分页、未绑提示、一键当前分组设健康分组、单号检测、点击智商色条查看上游返回预览、旧插件预览与一键导入弹窗，以及生命周期列表中的降智状态与通过率展示）；
+    - `pnpm run build`（含 `check:i18n && vue-tsc -b && vite build`）：**通过**（产物写入 `backend/internal/web/dist`）；
+    - `go build -tags embed -o /dev/null ./cmd/server`：**前后端一体编译通过**。
+- **已知限制与未验证项**：
+  - 本次尚未迁移独立插件中的「外部供应商（余额/账单/利润/融合调度）」模块，留作下一阶段（`v0.2.31-z.7` 候选）在原生监控之上按需落地；
+  - 尚未在真实 PostgreSQL 数据库上运行 `256_account_monitor.sql` 迁移与真实 OpenAI OAuth / API Key 账号探测（建议上线后先开 `shadow` 影子模式与旧插件并行观察 1–2 天再切 `active`）；
+  - 尚未在真实浏览器中打开 `/admin/account-monitor` 人工查验桌面/窄屏渲染与拖拽交互（关键交互与状态已由 Vitest 覆盖）。
+- **版本与交付物**：
+  - `main-z` 分支已完成 `0.2.31-z.6` 提交并推送至 `origin/main-z` 及发布标签 `v0.2.31-z.6`（由 GitHub Actions 自动构建发布多架构二进制与 Docker 镜像）。
+
+---
+
 ## 2026-12-22 · v0.2.31-z.5 原生账号生命周期管理与历史复盘（Z-05 / Phase 1）
 
 - **需求**：作为后续渐进式收编外部资产台账（`/zlux/test`）与降智检测插件（`account-monitor`）的第一阶段零风险底座，在 `sub2api-z` 中以「独立新表 + 独立文件 + 最小侵入钩子」落地完整的**账号生命周期管理与历史复盘**模块：区分「当前使用（在役）」与「历史账号（已软删除/归档）」，支持今日 / 近 7 天 / 近 30 天 / 全生命周期（All-time） / 自定义区间统计，覆盖三套费用口径、Token 构成与缓存命中率、有效成功率（剔除 429）与总成功率、401/403/429/503/5xx 错误拆解、TTFT/平均耗时、存活天数、删号自动归档快照、同邮箱多服役周期关联、关键生命周期事件时间线与可编辑复盘档案（预留注册时间、升级状态、批次、月费/ROI 与降智事件槽位）。

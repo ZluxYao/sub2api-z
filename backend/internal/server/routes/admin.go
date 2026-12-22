@@ -135,6 +135,9 @@ func RegisterAdminRoutes(
 
 		// sub2api-z: 账号生命周期与历史复盘
 		registerAccountLifecycleRoutes(admin, h)
+
+		// sub2api-z: 原生账号智商监控与健康分组调度
+		registerAccountMonitorRoutes(admin, h)
 	}
 }
 
@@ -176,6 +179,37 @@ func registerAccountLifecycleRoutes(admin *gin.RouterGroup, h *handler.Handlers)
 		lifecycle.GET("/:id", h.Admin.AccountLifecycle.GetDetail)
 		lifecycle.GET("/:id/events", h.Admin.AccountLifecycle.ListEvents)
 		lifecycle.PATCH("/:id/profile", h.Admin.AccountLifecycle.UpdateProfile)
+	}
+}
+
+// sub2api-z: 注册原生账号智商监控与健康分组调度路由。
+func registerAccountMonitorRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	if h == nil || h.Admin == nil || h.Admin.AccountMonitor == nil {
+		return
+	}
+	monitor := admin.Group("/account-monitor")
+	{
+		monitor.GET("/dashboard", h.Admin.AccountMonitor.GetDashboard)
+		monitor.PUT("/config", h.Admin.AccountMonitor.SaveConfig)
+		monitor.GET("/questions", h.Admin.AccountMonitor.ListQuestions)
+		monitor.POST("/questions", h.Admin.AccountMonitor.CreateQuestion)
+		monitor.PUT("/questions/:id", h.Admin.AccountMonitor.UpdateQuestion)
+		monitor.DELETE("/questions/:id", h.Admin.AccountMonitor.DeleteQuestion)
+		monitor.POST("/questions/reorder", h.Admin.AccountMonitor.ReorderQuestions)
+		monitor.POST("/questions/import", h.Admin.AccountMonitor.ImportQuestions)
+		monitor.GET("/policies", h.Admin.AccountMonitor.ListPolicies)
+		monitor.POST("/policies", h.Admin.AccountMonitor.CreatePolicy)
+		monitor.PUT("/policies/:id", h.Admin.AccountMonitor.UpdatePolicy)
+		monitor.DELETE("/policies/:id", h.Admin.AccountMonitor.DeletePolicy)
+		monitor.PATCH("/accounts/:id", h.Admin.AccountMonitor.UpdateAccount)
+		monitor.POST("/accounts/batch-healthy-groups", h.Admin.AccountMonitor.BatchHealthyGroups)
+		monitor.POST("/accounts/:id/probe", h.Admin.AccountMonitor.ProbeAccount)
+		monitor.POST("/accounts/batch-probe", h.Admin.AccountMonitor.BatchProbe)
+		monitor.POST("/accounts/:id/resume", h.Admin.AccountMonitor.ResumeAccount)
+		monitor.GET("/accounts/:id/runs", h.Admin.AccountMonitor.ListAccountRuns)
+		monitor.GET("/dispatch-logs", h.Admin.AccountMonitor.ListDispatchLogs)
+		monitor.GET("/legacy-plugin/preview", h.Admin.AccountMonitor.PreviewLegacyImport)
+		monitor.POST("/legacy-plugin/import", h.Admin.AccountMonitor.ImportFromLegacyPlugin)
 	}
 }
 

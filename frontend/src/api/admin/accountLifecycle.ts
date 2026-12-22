@@ -85,15 +85,37 @@ export interface AccountLifecycleMetrics {
   roi_multiple: number | null
 }
 
+import type { AccountMonitorRun } from './accountMonitor'
+
+export interface AccountLifecycleDegradationSummary {
+  monitor_status: 'normal' | 'mild_degraded' | 'degraded' | 'unknown' | string
+  last_round_result: string
+  last_probe_at: string | null
+  last_degraded_at: string | null
+  normal_streak_days: number
+  degraded_events: number
+  total_probe_runs: number
+  degraded_probe_runs: number
+  wobble_probe_runs: number
+  probe_pass_rate: number | null
+  region: string
+  stop_code: number
+  recent_runs?: AccountMonitorRun[]
+}
+
 export interface AccountLifecycleListItem {
   profile: AccountLifecycleProfile
   metrics: AccountLifecycleMetrics
+  degradation?: AccountLifecycleDegradationSummary
 }
 
 export interface AccountLifecycleOverview {
   total_accounts: number
   active_accounts: number
   archived_accounts: number
+  normal_monitor_accounts?: number
+  mild_degraded_accounts?: number
+  degraded_accounts?: number
   avg_survival_days: number
   avg_standard_cost_per_account: number
   metrics: AccountLifecycleMetrics
@@ -165,6 +187,7 @@ export interface AccountLifecycleRelatedAccount {
 
 export interface AccountLifecycleDetailResponse {
   profile: AccountLifecycleProfile
+  degradation?: AccountLifecycleDegradationSummary
   range: AccountLifecycleRange
   start_date: string
   end_date: string
@@ -188,6 +211,7 @@ export interface AccountLifecycleListQuery {
   platform?: string
   type?: string
   status?: string
+  monitor_status?: string
   archive_reason?: string
   source_batch?: string
   search?: string

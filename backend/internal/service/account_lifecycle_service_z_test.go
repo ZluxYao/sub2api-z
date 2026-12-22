@@ -96,8 +96,20 @@ func (r *stubAccountLifecycleRepo) GetDetail(_ context.Context, accountID int64,
 	}, nil
 }
 
-func (r *stubAccountLifecycleRepo) ListEvents(_ context.Context, _ int64, _ string, _, _ int) ([]AccountLifecycleEvent, int64, error) {
-	return nil, 0, nil
+func (r *stubAccountLifecycleRepo) ListEvents(_ context.Context, accountID int64, eventType string, _, _ int) ([]AccountLifecycleEvent, int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]AccountLifecycleEvent, 0, len(r.events))
+	for _, ev := range r.events {
+		if accountID > 0 && ev.AccountID != accountID {
+			continue
+		}
+		if eventType != "" && ev.EventType != eventType {
+			continue
+		}
+		out = append(out, *ev)
+	}
+	return out, int64(len(out)), nil
 }
 
 func (r *stubAccountLifecycleRepo) UpdateProfile(_ context.Context, accountID int64, input *UpdateAccountLifecycleProfileInput) (*AccountLifecycleProfile, error) {

@@ -500,6 +500,23 @@ func ProvideAccountLifecycleService(
 	return svc
 }
 
+// sub2api-z: ProvideAccountMonitorService 构造并启动原生账号智商检测与三规则调度服务。
+func ProvideAccountMonitorService(
+	repo AccountMonitorRepository,
+	accountRepo AccountRepository,
+	httpUpstream HTTPUpstream,
+	openAIGateway *OpenAIGatewayService,
+	openAITokenProvider *OpenAITokenProvider,
+	lifecycleService *AccountLifecycleService,
+	pluginManager *PluginManager,
+) *AccountMonitorService {
+	runner := newNativeAccountMonitorProbeRunner(accountRepo, httpUpstream, openAIGateway, openAITokenProvider)
+	svc := NewAccountMonitorService(repo, accountRepo, runner, lifecycleService)
+	svc.SetLegacyPluginSource(pluginManager)
+	svc.Start()
+	return svc
+}
+
 // ProvideSubscriptionExpiryService creates and starts SubscriptionExpiryService.
 func ProvideSubscriptionExpiryService(userSubRepo UserSubscriptionRepository, settingRepo SettingRepository, notificationEmailService *NotificationEmailService, lockCache LeaderLockCache, db *sql.DB) *SubscriptionExpiryService {
 	svc := NewSubscriptionExpiryService(userSubRepo, time.Minute)
@@ -1036,6 +1053,8 @@ var ProviderSet = wire.NewSet(
 	ProvideOpenAIRequestTimezoneRefreshWorker,
 	// sub2api-z: 账号生命周期管理与历史复盘服务
 	ProvideAccountLifecycleService,
+	// sub2api-z: 原生账号智商监控与健康分组调度服务
+	ProvideAccountMonitorService,
 	ProvideSubscriptionExpiryService,
 	ProvideTimingWheelService,
 	ProvideDashboardAggregationService,

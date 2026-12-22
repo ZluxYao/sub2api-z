@@ -83,7 +83,7 @@
       </div>
 
       <!-- Cohort Overview Cards -->
-      <div v-if="overview" class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
+      <div v-if="overview" class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-6">
         <div class="card p-4">
           <div class="text-xs font-medium text-gray-500 dark:text-gray-400">
             {{ t('admin.accountLifecycle.overview.accountsCount') }}
@@ -158,6 +158,29 @@
             {{ t('admin.accountLifecycle.overview.avgCostPerAccount', { cost: formatCost(overview.avg_standard_cost_per_account) }) }}
           </div>
         </div>
+
+        <div class="card p-4">
+          <div class="text-xs font-medium text-gray-500 dark:text-gray-400">
+            {{ t('admin.accountLifecycle.overview.degradationTitle') }}
+          </div>
+          <div class="mt-1 flex items-baseline gap-2">
+            <span class="text-2xl font-bold text-rose-600 dark:text-rose-400">
+              {{ formatNumber(overview.degraded_accounts || 0) }}
+            </span>
+            <span class="text-xs text-gray-500 dark:text-gray-400">
+              / {{ formatNumber((overview.normal_monitor_accounts || 0) + (overview.mild_degraded_accounts || 0) + (overview.degraded_accounts || 0)) }}
+            </span>
+          </div>
+          <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {{
+              t('admin.accountLifecycle.overview.degradationSplit', {
+                normal: formatNumber(overview.normal_monitor_accounts || 0),
+                mild: formatNumber(overview.mild_degraded_accounts || 0),
+                degraded: formatNumber(overview.degraded_accounts || 0)
+              })
+            }}
+          </div>
+        </div>
       </div>
 
       <!-- Archive Reason Distribution Strip (visible when archived accounts exist) -->
@@ -219,6 +242,15 @@
             <option value="disabled">disabled</option>
           </select>
 
+          <select v-model="filters.monitor_status" class="input w-36 text-sm" @change="reload(true)">
+            <option value="">{{ t('admin.accountLifecycle.filters.allMonitorStatuses') }}</option>
+            <option value="normal">{{ t('admin.accountLifecycle.detail.degradation.statuses.normal') }}</option>
+            <option value="mild_degraded">{{ t('admin.accountLifecycle.detail.degradation.statuses.mild_degraded') }}</option>
+            <option value="degraded">{{ t('admin.accountLifecycle.detail.degradation.statuses.degraded') }}</option>
+            <option value="ever_degraded">{{ t('admin.accountLifecycle.filters.everDegraded') }}</option>
+            <option value="unknown">{{ t('admin.accountLifecycle.detail.degradation.statuses.unknown') }}</option>
+          </select>
+
           <select v-if="stage !== 'active'" v-model="filters.archive_reason" class="input w-40 text-sm" @change="reload(true)">
             <option value="">{{ t('admin.accountLifecycle.filters.allArchiveReasons') }}</option>
             <option value="banned_403">{{ t('admin.accountLifecycle.archiveReasons.banned_403') }}</option>
@@ -268,6 +300,9 @@
                 </th>
                 <th class="px-3 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400">
                   {{ t('admin.accountLifecycle.columns.stageAndStatus') }}
+                </th>
+                <th class="px-3 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400">
+                  {{ t('admin.accountLifecycle.columns.degradation') }}
                 </th>
                 <th class="px-3 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400">
                   {{ t('admin.accountLifecycle.columns.survival') }}
@@ -354,6 +389,32 @@
                     </span>
                     <span v-if="row.profile.snapshot_proxy_name" class="text-[11px] text-gray-400">
                       {{ row.profile.snapshot_proxy_name }}
+                    </span>
+                  </div>
+                </td>
+
+                <!-- Degradation Status -->
+                <td class="whitespace-nowrap px-3 py-3 text-xs">
+                  <div class="flex flex-col gap-1">
+                    <span :class="['inline-flex w-fit rounded-full px-2 py-0.5 text-[11px] font-semibold', monitorBadgeClass(row.degradation?.monitor_status)]">
+                      {{ monitorStatusLabel(row.degradation?.monitor_status) }}
+                    </span>
+                    <span
+                      v-if="row.degradation && (row.degradation.total_probe_runs > 0 || row.degradation.degraded_events > 0)"
+                      class="text-[11px] text-gray-500 dark:text-gray-400"
+                    >
+                      {{
+                        t('admin.accountLifecycle.detail.degradation.summaryMeta', {
+                          count: Math.max(row.degradation.degraded_events, row.degradation.degraded_probe_runs),
+                          rate: formatPercent(row.degradation.probe_pass_rate)
+                        })
+                      }}
+                    </span>
+                    <span
+                      v-else-if="row.degradation && row.degradation.normal_streak_days > 0"
+                      class="text-[11px] text-emerald-600 dark:text-emerald-400"
+                    >
+                      {{ t('admin.accountLifecycle.meta.daysUnit', { days: row.degradation.normal_streak_days }) }}
                     </span>
                   </div>
                 </td>
@@ -538,6 +599,7 @@ const filters = reactive({
   search: '',
   platform: '',
   status: '',
+  monitor_status: '',
   archive_reason: ''
 })
 
@@ -599,6 +661,7 @@ async function reload(resetPage = false) {
       end_date: range.value === 'custom' ? customEnd.value || undefined : undefined,
       platform: filters.platform || undefined,
       status: stage.value !== 'archived' ? filters.status || undefined : undefined,
+      monitor_status: filters.monitor_status || undefined,
       archive_reason: stage.value !== 'active' ? filters.archive_reason || undefined : undefined,
       search: filters.search || undefined,
       sort_by: sortBy.value,
@@ -674,6 +737,25 @@ function archiveReasonLabel(reason: string): string {
   const key = `admin.accountLifecycle.archiveReasons.${reason || 'none'}`
   const translated = t(key)
   return translated === key ? reason || '-' : translated
+}
+
+function monitorStatusLabel(status?: string): string {
+  const key = `admin.accountLifecycle.detail.degradation.statuses.${status || 'unknown'}`
+  const translated = t(key)
+  return translated === key ? status || '-' : translated
+}
+
+function monitorBadgeClass(status?: string): string {
+  switch (status) {
+    case 'normal':
+      return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+    case 'mild_degraded':
+      return 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
+    case 'degraded':
+      return 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-300'
+    default:
+      return 'bg-gray-100 text-gray-500 dark:bg-dark-700 dark:text-gray-400'
+  }
 }
 
 function successRateColor(rate: number | null): string {

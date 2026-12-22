@@ -144,10 +144,28 @@ type AccountLifecycleMetrics struct {
 	ROIMultiple          *float64 `json:"roi_multiple"`
 }
 
+// AccountLifecycleDegradationSummary aggregates degradation status and probe history for an account.
+type AccountLifecycleDegradationSummary struct {
+	MonitorStatus     string              `json:"monitor_status"`
+	LastRoundResult   string              `json:"last_round_result"`
+	LastProbeAt       *time.Time          `json:"last_probe_at"`
+	LastDegradedAt    *time.Time          `json:"last_degraded_at"`
+	NormalStreakDays  float64             `json:"normal_streak_days"`
+	DegradedEvents    int64               `json:"degraded_events"`
+	TotalProbeRuns    int64               `json:"total_probe_runs"`
+	DegradedProbeRuns int64               `json:"degraded_probe_runs"`
+	WobbleProbeRuns   int64               `json:"wobble_probe_runs"`
+	ProbePassRate     *float64            `json:"probe_pass_rate"`
+	Region            string              `json:"region"`
+	StopCode          int                 `json:"stop_code"`
+	RecentRuns        []AccountMonitorRun `json:"recent_runs,omitempty"`
+}
+
 // AccountLifecycleListItem represents one row in the Account Lifecycle table.
 type AccountLifecycleListItem struct {
-	Profile AccountLifecycleProfile `json:"profile"`
-	Metrics AccountLifecycleMetrics `json:"metrics"`
+	Profile     AccountLifecycleProfile             `json:"profile"`
+	Metrics     AccountLifecycleMetrics             `json:"metrics"`
+	Degradation *AccountLifecycleDegradationSummary `json:"degradation,omitempty"`
 }
 
 // AccountLifecycleOverview summarizes the filtered cohort.
@@ -155,6 +173,9 @@ type AccountLifecycleOverview struct {
 	TotalAccounts          int64                   `json:"total_accounts"`
 	ActiveAccounts         int64                   `json:"active_accounts"`
 	ArchivedAccounts       int64                   `json:"archived_accounts"`
+	NormalMonitorAccounts  int64                   `json:"normal_monitor_accounts"`
+	MildDegradedAccounts   int64                   `json:"mild_degraded_accounts"`
+	DegradedAccounts       int64                   `json:"degraded_accounts"`
 	AvgSurvivalDays        float64                 `json:"avg_survival_days"`
 	AvgStandardCostPerAcct float64                 `json:"avg_standard_cost_per_account"`
 	Metrics                AccountLifecycleMetrics `json:"metrics"`
@@ -224,6 +245,7 @@ type AccountLifecycleListFilter struct {
 	Platform      string
 	AccountType   string
 	Status        string
+	MonitorStatus string
 	ArchiveReason string
 	SourceBatch   string
 	Search        string
@@ -248,20 +270,21 @@ type AccountLifecycleListResponse struct {
 
 // AccountLifecycleDetailResponse is the full profile + analytics + timeline response.
 type AccountLifecycleDetailResponse struct {
-	Profile           AccountLifecycleProfile          `json:"profile"`
-	Range             string                           `json:"range"`
-	StartDate         string                           `json:"start_date"`
-	EndDate           string                           `json:"end_date"`
-	Summary           AccountLifecycleMetrics          `json:"summary"`
-	Lifetime          AccountLifecycleMetrics          `json:"lifetime"`
-	DailyTrend        []AccountLifecycleDailyPoint     `json:"daily_trend"`
-	Models            []usagestats.ModelStat           `json:"models"`
-	Endpoints         []usagestats.EndpointStat        `json:"endpoints"`
-	UpstreamEndpoints []usagestats.EndpointStat        `json:"upstream_endpoints"`
-	Events            []AccountLifecycleEvent          `json:"events"`
-	EventsTotal       int64                            `json:"events_total"`
-	RelatedAccounts   []AccountLifecycleRelatedAccount `json:"related_accounts"`
-	LastSyncedAt      *time.Time                       `json:"last_synced_at"`
+	Profile           AccountLifecycleProfile             `json:"profile"`
+	Degradation       *AccountLifecycleDegradationSummary `json:"degradation,omitempty"`
+	Range             string                              `json:"range"`
+	StartDate         string                              `json:"start_date"`
+	EndDate           string                              `json:"end_date"`
+	Summary           AccountLifecycleMetrics             `json:"summary"`
+	Lifetime          AccountLifecycleMetrics             `json:"lifetime"`
+	DailyTrend        []AccountLifecycleDailyPoint        `json:"daily_trend"`
+	Models            []usagestats.ModelStat              `json:"models"`
+	Endpoints         []usagestats.EndpointStat           `json:"endpoints"`
+	UpstreamEndpoints []usagestats.EndpointStat           `json:"upstream_endpoints"`
+	Events            []AccountLifecycleEvent             `json:"events"`
+	EventsTotal       int64                               `json:"events_total"`
+	RelatedAccounts   []AccountLifecycleRelatedAccount    `json:"related_accounts"`
+	LastSyncedAt      *time.Time                          `json:"last_synced_at"`
 }
 
 // UpdateAccountLifecycleProfileInput holds admin-editable review & asset metadata.
@@ -462,6 +485,11 @@ func (s *AccountLifecycleService) Sync(ctx context.Context, fullBackfill bool) (
 
 // RecordEvent enqueues a lifecycle event without blocking the request path.
 func (s *AccountLifecycleService) RecordEvent(accountID int64, eventType, severity, source, title, detail string, metadata map[string]any) {
+	s.RecordEventAt(accountID, eventType, severity, source, title, detail, metadata, time.Now().UTC())
+}
+
+// RecordEventAt records a lifecycle event with an explicit timestamp (used for historical imports).
+func (s *AccountLifecycleService) RecordEventAt(accountID int64, eventType, severity, source, title, detail string, metadata map[string]any, occurredAt time.Time) {
 	if s == nil || s.repo == nil || accountID <= 0 || strings.TrimSpace(eventType) == "" {
 		return
 	}
@@ -471,6 +499,9 @@ func (s *AccountLifecycleService) RecordEvent(accountID int64, eventType, severi
 	if source == "" {
 		source = LifecycleSourceSystem
 	}
+	if occurredAt.IsZero() {
+		occurredAt = time.Now().UTC()
+	}
 	ev := &AccountLifecycleEvent{
 		AccountID:  accountID,
 		EventType:  strings.TrimSpace(eventType),
@@ -479,7 +510,7 @@ func (s *AccountLifecycleService) RecordEvent(accountID int64, eventType, severi
 		Title:      truncateLifecycleText(title, 200),
 		Detail:     truncateLifecycleText(detail, 1000),
 		Metadata:   metadata,
-		OccurredAt: time.Now().UTC(),
+		OccurredAt: occurredAt,
 	}
 	select {
 	case <-s.ctx.Done():

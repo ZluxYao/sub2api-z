@@ -45,13 +45,17 @@ export default {
       effectiveSuccessRate: 'Effective Success (excl. 429)',
       totalSuccessRate: 'Total {rate} · Non-429 errors {errors}',
       avgSurvival: 'Avg Survival / Output',
-      avgCostPerAccount: '${cost} / account'
+      avgCostPerAccount: '${cost} / account',
+      degradationTitle: 'Degradation Status',
+      degradationSplit: 'Normal {normal} · Mild {mild} · Degraded {degraded}'
     },
     filters: {
       searchPlaceholder: 'Search name, ID, email, batch, or notes...',
       allPlatforms: 'All Platforms',
       allArchiveReasons: 'All Archive Reasons',
       allStatuses: 'All Statuses',
+      allMonitorStatuses: 'All IQ Statuses',
+      everDegraded: 'Ever Degraded',
       sortBy: 'Sort',
       startDate: 'Start date',
       endDate: 'End date',
@@ -72,6 +76,7 @@ export default {
     columns: {
       account: 'Account & Profile',
       stageAndStatus: 'Stage / Status',
+      degradation: 'Degradation',
       survival: 'Survival & Active',
       cost: 'Cost (Std / User)',
       tokens: 'Tokens & Cache Hit',
@@ -144,7 +149,25 @@ export default {
       relatedHint: 'Click to inspect another service cycle for this email',
       eventsTitle: 'Lifecycle Event Timeline',
       eventsEmpty: 'No lifecycle events recorded yet (status, proxy/group, 401/403/429/503, and archive events are recorded automatically)',
-      degradationSlotHint: 'Degradation/recovery event slot is reserved for native detection integration in Phase 3',
+      degradationSlotHint: 'Connected to native degradation monitor & legacy import; status changes flow here automatically',
+      degradation: {
+        title: 'Degradation Monitor & IQ History',
+        currentStatus: 'Current IQ Status',
+        degradedCount: 'Degraded Events / Runs',
+        passRate: 'IQ Pass Rate',
+        streakDays: 'Normal Streak',
+        lastDegraded: 'Last Degraded',
+        recentBars: 'Recent IQ Bars',
+        noData: 'No IQ probe runs recorded yet',
+        summaryMeta: '{count} degraded · Pass {rate}',
+        runsMeta: '{total} runs ({degraded} degraded / {wobble} wobble)',
+        statuses: {
+          normal: 'Normal',
+          mild_degraded: 'Mild Degraded',
+          degraded: 'Degraded',
+          unknown: 'Untested'
+        }
+      },
       profileSection: 'Post-Mortem & Asset Metadata',
       profileSaved: 'Lifecycle profile saved',
       profileSaveFailed: 'Failed to save lifecycle profile',

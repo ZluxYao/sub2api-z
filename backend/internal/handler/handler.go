@@ -45,6 +45,8 @@ type AdminHandlers struct {
 	AuditLog               *admin.AuditLogHandler
 	// sub2api-z: 账号生命周期管理与历史复盘
 	AccountLifecycle       *admin.AccountLifecycleHandler
+	// sub2api-z: 原生账号智商监控与健康分组调度
+	AccountMonitor         *admin.AccountMonitorHandler
 }
 
 // Handlers contains all HTTP handlers

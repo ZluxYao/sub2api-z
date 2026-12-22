@@ -273,6 +273,12 @@ func (r *accountLifecycleRepository) CaptureAccountSnapshot(ctx context.Context,
 			reason = strings.TrimSpace(inferredReason)
 		} else {
 			reason = service.InferAccountArchiveReason(acc, 0, 0, time.Now().UTC())
+			if reason == service.ArchiveReasonManual {
+				var monStatus string
+				if qErr := r.db.QueryRowContext(ctx, `SELECT COALESCE(monitor_status, '') FROM account_monitor_account_state WHERE account_id = $1`, id).Scan(&monStatus); qErr == nil && monStatus == service.AccountMonitorStatusDegraded {
+					reason = service.ArchiveReasonDegraded
+				}
+			}
 		}
 		reasonAuto = true
 	}
@@ -590,6 +596,14 @@ func (r *accountLifecycleRepository) ListAccounts(ctx context.Context, filter se
 	if filter.Status != "" {
 		whereConds = append(whereConds, "COALESCE(a.status, p.snapshot_status) = "+nextArg(filter.Status))
 	}
+	if filter.MonitorStatus != "" {
+		switch filter.MonitorStatus {
+		case "ever_degraded":
+			whereConds = append(whereConds, "(COALESCE(ms.monitor_status, 'unknown') IN ('mild_degraded', 'degraded') OR COALESCE(mr.degraded_runs, 0) > 0 OR COALESCE(de.degraded_events, 0) > 0)")
+		default:
+			whereConds = append(whereConds, "COALESCE(ms.monitor_status, 'unknown') = "+nextArg(filter.MonitorStatus))
+		}
+	}
 	if filter.ArchiveReason != "" {
 		whereConds = append(whereConds, "p.archive_reason = "+nextArg(filter.ArchiveReason))
 	}
@@ -636,6 +650,28 @@ func (r *accountLifecycleRepository) ListAccounts(ctx context.Context, filter se
 				COUNT(CASE WHEN success_requests > 0 THEN 1 END) AS active_days
 			FROM account_lifecycle_daily_stats
 			%s
+			GROUP BY account_id
+		),
+		mr AS (
+			SELECT
+				account_id,
+				COUNT(*) AS total_runs,
+				COUNT(CASE WHEN round_result = 'degraded' THEN 1 END) AS degraded_runs,
+				COUNT(CASE WHEN round_result = 'wobble' THEN 1 END) AS wobble_runs,
+				COUNT(CASE WHEN round_result IN ('normal', 'wobble', 'degraded') THEN 1 END) AS decisive_runs,
+				COUNT(CASE WHEN round_result IN ('normal', 'wobble') THEN 1 END) AS pass_runs,
+				MAX(CASE WHEN round_result = 'degraded' THEN created_at END) AS last_degraded_run_at
+			FROM account_monitor_runs
+			GROUP BY account_id
+		),
+		de AS (
+			SELECT
+				account_id,
+				COUNT(*) AS degraded_events,
+				MAX(occurred_at) AS last_degraded_event_at
+			FROM account_lifecycle_events
+			WHERE event_type = 'degradation_changed'
+			  AND COALESCE(metadata->>'to_status', '') IN ('mild_degraded', 'degraded')
 			GROUP BY account_id
 		),
 		base AS (
@@ -691,11 +727,27 @@ func (r *accountLifecycleRepository) ListAccounts(ctx context.Context, filter se
 				COALESCE(agg.error_503, 0) AS error_503,
 				COALESCE(agg.error_5xx, 0) AS error_5xx,
 				COALESCE(agg.error_other, 0) AS error_other,
-				COALESCE(agg.active_days, 0) AS active_days
+				COALESCE(agg.active_days, 0) AS active_days,
+				COALESCE(ms.monitor_status, 'unknown') AS monitor_status,
+				COALESCE(ms.last_round_result, '') AS last_round_result,
+				ms.last_checked_at AS monitor_last_probe_at,
+				GREATEST(mr.last_degraded_run_at, de.last_degraded_event_at) AS monitor_last_degraded_at,
+				ms.streak_since AS monitor_normal_streak_start_at,
+				COALESCE(ms.region, '') AS monitor_region,
+				COALESCE(ms.stop_code, 0) AS monitor_stop_code,
+				COALESCE(mr.total_runs, 0) AS monitor_total_runs,
+				COALESCE(mr.degraded_runs, 0) AS monitor_degraded_runs,
+				COALESCE(mr.wobble_runs, 0) AS monitor_wobble_runs,
+				COALESCE(mr.decisive_runs, 0) AS monitor_decisive_runs,
+				COALESCE(mr.pass_runs, 0) AS monitor_pass_runs,
+				COALESCE(de.degraded_events, 0) AS monitor_degraded_events
 			FROM account_lifecycle_profiles p
 			LEFT JOIN accounts a ON a.id = p.account_id
 			LEFT JOIN proxies pr ON pr.id = COALESCE(a.proxy_id, p.snapshot_proxy_id)
 			LEFT JOIN agg ON agg.account_id = p.account_id
+			LEFT JOIN account_monitor_account_state ms ON ms.account_id = p.account_id
+			LEFT JOIN mr ON mr.account_id = p.account_id
+			LEFT JOIN de ON de.account_id = p.account_id
 			WHERE %s
 		)
 	`, dateWhere, whereSQL)
@@ -706,6 +758,9 @@ func (r *accountLifecycleRepository) ListAccounts(ctx context.Context, filter se
 			COUNT(*) AS total_accounts,
 			COUNT(CASE WHEN lifecycle_stage = 'active' THEN 1 END) AS active_accounts,
 			COUNT(CASE WHEN lifecycle_stage = 'archived' THEN 1 END) AS archived_accounts,
+			COUNT(CASE WHEN monitor_status = 'normal' THEN 1 END) AS normal_monitor_accounts,
+			COUNT(CASE WHEN monitor_status = 'mild_degraded' THEN 1 END) AS mild_degraded_accounts,
+			COUNT(CASE WHEN monitor_status = 'degraded' THEN 1 END) AS degraded_accounts,
 			COALESCE(AVG(survival_days), 0)::double precision AS avg_survival_days,
 			COALESCE(SUM(success_requests), 0),
 			COALESCE(SUM(input_tokens), 0),
@@ -742,6 +797,9 @@ func (r *accountLifecycleRepository) ListAccounts(ctx context.Context, filter se
 		&overview.TotalAccounts,
 		&overview.ActiveAccounts,
 		&overview.ArchivedAccounts,
+		&overview.NormalMonitorAccounts,
+		&overview.MildDegradedAccounts,
+		&overview.DegradedAccounts,
 		&overview.AvgSurvivalDays,
 		&overview.Metrics.SuccessRequests,
 		&overview.Metrics.InputTokens,
@@ -816,7 +874,10 @@ func (r *accountLifecycleRepository) ListAccounts(ctx context.Context, filter se
 			success_requests, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, total_tokens,
 			standard_cost, account_cost, user_cost,
 			duration_ms_sum, duration_samples, first_token_ms_sum, first_token_samples, model_mismatch_count,
-			error_total, error_401, error_403, error_429, error_503, error_5xx, error_other, active_days
+			error_total, error_401, error_403, error_429, error_503, error_5xx, error_other, active_days,
+			monitor_status, last_round_result, monitor_last_probe_at, monitor_last_degraded_at, monitor_normal_streak_start_at,
+			monitor_region, monitor_stop_code, monitor_total_runs, monitor_degraded_runs, monitor_wobble_runs,
+			monitor_decisive_runs, monitor_pass_runs, monitor_degraded_events
 		FROM base
 		ORDER BY %s %s NULLS LAST, account_id DESC
 		LIMIT %s OFFSET %s
@@ -842,10 +903,23 @@ func (r *accountLifecycleRepository) ListAccounts(ctx context.Context, filter se
 			proxyID      sql.NullInt64
 			groupsBytes  []byte
 			extBytes     []byte
-			durSum       int64
-			durSamples   int64
-			ttftSum      int64
-			ttftSamples  int64
+			durSum         int64
+			durSamples     int64
+			ttftSum        int64
+			ttftSamples    int64
+			monStatus      string
+			monLastRound   string
+			monLastProbe   sql.NullTime
+			monLastDeg     sql.NullTime
+			monStreakStart sql.NullTime
+			monRegion      string
+			monStopCode    int
+			monTotalRuns   int64
+			monDegRuns     int64
+			monWobbleRuns  int64
+			monDecisive    int64
+			monPassRuns    int64
+			monDegEvents   int64
 		)
 		if err := rows.Scan(
 			&item.Profile.AccountID,
@@ -899,11 +973,28 @@ func (r *accountLifecycleRepository) ListAccounts(ctx context.Context, filter se
 			&item.Metrics.Error5xx,
 			&item.Metrics.ErrorOther,
 			&item.Metrics.ActiveDays,
+			&monStatus,
+			&monLastRound,
+			&monLastProbe,
+			&monLastDeg,
+			&monStreakStart,
+			&monRegion,
+			&monStopCode,
+			&monTotalRuns,
+			&monDegRuns,
+			&monWobbleRuns,
+			&monDecisive,
+			&monPassRuns,
+			&monDegEvents,
 		); err != nil {
 			return nil, fmt.Errorf("scan lifecycle list item: %w", err)
 		}
 		hydrateLifecycleProfileNulls(&item.Profile, regAt, monthlyCost, firstUsedAt, lastUsedAt, expiresAt, archivedAt, proxyID, groupsBytes, extBytes, now)
 		service.ComputeLifecycleDerivedMetrics(&item.Metrics, durSum, durSamples, ttftSum, ttftSamples, item.Profile.MonthlyCost)
+		item.Degradation = buildLifecycleDegradationSummary(
+			monStatus, monLastRound, monLastProbe, monLastDeg, monStreakStart,
+			monRegion, monStopCode, monTotalRuns, monDegRuns, monWobbleRuns, monDecisive, monPassRuns, monDegEvents, now,
+		)
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -955,6 +1046,7 @@ func (r *accountLifecycleRepository) GetDetail(ctx context.Context, accountID in
 	if err != nil {
 		related = []service.AccountLifecycleRelatedAccount{}
 	}
+	degradation := r.getDegradationSummaryForAccount(ctx, accountID)
 
 	startStr := ""
 	endStr := ""
@@ -967,6 +1059,7 @@ func (r *accountLifecycleRepository) GetDetail(ctx context.Context, accountID in
 
 	return &service.AccountLifecycleDetailResponse{
 		Profile:         *profile,
+		Degradation:     degradation,
 		Range:           rangeKey,
 		StartDate:       startStr,
 		EndDate:         endStr,
@@ -1533,4 +1626,148 @@ func buildSyntheticLifecycleAccount(
 		acc.ExpiresAt = &t
 	}
 	return acc
+}
+
+func buildLifecycleDegradationSummary(
+	status, lastRound string,
+	lastProbe, lastDegraded, streakStart sql.NullTime,
+	region string,
+	stopCode int,
+	totalRuns, degradedRuns, wobbleRuns, decisiveRuns, passRuns, degradedEvents int64,
+	now time.Time,
+) *service.AccountLifecycleDegradationSummary {
+	if status == "" {
+		status = service.AccountMonitorStatusUnknown
+	}
+	out := &service.AccountLifecycleDegradationSummary{
+		MonitorStatus:     status,
+		LastRoundResult:   lastRound,
+		DegradedEvents:    degradedEvents,
+		TotalProbeRuns:    totalRuns,
+		DegradedProbeRuns: degradedRuns,
+		WobbleProbeRuns:   wobbleRuns,
+		Region:            region,
+		StopCode:          stopCode,
+	}
+	if lastProbe.Valid {
+		t := lastProbe.Time
+		out.LastProbeAt = &t
+	}
+	if lastDegraded.Valid {
+		t := lastDegraded.Time
+		out.LastDegradedAt = &t
+	}
+	if streakStart.Valid && status == service.AccountMonitorStatusNormal {
+		days := now.Sub(streakStart.Time).Hours() / 24.0
+		if days < 0 {
+			days = 0
+		}
+		out.NormalStreakDays = float64(int64(days*10+0.5)) / 10
+	}
+	if decisiveRuns > 0 {
+		rate := float64(passRuns) * 100.0 / float64(decisiveRuns)
+		rate = float64(int64(rate*10+0.5)) / 10
+		out.ProbePassRate = &rate
+	}
+	return out
+}
+
+func (r *accountLifecycleRepository) getDegradationSummaryForAccount(ctx context.Context, accountID int64) *service.AccountLifecycleDegradationSummary {
+	if r == nil || r.db == nil || accountID <= 0 {
+		return nil
+	}
+	var (
+		status      string
+		lastRound   string
+		lastProbe   sql.NullTime
+		lastDeg     sql.NullTime
+		streakStart sql.NullTime
+		region      string
+		stopCode    int
+	)
+	_ = r.db.QueryRowContext(ctx, `
+		SELECT
+			COALESCE(monitor_status, 'unknown'),
+			COALESCE(last_round_result, ''),
+			last_checked_at,
+			streak_since,
+			COALESCE(region, ''),
+			COALESCE(stop_code, 0)
+		FROM account_monitor_account_state
+		WHERE account_id = $1
+	`, accountID).Scan(&status, &lastRound, &lastProbe, &streakStart, &region, &stopCode)
+
+	var (
+		totalRuns, degRuns, wobbleRuns, decisiveRuns, passRuns int64
+		lastDegRun                                             sql.NullTime
+	)
+	_ = r.db.QueryRowContext(ctx, `
+		SELECT
+			COUNT(*),
+			COUNT(CASE WHEN round_result = 'degraded' THEN 1 END),
+			COUNT(CASE WHEN round_result = 'wobble' THEN 1 END),
+			COUNT(CASE WHEN round_result IN ('normal', 'wobble', 'degraded') THEN 1 END),
+			COUNT(CASE WHEN round_result IN ('normal', 'wobble') THEN 1 END),
+			MAX(CASE WHEN round_result = 'degraded' THEN created_at END)
+		FROM account_monitor_runs
+		WHERE account_id = $1
+	`, accountID).Scan(&totalRuns, &degRuns, &wobbleRuns, &decisiveRuns, &passRuns, &lastDegRun)
+
+	var (
+		degEvents    int64
+		lastDegEvent sql.NullTime
+	)
+	_ = r.db.QueryRowContext(ctx, `
+		SELECT COUNT(*), MAX(occurred_at)
+		FROM account_lifecycle_events
+		WHERE account_id = $1
+		  AND event_type = 'degradation_changed'
+		  AND COALESCE(metadata->>'to_status', '') IN ('mild_degraded', 'degraded')
+	`, accountID).Scan(&degEvents, &lastDegEvent)
+
+	if lastDegRun.Valid && (!lastDegEvent.Valid || lastDegRun.Time.After(lastDegEvent.Time)) {
+		lastDeg = lastDegRun
+	} else if lastDegEvent.Valid {
+		lastDeg = lastDegEvent
+	}
+
+	summary := buildLifecycleDegradationSummary(
+		status, lastRound, lastProbe, lastDeg, streakStart,
+		region, stopCode, totalRuns, degRuns, wobbleRuns, decisiveRuns, passRuns, degEvents, time.Now().UTC(),
+	)
+
+	// Load latest 15 probe runs for IQ color bars in Lifecycle Detail Modal.
+	runRows, err := r.db.QueryContext(ctx, `
+		SELECT id, account_id, policy_id, trigger_source, model, round_result, duration_ms, http_status, error_message, question_results, created_at
+		FROM account_monitor_runs
+		WHERE account_id = $1
+		ORDER BY created_at DESC, id DESC
+		LIMIT 15
+	`, accountID)
+	if err == nil {
+		defer func() { _ = runRows.Close() }()
+		recent := make([]service.AccountMonitorRun, 0, 15)
+		for runRows.Next() {
+			var (
+				run      service.AccountMonitorRun
+				policyID sql.NullInt64
+				qrBytes  []byte
+			)
+			if sErr := runRows.Scan(
+				&run.ID, &run.AccountID, &policyID, &run.TriggerSource, &run.Model,
+				&run.RoundResult, &run.DurationMs, &run.HTTPStatus, &run.ErrorMessage, &qrBytes, &run.CreatedAt,
+			); sErr == nil {
+				if policyID.Valid {
+					v := policyID.Int64
+					run.PolicyID = &v
+				}
+				if len(qrBytes) > 0 {
+					_ = json.Unmarshal(qrBytes, &run.QuestionResults)
+				}
+				recent = append(recent, run)
+			}
+		}
+		summary.RecentRuns = recent
+	}
+	return summary
 }

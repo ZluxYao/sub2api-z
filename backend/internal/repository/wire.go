@@ -93,6 +93,8 @@ var ProviderSet = wire.NewSet(
 	NewAuditLogRepository,
 	// sub2api-z: 账号生命周期仓储
 	NewAccountLifecycleRepository,
+	// sub2api-z: 原生账号智商监控与健康分组调度仓储
+	NewAccountMonitorRepository,
 	NewPasskeyRepository,
 	NewPasskeySessionStore,
 	NewUserSubscriptionRepository,

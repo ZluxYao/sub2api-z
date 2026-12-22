@@ -111,6 +111,12 @@
                 ·
                 {{ t('admin.accountLifecycle.meta.activeDaysHint', { days: detail.lifetime.active_days }) }}
               </span>
+              <span
+                v-if="detail.degradation && detail.degradation.monitor_status && detail.degradation.monitor_status !== 'unknown'"
+                :class="['rounded-full px-2.5 py-1 text-xs font-semibold', monitorBadgeClass(detail.degradation.monitor_status)]"
+              >
+                {{ monitorStatusLabel(detail.degradation.monitor_status) }}
+              </span>
             </div>
           </div>
 
@@ -329,6 +335,76 @@
                 <div class="text-sm font-bold">{{ formatNumber(errItem.count) }}</div>
               </div>
             </div>
+          </div>
+        </div>
+
+        <!-- Degradation Monitor & IQ Summary Card -->
+        <div v-if="detail.degradation" class="card p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
+                {{ t('admin.accountLifecycle.detail.degradation.title') }}
+              </h4>
+              <span :class="['rounded-full px-2.5 py-0.5 text-xs font-semibold', monitorBadgeClass(detail.degradation.monitor_status)]">
+                {{ monitorStatusLabel(detail.degradation.monitor_status) }}
+              </span>
+              <span v-if="detail.degradation.region" class="rounded bg-gray-100 px-2 py-0.5 text-[11px] text-gray-600 dark:bg-dark-700 dark:text-gray-300">
+                {{ detail.degradation.region }}
+              </span>
+            </div>
+            <span class="text-xs text-gray-500 dark:text-gray-400">
+              {{
+                t('admin.accountLifecycle.detail.degradation.runsMeta', {
+                  total: detail.degradation.total_probe_runs,
+                  degraded: detail.degradation.degraded_probe_runs,
+                  wobble: detail.degradation.wobble_probe_runs
+                })
+              }}
+            </span>
+          </div>
+
+          <div class="grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
+            <div class="rounded-lg bg-gray-50 px-3 py-2 dark:bg-dark-800/70">
+              <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accountLifecycle.detail.degradation.degradedCount') }}</div>
+              <div class="mt-0.5 text-base font-bold text-rose-600 dark:text-rose-400">
+                {{ detail.degradation.degraded_events }} / {{ detail.degradation.degraded_probe_runs }}
+              </div>
+            </div>
+            <div class="rounded-lg bg-gray-50 px-3 py-2 dark:bg-dark-800/70">
+              <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accountLifecycle.detail.degradation.passRate') }}</div>
+              <div class="mt-0.5 text-base font-bold text-emerald-600 dark:text-emerald-400">
+                {{ formatPercent(detail.degradation.probe_pass_rate) }}
+              </div>
+            </div>
+            <div class="rounded-lg bg-gray-50 px-3 py-2 dark:bg-dark-800/70">
+              <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accountLifecycle.detail.degradation.streakDays') }}</div>
+              <div class="mt-0.5 text-base font-bold text-indigo-600 dark:text-indigo-400">
+                {{ t('admin.accountLifecycle.meta.daysUnit', { days: detail.degradation.normal_streak_days }) }}
+              </div>
+            </div>
+            <div class="rounded-lg bg-gray-50 px-3 py-2 dark:bg-dark-800/70">
+              <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accountLifecycle.detail.degradation.lastDegraded') }}</div>
+              <div class="mt-0.5 truncate text-xs font-medium text-gray-800 dark:text-gray-200">
+                {{ formatDateTime(detail.degradation.last_degraded_at) }}
+              </div>
+            </div>
+          </div>
+
+          <div v-if="detail.degradation.recent_runs?.length" class="flex flex-wrap items-center gap-2 pt-1">
+            <span class="text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accountLifecycle.detail.degradation.recentBars') }}:
+            </span>
+            <div class="flex flex-wrap items-center gap-1">
+              <span
+                v-for="run in detail.degradation.recent_runs"
+                :key="run.id"
+                :title="`${run.round_result} · ${run.model || '-'} · ${run.duration_ms}ms · ${formatDateTime(run.created_at)}`"
+                :class="['inline-block h-5 w-2.5 rounded-sm', runBarClass(run.round_result)]"
+              />
+            </div>
+          </div>
+          <div v-else class="text-xs text-gray-400">
+            {{ t('admin.accountLifecycle.detail.degradation.noData') }}
           </div>
         </div>
 
@@ -850,6 +926,38 @@ function archiveReasonLabel(reason: string): string {
   const key = `admin.accountLifecycle.archiveReasons.${reason || 'none'}`
   const translated = t(key)
   return translated === key ? reason || '-' : translated
+}
+
+function monitorStatusLabel(status?: string): string {
+  const key = `admin.accountLifecycle.detail.degradation.statuses.${status || 'unknown'}`
+  const translated = t(key)
+  return translated === key ? status || '-' : translated
+}
+
+function monitorBadgeClass(status?: string): string {
+  switch (status) {
+    case 'normal':
+      return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+    case 'mild_degraded':
+      return 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
+    case 'degraded':
+      return 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-300'
+    default:
+      return 'bg-gray-100 text-gray-500 dark:bg-dark-700 dark:text-gray-400'
+  }
+}
+
+function runBarClass(result: string): string {
+  switch (result) {
+    case 'normal':
+      return 'bg-emerald-500'
+    case 'wobble':
+      return 'bg-amber-400'
+    case 'degraded':
+      return 'bg-rose-500'
+    default:
+      return 'bg-gray-400 dark:bg-gray-500'
+  }
 }
 
 function eventTypeLabel(eventType: string): string {

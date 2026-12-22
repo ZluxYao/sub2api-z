@@ -810,6 +810,8 @@ const adminNavItems = computed((): NavItem[] => {
     { path: '/admin/accounts', label: t('nav.accounts'), icon: GlobeIcon },
     // sub2api-z: 账号生命周期与历史复盘入口
     { path: '/admin/account-lifecycle', label: t('nav.accountLifecycle'), icon: ChartIcon },
+    // sub2api-z: 原生账号智商监控与健康分组调度入口
+    { path: '/admin/account-monitor', label: t('nav.accountMonitor'), icon: ShieldIcon },
     { path: '/admin/plugins', label: t('nav.plugins'), icon: PluginIcon, featureFlag: flagPluginManagement },
     { path: '/admin/announcements', label: t('nav.announcements'), icon: BellIcon },
     { path: '/admin/proxies', label: t('nav.proxies'), icon: ServerIcon },

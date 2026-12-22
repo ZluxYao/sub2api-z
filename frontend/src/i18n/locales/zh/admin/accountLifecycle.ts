@@ -45,13 +45,17 @@ export default {
       effectiveSuccessRate: '有效成功率（不含 429）',
       totalSuccessRate: '总成功率 {rate} · 非 429 报错 {errors}',
       avgSurvival: '平均存活 / 均产',
-      avgCostPerAccount: '单号均产 ${cost}'
+      avgCostPerAccount: '单号均产 ${cost}',
+      degradationTitle: '降智监控分布',
+      degradationSplit: '正常 {normal} · 微降智 {mild} · 降智 {degraded}'
     },
     filters: {
       searchPlaceholder: '搜索账号名、ID、邮箱、批次或复盘备注...',
       allPlatforms: '全部平台',
       allArchiveReasons: '全部归档原因',
       allStatuses: '全部状态',
+      allMonitorStatuses: '全部降智状态',
+      everDegraded: '曾发生降智',
       sortBy: '排序',
       startDate: '开始日期',
       endDate: '结束日期',
@@ -72,6 +76,7 @@ export default {
     columns: {
       account: '账号与档案',
       stageAndStatus: '阶段 / 状态',
+      degradation: '降智情况',
       survival: '服役与活跃',
       cost: '产额（标准 / 实扣）',
       tokens: 'Token 与缓存率',
@@ -144,7 +149,25 @@ export default {
       relatedHint: '点击可切换查看该邮箱的其他服役周期',
       eventsTitle: '生命周期事件时间线',
       eventsEmpty: '暂无记录的生命周期事件（后续状态变化、换代理、401/403/429/503 与归档会自动留痕）',
-      degradationSlotHint: '已预留降智/恢复事件槽位，后续内置检测模块后自动汇入本时间线',
+      degradationSlotHint: '已联动原生降智监控与旧插件历史导入，降智与恢复状态变更自动汇入本时间线',
+      degradation: {
+        title: '降智监控与智商记录',
+        currentStatus: '当前智商状态',
+        degradedCount: '降智次数 / 轮次',
+        passRate: '智商通过率',
+        streakDays: '当前连续正常',
+        lastDegraded: '最近降智时间',
+        recentBars: '最近智商色条',
+        noData: '暂无智商探测记录',
+        summaryMeta: '降智 {count} 次 · 通过率 {rate}',
+        runsMeta: '共测 {total} 轮（降智 {degraded} / 波动 {wobble}）',
+        statuses: {
+          normal: '正常',
+          mild_degraded: '微降智',
+          degraded: '降智',
+          unknown: '未检测'
+        }
+      },
       profileSection: '复盘与扩展档案（预留资产对接字段）',
       profileSaved: '复盘档案已保存',
       profileSaveFailed: '保存复盘档案失败',
