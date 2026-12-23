@@ -3,6 +3,7 @@ package builtinmonitor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,10 @@ import (
 // sub2api-z: 原生内置版 account-monitor 运行时与直连 HTTP 接口，零独立进程/零 gRPC，
 // 100% 复用原插件 UI、逻辑与既有 Redis KV，并自动兼容并接管旧插件配置。
 
+// ErrFallbackAdminAccountTest signals that an API Key probe should fall back to
+// the host /admin/accounts/:id/test SSE endpoint (e.g. Chat Completions-only accounts).
+var ErrFallbackAdminAccountTest = errors.New("fallback to admin account test")
+
 // BuiltinOptions configures native in-process lifecycle and persistence hooks.
 type BuiltinOptions struct {
 	LoadConfig             func(ctx context.Context) ([]byte, error)
@@ -22,6 +27,7 @@ type BuiltinOptions struct {
 	IsLegacyPluginActive   func(ctx context.Context) bool
 	ResolveAdminCredential func(ctx context.Context) string
 	DoNativeOAuthProbe     func(ctx context.Context, accountID int64, model, reasoning, instructions, prompt string) (*http.Response, error)
+	DoNativeAPIKeyProbe    func(ctx context.Context, accountID int64, model, reasoning, instructions, prompt string) (*http.Response, error)
 	OnRoundRecorded        func(accountID int64, round SyncRound, results []Result, model string)
 	OnStateSynced          func(states []BuiltinLifecycleSnapshot)
 }

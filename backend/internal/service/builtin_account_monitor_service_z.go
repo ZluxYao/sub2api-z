@@ -20,7 +20,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/builtinmonitor"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 // sub2api-z: 原生内置版 account-monitor 宿主桥接服务。
@@ -112,6 +114,7 @@ func (s *BuiltinAccountMonitorService) Start() {
 		}
 		if s.accountRepo != nil && (s.openAIGateway != nil || s.httpUpstream != nil) {
 			opts.DoNativeOAuthProbe = s.doNativeOAuthProbe
+			opts.DoNativeAPIKeyProbe = s.doNativeAPIKeyProbe
 		}
 		if err := s.engine.StartBuiltin(s.ctx, hostClient, adminBaseURL, opts); err != nil {
 			slog.Warn("failed to start builtin account monitor", "error", err)
@@ -346,6 +349,127 @@ func (s *BuiltinAccountMonitorService) doNativeOAuthProbe(
 		_ = s.accountRepo.UpdateExtra(ctx, account.ID, updates)
 	}
 	return resp, nil
+}
+
+// sub2api-z: 独立 OpenAI API Key 账号进程内原生探针：直接复用账号 Key、上游地址、模型映射、代理与
+// Header 覆写，真实发送题库 prompt、探针 instructions 与策略 reasoning.effort（如 xhigh），
+// 避免借道 /admin/accounts/:id/test 丢失 reasoning 或被 Responses 测试载荷覆盖为 "hi"。
+func (s *BuiltinAccountMonitorService) doNativeAPIKeyProbe(
+	ctx context.Context,
+	accountID int64,
+	model, reasoning, instructions, prompt string,
+) (*http.Response, error) {
+	if s.accountRepo == nil {
+		return nil, fmt.Errorf("账号仓库不可用")
+	}
+	account, err := s.accountRepo.GetByID(ctx, accountID)
+	if err != nil || account == nil || account.Platform != PlatformOpenAI || account.Type != AccountTypeAPIKey {
+		return nil, fmt.Errorf("账号凭据不可用")
+	}
+	credentialAccount := account
+	if account.IsCredentialShadow() {
+		resolved, rErr := resolveCredentialAccount(ctx, s.accountRepo, account)
+		if rErr != nil || resolved == nil {
+			return nil, fmt.Errorf("账号凭据不可用")
+		}
+		credentialAccount = resolved
+	}
+	authToken := strings.TrimSpace(credentialAccount.GetOpenAIProtocolAPIKey())
+	if authToken == "" {
+		return nil, fmt.Errorf("账号凭据不可用")
+	}
+	// Chat Completions-only API Key accounts are handled by /admin/accounts/:id/test
+	// (which already passes prompt to /v1/chat/completions and adapts the SSE format).
+	if !openai_compat.ShouldUseResponsesAPI(account.Extra) {
+		return nil, builtinmonitor.ErrFallbackAdminAccountTest
+	}
+
+	baseURL := strings.TrimSpace(credentialAccount.GetOpenAIBaseURL())
+	if baseURL == "" {
+		baseURL = "https://api.openai.com"
+	}
+	normalizedBaseURL, urlErr := s.validateProbeBaseURL(baseURL)
+	if urlErr != nil {
+		return nil, fmt.Errorf("上游地址无效: %w", urlErr)
+	}
+	apiURL := buildOpenAIResponsesURLForPlatform(credentialAccount.Platform, normalizedBaseURL)
+
+	testModelID := strings.TrimSpace(model)
+	if testModelID == "" {
+		testModelID = openai.DefaultTestModel
+	}
+	testModelID = account.GetMappedModel(testModelID)
+
+	payload := map[string]any{
+		"model":  testModelID,
+		"stream": true,
+		"store":  false,
+		"input": []any{
+			map[string]any{
+				"type": "message",
+				"role": "user",
+				"content": []any{
+					map[string]any{"type": "input_text", "text": prompt},
+				},
+			},
+		},
+	}
+	if instr := strings.TrimSpace(instructions); instr != "" {
+		payload["instructions"] = instr
+	}
+	if effort := strings.TrimSpace(reasoning); effort != "" {
+		payload["reasoning"] = map[string]any{"effort": effort}
+	}
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal probe payload: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("create probe request: %w", err)
+	}
+	setProbeRequestBody(req, bodyBytes)
+	req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+authToken)
+	// 不伪造 codex-tui UA/originator，避免上游也是 sub2api/sub2api-z 时将其误判为官方 Codex CLI 而跳过非原生请求合成。
+	if !isOfficialOpenAIModelsBaseURL(apiURL) {
+		req.Header.Set("OpenAI-Beta", "responses=experimental")
+	}
+	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
+
+	proxyURL := ""
+	if account.ProxyID != nil && account.Proxy != nil {
+		proxyURL = account.Proxy.URL()
+	}
+
+	var resp *http.Response
+	if s.openAIGateway != nil {
+		resp, err = s.openAIGateway.doOpenAIHTTPTransport(req, proxyURL, account, credentialAccount)
+	} else if s.httpUpstream != nil {
+		resp, err = s.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
+	} else {
+		return nil, fmt.Errorf("HTTP upstream unavailable")
+	}
+	if err != nil {
+		msg := strings.ReplaceAll(err.Error(), authToken, "***")
+		return nil, fmt.Errorf("%s", msg)
+	}
+	return resp, nil
+}
+
+func (s *BuiltinAccountMonitorService) validateProbeBaseURL(raw string) (string, error) {
+	if s.cfg != nil && s.cfg.Security.URLAllowlist.Enabled {
+		return urlvalidator.ValidateHTTPSURL(raw, urlvalidator.ValidationOptions{
+			AllowedHosts:     s.cfg.Security.URLAllowlist.UpstreamHosts,
+			RequireAllowlist: true,
+			AllowPrivate:     s.cfg.Security.URLAllowlist.AllowPrivateHosts,
+		})
+	}
+	allowInsecureHTTP := s.cfg != nil && s.cfg.Security.URLAllowlist.AllowInsecureHTTP
+	return urlvalidator.ValidateURLFormat(raw, allowInsecureHTTP)
 }
 
 func setProbeRequestBody(req *http.Request, body []byte) {

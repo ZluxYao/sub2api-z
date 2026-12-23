@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,7 +22,7 @@ func (s *Service) probe(parent context.Context, host pluginv1.HostServiceClient,
 }
 
 func (s *Service) probeWithLimit(parent context.Context, host pluginv1.HostServiceClient, a Account, c Config, test TestCase, answerLimit int) Result {
-	if a.ID > 0 && a.Supplier == nil && a.isAPIKey() {
+	if a.ID > 0 && a.Supplier == nil && a.isAPIKey() && !(s.builtinMode && s.builtinOpts.DoNativeAPIKeyProbe != nil) {
 		return s.probeAdminAccountTest(parent, host, a, c, test, answerLimit)
 	}
 	c = c.forTest(test)
@@ -54,11 +55,39 @@ func (s *Service) probeWithLimit(parent context.Context, host pluginv1.HostServi
 		r.DurationMS = time.Since(started).Milliseconds()
 		return r
 	}
-	// sub2api-z built-in mode: route OpenAI OAuth probes directly through native codexwire
-	// + Linux Codex CLI transport so probes share identical TLS/UA/installation_id/proxy with business traffic.
+	// sub2api-z built-in mode: route OpenAI API Key & OAuth probes directly in-process so probes
+	// always send the actual test prompt, instructions, and reasoning effort (instead of /admin/accounts/:id/test's default "hi").
 	const probeInstructions = "Answer the user's test question. Follow the requested answer format exactly."
 	var resp *http.Response
-	if a.ID > 0 && a.Supplier == nil && s.builtinMode && s.builtinOpts.DoNativeOAuthProbe != nil {
+	if a.ID > 0 && a.Supplier == nil && a.isAPIKey() && s.builtinMode && s.builtinOpts.DoNativeAPIKeyProbe != nil {
+		if ctx.Err() != nil {
+			return finish("检测已取消或超时，未发起请求")
+		}
+		use := s.beginProbeUse(a.ID, test)
+		var err error
+		resp, err = s.builtinOpts.DoNativeAPIKeyProbe(ctx, a.ID, c.Model, c.Reasoning, probeInstructions, test.Prompt)
+		if errors.Is(err, ErrFallbackAdminAccountTest) {
+			cancel()
+			return s.probeAdminAccountTest(parent, host, a, c, test, answerLimit)
+		}
+		defer s.saveProbeUse(host, a.ID, use)
+		if err != nil {
+			r.Detail = err.Error()
+			if ctx.Err() == context.DeadlineExceeded {
+				r.Status = "timeout"
+				return finish("测试超时")
+			}
+			if strings.Contains(err.Error(), "凭据不可用") {
+				return finish("账号凭据不可用")
+			}
+			if strings.Contains(err.Error(), "上游地址无效") {
+				return finish("测试地址无效")
+			}
+			return finish("网络或代理连接失败")
+		}
+		defer resp.Body.Close()
+		decodeCompressedResponse(resp)
+	} else if a.ID > 0 && a.Supplier == nil && s.builtinMode && s.builtinOpts.DoNativeOAuthProbe != nil {
 		if ctx.Err() != nil {
 			return finish("检测已取消或超时，未发起请求")
 		}

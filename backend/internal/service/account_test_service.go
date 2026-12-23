@@ -985,7 +985,8 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	// A standard Platform API connectivity test must not identify as Codex:
 	// an organization can have Responses access without Codex API-key access.
 	officialAPIKey := credentialAccount.IsOpenAIApiKey() && isOfficialOpenAIModelsBaseURL(apiURL)
-	payload := createOpenAITestPayload(upstreamTestModelID, isOAuth)
+	// sub2api-z: 透传调用方传入的自定义 prompt（留空时回退默认 "hi"），修复 Responses 接口测试忽略 prompt 的问题
+	payload := createOpenAITestPayloadWithPrompt(upstreamTestModelID, isOAuth, prompt)
 	if officialAPIKey {
 		delete(payload, "instructions")
 	}
@@ -2881,6 +2882,16 @@ func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader)
 
 // createOpenAITestPayload creates a test payload for OpenAI Responses API
 func createOpenAITestPayload(modelID string, isOAuth bool) map[string]any {
+	return createOpenAITestPayloadWithPrompt(modelID, isOAuth, "")
+}
+
+// sub2api-z: 支持传入自定义 prompt（留空时默认 "hi" 并保留 Codex 默认指令；非 OAuth 自定义 prompt 使用中性指令）
+func createOpenAITestPayloadWithPrompt(modelID string, isOAuth bool, prompt string) map[string]any {
+	testPrompt := strings.TrimSpace(prompt)
+	customPrompt := testPrompt != ""
+	if !customPrompt {
+		testPrompt = "hi"
+	}
 	payload := map[string]any{
 		"model": modelID,
 		"input": []map[string]any{
@@ -2889,7 +2900,7 @@ func createOpenAITestPayload(modelID string, isOAuth bool) map[string]any {
 				"content": []map[string]any{
 					{
 						"type": "input_text",
-						"text": "hi",
+						"text": testPrompt,
 					},
 				},
 			},
@@ -2902,8 +2913,13 @@ func createOpenAITestPayload(modelID string, isOAuth bool) map[string]any {
 		payload["store"] = false
 	}
 
-	// Codex and compatible upstreams use the default Codex instructions.
-	payload["instructions"] = openai.DefaultInstructions
+	// Codex and compatible upstreams use the default Codex instructions for the default "hi" connectivity test.
+	// When a custom prompt is provided for an API Key account, use neutral instructions so the model answers the prompt directly.
+	if customPrompt && !isOAuth {
+		payload["instructions"] = "Answer the user's test question. Follow the requested answer format exactly."
+	} else {
+		payload["instructions"] = openai.DefaultInstructions
+	}
 
 	return payload
 }

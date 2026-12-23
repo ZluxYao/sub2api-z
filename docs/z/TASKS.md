@@ -9,10 +9,10 @@
 
 ## 1. 当前快照
 
-- **所在分支**：`main-z`（当前版本 `v0.2.32-z.16`）
+- **所在分支**：`main-z`（当前版本 `v0.2.32-z.17`）
 - **官方基线**：`v0.2.32`（commit `998890b2d`）
 - **远端配置**：`origin` 已绑定 `https://github.com/ZluxYao/sub2api-z.git`；`upstream` 已绑定 `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推）
-- **当前阶段**：已推送发版 `v0.2.32-z.16`（精简「规范日报」预设为 Pro/Plus 总数 + 降智 + 今日产出，自定义变量继续保留正常数）
+- **当前阶段**：已推送发版 `v0.2.32-z.17`（彻底修复独立 OpenAI API Key 账号智商检测被 `/admin/accounts/:id/test` 覆盖为 `"hi"` 且丢失 `reasoning.effort` 的问题）
 
 ---
 
@@ -38,6 +38,7 @@
 - [x] **2026-12-23 · Codex 指纹、会话与并发子代理八方静态对比咨询**：只读对比 `codex-rs`、官方 `sub2api`、`sub2api-z`、`sub2api-zuchengchen`、`sub2api-ranxi2001`、`vm2api`、朋友的 `rust-g` 与 `codex-proxy-rs`，并查验 `0.166.0` 真机抓包黄金库确认 `x-codex-installation-id` 为 `0.166.0` 之后新增的请求头（当前锁定 `0.166.0` 期间保持剥离，未来升级新版 CLI 黄金版本库时一并放行）。
 - [x] **2026-12-23 · `v0.2.32-z.15` 企微「规范日报」预设与 Pro/Plus 拆分、今日实时产出变量**：新增 `standard_brief`（「规范日报」）预设（Pro号/Plus号总数与正常/降智拆分 + 今日实时产出，不含 Free 号），补充 9 个自定义模版变量与前端一键载入按钮，单元测试与前后端一体编译通过，已推送发版 `v0.2.32-z.15`。
 - [x] **2026-12-23 · `v0.2.32-z.16` 调整「规范日报」预设为严格总数 + 降智格式**：按管理层规范将 `standard_brief` 默认输出精简为 `Pro号（降智Pro号）`、`Plus号（降智Plus号）`、`今日产出`（自定义变量池仍完整保留 `正常Pro号` 与 `正常Plus号`），测试与前后端构建通过并推送发版 `v0.2.32-z.16`。
+- [x] **2026-12-23 · `v0.2.32-z.17` 修复独立 OpenAI API Key 账号智商检测始终发 `"hi"` 缺陷**：为内置 `builtinmonitor` 补齐独立 OpenAI API Key 进程内原生探针 `DoNativeAPIKeyProbe`（直连账号配置的 `/v1/responses`，真实携带题库 `prompt`、探针 `instructions`、策略 `reasoning.effort`、模型映射、代理与自定义请求头，不伪造 Codex CLI UA 避免上游 `sub2api` 跳过非原生合成；Chat Completions-only 账号自动回退 `/admin/accounts/:id/test`），并同步修复 `account_test_service.go` 的 `createOpenAITestPayloadWithPrompt` 透传自定义 `prompt`；单测、`go vet` 与 `-tags embed` 编译全部通过并推送发版 `v0.2.32-z.17`。
 
 ---
 

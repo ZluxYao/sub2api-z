@@ -11,6 +11,104 @@ import (
 	"time"
 )
 
+type probeRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f probeRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestBuiltinProbeUsesNativeAPIKeyTransportAndFallback(t *testing.T) {
+	t.Run("native Responses API Key probe passes real prompt and reasoning", func(t *testing.T) {
+		svc := New()
+		called := false
+		svc.builtinMode = true
+		svc.builtinOpts.DoNativeAPIKeyProbe = func(ctx context.Context, accountID int64, model, reasoning, instructions, prompt string) (*http.Response, error) {
+			called = true
+			if accountID != 219 || model != "gpt-6.3-astra" || reasoning != "xhigh" || prompt != "tibo-probe-question" {
+				t.Fatalf("unexpected probe args: id=%d model=%q reasoning=%q prompt=%q", accountID, model, reasoning, prompt)
+			}
+			if !strings.Contains(instructions, "Answer the user's test question") {
+				t.Fatalf("expected probe instructions, got %q", instructions)
+			}
+			sse := "data: {\"type\":\"response.output_text.delta\",\"delta\":\"EXPECTED_OK\"}\n\n" +
+				"data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"EXPECTED_OK\"}]}]}}\n\n"
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sse)),
+			}, nil
+		}
+
+		res := svc.probe(context.Background(), nil, Account{ID: 219, AccountType: "apikey", Name: "000 https://ztoken.app"}, Config{
+			Model:          "gpt-6.3-astra",
+			Reasoning:      "xhigh",
+			TimeoutSeconds: 15,
+		}, TestCase{
+			ID:        "tibo",
+			Name:      "tibo探针",
+			Prompt:    "tibo-probe-question",
+			Expected:  "EXPECTED_OK",
+			MatchMode: "contains",
+		})
+		if !called {
+			t.Fatalf("expected DoNativeAPIKeyProbe to be called")
+		}
+		if res.Status != "pass" || res.Answer != "EXPECTED_OK" {
+			t.Fatalf("expected pass with EXPECTED_OK, got status=%q answer=%q detail=%q msg=%q", res.Status, res.Answer, res.Detail, res.Message)
+		}
+	})
+
+	t.Run("fallback to admin account test for Chat Completions-only accounts", func(t *testing.T) {
+		var captured struct {
+			ModelID string `json:"model_id"`
+			Prompt  string `json:"prompt"`
+		}
+		svc := New()
+		svc.builtinMode = true
+		svc.adminVerifyURL = "http://127.0.0.1:8080/api/v1/admin/plugins"
+		svc.adminClient = &http.Client{
+			Transport: probeRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != "/api/v1/admin/accounts/220/test" {
+					return &http.Response{
+						StatusCode: http.StatusNotFound,
+						Body:       io.NopCloser(strings.NewReader("not found")),
+					}, nil
+				}
+				_ = json.NewDecoder(r.Body).Decode(&captured)
+				sse := "data: {\"type\":\"content\",\"text\":\"FALLBACK_OK\"}\n\n" +
+					"data: {\"type\":\"test_complete\",\"success\":true}\n\n"
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader(sse)),
+				}, nil
+			}),
+		}
+		svc.builtinOpts.ResolveAdminCredential = func(context.Context) string { return "admin-test-key" }
+		svc.builtinOpts.DoNativeAPIKeyProbe = func(context.Context, int64, string, string, string, string) (*http.Response, error) {
+			return nil, ErrFallbackAdminAccountTest
+		}
+
+		res := svc.probe(context.Background(), nil, Account{ID: 220, AccountType: "apikey", Name: "cc-only"}, Config{
+			Model:          "gpt-5.4",
+			Reasoning:      "high",
+			TimeoutSeconds: 15,
+		}, TestCase{
+			ID:        "tibo",
+			Name:      "tibo探针",
+			Prompt:    "cc-probe-question",
+			Expected:  "FALLBACK_OK",
+			MatchMode: "contains",
+		})
+		if res.Status != "pass" || res.Answer != "FALLBACK_OK" {
+			t.Fatalf("expected fallback pass, got status=%q answer=%q detail=%q msg=%q", res.Status, res.Answer, res.Detail, res.Message)
+		}
+		if captured.ModelID != "gpt-5.4" || !strings.Contains(captured.Prompt, "cc-probe-question") {
+			t.Fatalf("unexpected fallback payload: %+v", captured)
+		}
+	})
+}
+
 func TestBuiltinProbeUsesNativeOAuthTransport(t *testing.T) {
 	svc := New()
 	called := false

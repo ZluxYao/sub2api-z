@@ -4,6 +4,45 @@
 
 ---
 
+## 2026-12-23 · `v0.2.32-z.17` 彻底修复独立 OpenAI API Key 账号智商检测发 `"hi"` 且丢失 `reasoning.effort`
+
+- **需求**：用户确认彻底修复独立 OpenAI API Key 账号智商检测始终收到 `"hi"` 回复（`Hey! What are we working on today?`）的缺陷并直接发版。
+- **具体改动与涉及文件**：
+  1. **内置监控补齐独立 OpenAI API Key 进程内原生探针**：
+     - [builtin_runtime_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/builtin_runtime_z.go)：新增 `ErrFallbackAdminAccountTest` 与 `BuiltinOptions.DoNativeAPIKeyProbe`；
+     - [probe.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/probe.go)：内置模式下独立 `OpenAI Key` 账号优先走 `DoNativeAPIKeyProbe`，真实发送题库 `prompt`、探针 `instructions` 与策略 `reasoning.effort`（如 `xhigh`）；遇 `ErrFallbackAdminAccountTest`（Chat Completions-only 账号）自动无缝回退 `probeAdminAccountTest`；
+     - [builtin_account_monitor_service_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/builtin_account_monitor_service_z.go)：挂载 `opts.DoNativeAPIKeyProbe = s.doNativeAPIKeyProbe` 并实现 `doNativeAPIKeyProbe` / `validateProbeBaseURL`——从 `accountRepo` 解析账号及影子凭据、校验 `base_url`、应用模型映射/代理/`ApplyHeaderOverrides`，默认走 Responses API 直接 POST `/v1/responses`（含 `stream: true`、`store: false`、`instructions`、`reasoning.effort` 与真实 `prompt`），且**不伪造 `codex-tui` UA/`originator`**（防止上游也是 `sub2api`/`sub2api-z` 时被误判为官方 Codex CLI 而跳过非原生请求合成），出错时对 API Key 脱敏；对关闭 Responses API 的账号返回 `ErrFallbackAdminAccountTest`。
+  2. **同步修复 `/api/v1/admin/accounts/:id/test` Responses 载荷忽略自定义 `prompt`**：
+     - [account_test_service.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/account_test_service.go)：在 `testOpenAIAccountConnection` 改调 `createOpenAITestPayloadWithPrompt(upstreamTestModelID, isOAuth, prompt)`，入参 `prompt` 非空时真实填入 `input[0].content[0].text`（非 OAuth 账号同时使用中性 `instructions`，避免 Codex 默认指令干扰答题），留空则保持原有 `"hi"` + `openai.DefaultInstructions` 行为不变。
+  3. **单元测试与版本文档**：
+     - [healthy_groups_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/healthy_groups_z_test.go)：新增 `TestBuiltinProbeUsesNativeAPIKeyTransportAndFallback`（覆盖原生 API Key 探针透传 `prompt`/`reasoning`/`instructions` 并判 `pass`，以及 `ErrFallbackAdminAccountTest` 回退路径）；
+     - [builtin_account_monitor_service_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/builtin_account_monitor_service_z_test.go)：新增 `TestBuiltinAccountMonitorNativeAPIKeyProbe`（断言 URL、代理、模型映射、真实 `prompt`、`reasoning.effort=xhigh`、不伪造 Codex UA/`originator` 及 Chat Completions-only 回退）与 `TestCreateOpenAITestPayloadWithPrompt`；
+     - 更新 [VERSION](file:///Users/zlux/subPlugin/sub2api-z/backend/cmd/server/VERSION) 为 `0.2.32-z.17`，同步更新 [PROJECT.md](file:///Users/zlux/subPlugin/sub2api-z/docs/z/PROJECT.md)、[TASKS.md](file:///Users/zlux/subPlugin/sub2api-z/docs/z/TASKS.md)、[DEVELOPMENT_LOG.md](file:///Users/zlux/subPlugin/sub2api-z/docs/z/DEVELOPMENT_LOG.md)。
+- **验证方法与结果**（本机自动化测试、竞态检查、静态检查与嵌入编译）：
+  - `go test -race -count=1 ./internal/builtinmonitor/...`：**全部通过（`4.377s`）**；
+  - `go test -race -tags=unit -count=1 -run "TestBuiltinAccountMonitor|TestCreateOpenAITestPayload|TestBuiltinMonitorNativeOAuthProbe|TestAccountTestService_OpenAI" ./internal/service/...`：**全部通过（`3.745s`）**；
+  - `go vet ./internal/builtinmonitor/... ./internal/service/...`：**通过（0 警告）**；
+  - `go build -tags embed -o /dev/null ./cmd/server`：**编译通过**；
+  - 注：本次纯后端改动未修改前端资源，未在真实线上号池实发探测，待部署 `v0.2.32-z.17` 后在账号检测页对独立 OpenAI API Key 账号点击「立即检测」验证。
+- **版本与交付物**：提交 `main-z` 并推送 annotated tag `v0.2.32-z.17` 触发 GitHub Actions Release 构建。
+- **状态**：已推送发版 `v0.2.32-z.17`。
+
+---
+
+## 2026-12-23 · 问题排查：独立 OpenAI API Key 账号智商检测始终返回 `"hi"` 回复（`Hey! What are we working on today?`）
+
+- **用户问题**：将自有号池以独立 OpenAI API Key 账号（`OpenAI Key / API`）接入后，执行 `tibo探针` 等智商检测每次都判「降智 · 回答不符合预期」，实际回复始终是对 `"hi"` 的问候（`Hey! What are we working on today?`）。
+- **根因定位**（只读源码核对）：
+  1. `builtinmonitor` 在 [probe.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/probe.go#L24-L26) 对独立 OpenAI API Key 账号（非 OAuth、非「供应商」通道）走 [probeAdminAccountTest](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/apikey_accounts.go#L193-L230)，向本机 `POST /api/v1/admin/accounts/:id/test` 发送 `{"model_id": c.Model, "prompt": prompt}`（且未传递策略中的 `reasoning.effort`）；
+  2. 原版宿主与 `sub2api-z` 的 [testOpenAIAccountConnection](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/account_test_service.go#L892-L992) 仅在图片模型或非 Responses API（Chat Completions）分支使用了入参 `prompt`；走默认 OpenAI Responses API 时（第 988 行）调用 `createOpenAITestPayload(upstreamTestModelID, isOAuth)`，未传入 `prompt`；
+  3. [createOpenAITestPayload](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/account_test_service.go#L2883-L2909) 写死了 `"text": "hi"`（第 2892 行）与 `"instructions": openai.DefaultInstructions`（第 2906 行），导致题库 `prompt` 被完全丢弃，上游实际收到的是带 Codex 默认指令的 `"hi"`，因而正常回复 `"Hey! What are we working on today?"`，被判「回答不符合预期 · 降智」。
+  4. 同源独立插件 `account-monitor` 的 [apikey_accounts.go](file:///Users/zlux/subPlugin/sub2api/plugins/account-monitor/internal/monitor/apikey_accounts.go#L193-L230) 同样走 `/admin/accounts/:id/test`，受同一上游限制影响；而 OAuth 账号（`doNativeOAuthProbe`）与「供应商」/「本站 Key」均直连 `/responses` 发送完整 `prompt` 与 `reasoning`，不受影响。
+- **改动**：仅记录本次排查与待办，未修改业务源码、版本或构建产物。
+- **验证方法与结果**：源码逐行核对确认根因；未执行测试或编译。
+- **状态**：根因已确认，待用户确认后可在 `sub2api-z` 中同时为独立 OpenAI API Key 补齐进程内原生探针（携带真实 `prompt`/`instructions`/`reasoning.effort`）并修复 `createOpenAITestPayload` 支持传入自定义 `prompt`。
+
+---
+
 ## 2026-12-23 · `v0.2.32-z.16` 调整「规范日报」默认预设为 Pro/Plus 总数 + 降智 + 今日产出
 
 - **需求**：用户要求「规范日报」默认预设严格对齐管理层格式，仅展示 `Pro号`（总数）与 `（降智Pro号）`、`Plus号`（总数）与 `（降智Plus号）` 及 `今日产出`（自定义变量仍保留 `正常Pro号`/`正常Plus号` 供随时增补）。
@@ -77,7 +116,7 @@
 ## 2026-12-23 · 另一台已有旧插件服务器升级 `sub2api-z` `v0.2.32-z.14` 迁移方案咨询
 
 - **需求**：用户咨询另一台已部署原版 `sub2api` + 旧插件（`local.account-monitor`）的服务器如何平滑升级到当前 `sub2api-z`（`v0.2.32-z.14`）。
-- **核对范围**：只读核查 [builtin_account_monitor_service_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/builtin_account_monitor_service_z.go)（`loadOrSeedConfig` 首次启动自动解密承接 `sub2api_plugin_installations` 配置）、[builtin_runtime_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/builtin_runtime_z.go)（`watchBuiltinLoops` 旧插件冲突保护与停用后 10 秒自动接管）、[plugin_manager_legacy_export_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/plugin_manager_legacy_export_z.go)（进程内共享 `plugin:kv:v1:local.account-monitor:*` Redis KV）、[257_builtin_account_monitor.sql](file:///Users/zlux/subPlugin/sub2api-z/backend/migrations/257_builtin_account_monitor.sql)、[254_backfill_codex_fingerprint_default_full.sql](file:///Users/zlux/subPlugin/sub2api-z/backend/migrations/254_backfill_codex_fingerprint_default_full.sql) 与 [.github/release-tools/release-images.sh](file:///Users/zlux/subPlugin/sub2api-z/.github/release-tools/release-images.sh)。
+- **核对范围**：只读核查 [builtin_account_monitor_service_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/builtin_account_monitor_service_z.go)（`loadOrSeedConfig` 首次启动自动解密承接 `sub2api_plugin_installations` 配置）、[builtin_runtime_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/builtin_runtime_z.go)（`watchBuiltinLoops` 旧插件冲突保护与停用后 10 秒自动接管）、[plugin_manager_legacy_export_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/plugin_manager_legacy_export_z.go)（进程内共享 `plugin:kv:v1:local.account-monitor:*` Redis KV）、[257_builtin_account_monitor.sql](file:///Users/zlux/subPlugin/sub2api-z/backend/migrations/257_builtin_account_monitor.sql)、[254_backfill_codex_fingerprint_default_full.sql](file:///Users/zlux/subPlugin/sub2api-z/backend/migrations/254_backfill_codex_fingerprint_default_full.sql)、[deploy/sub2api.service](file:///Users/zlux/subPlugin/sub2api-z/deploy/sub2api.service)、[.github/release-tools/release_matrix.py](file:///Users/zlux/subPlugin/sub2api-z/.github/release-tools/release_matrix.py) 及 [.github/release-tools/release-images.sh](file:///Users/zlux/subPlugin/sub2api-z/.github/release-tools/release-images.sh)，并补充本地二进制 + systemd + 1Panel OpenResty 替换命令与自定义菜单清理步骤。
 - **改动**：仅补充本条咨询记录，未修改任何源码、版本或产物。
 - **验证方法与结果**：纯源码与发布脚本只读核对，未运行测试、编译或远程操作用户服务器。
 - **状态**：咨询完成，待用户按步骤在目标服务器执行升级。
