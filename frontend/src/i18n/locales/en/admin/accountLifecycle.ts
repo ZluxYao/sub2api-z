@@ -144,7 +144,7 @@ export default {
       modeExecutive: 'Compact',
       modeOpsDetail: 'Detailed',
       modeCustom: 'Custom',
-      modeStandardBriefDesc: 'Shows only Pro/Plus totals (with normal & degraded split) and today output, excluding Free accounts',
+      modeStandardBriefDesc: 'Shows only Pro (Degraded Pro), Plus (Degraded Plus), and today output, excluding Free accounts',
       modeExecutiveDesc: 'Single-screen summary with output, 7d quota capacity, and top 3 error reasons (no emails)',
       modeOpsDetailDesc: 'Adds user cost, non-429 errors, and expanded 4-metric 7d quota capacity (no emails)',
       modeCustomDesc: 'Write your own WeCom Markdown template with clickable variables and instant live preview',

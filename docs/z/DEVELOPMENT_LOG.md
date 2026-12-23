@@ -4,6 +4,20 @@
 
 ---
 
+## 2026-12-23 · `v0.2.32-z.16` 调整「规范日报」默认预设为 Pro/Plus 总数 + 降智 + 今日产出
+
+- **需求**：用户要求「规范日报」默认预设严格对齐管理层格式，仅展示 `Pro号`（总数）与 `（降智Pro号）`、`Plus号`（总数）与 `（降智Plus号）` 及 `今日产出`（自定义变量仍保留 `正常Pro号`/`正常Plus号` 供随时增补）。
+- **具体改动与涉及文件**：
+  - [account_lifecycle_wecom_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/account_lifecycle_wecom_z.go)：将 `standard_brief` 预设精简为 `Pro号：**{{pro_total_count}}**（降智Pro号：<font color="warning">{{pro_degraded_count}}</font>）`、`Plus号：**{{plus_total_count}}**（降智Plus号：<font color="warning">{{plus_degraded_count}}</font>）` 与 `今日产出：<font color="info">**{{today_standard_cost}}**</font>`；
+  - [account_lifecycle_service_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/account_lifecycle_service_z_test.go)：同步更新 `standard_brief` 断言；
+  - [zh/admin/accountLifecycle.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/zh/admin/accountLifecycle.ts)、[en/admin/accountLifecycle.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/en/admin/accountLifecycle.ts)：同步更新「规范日报」模式说明文案；
+  - [VERSION](file:///Users/zlux/subPlugin/sub2api-z/backend/cmd/server/VERSION)、[PROJECT.md](file:///Users/zlux/subPlugin/sub2api-z/docs/z/PROJECT.md)、[TASKS.md](file:///Users/zlux/subPlugin/sub2api-z/docs/z/TASKS.md)、[DEVELOPMENT_LOG.md](file:///Users/zlux/subPlugin/sub2api-z/docs/z/DEVELOPMENT_LOG.md)：更新版本至 `0.2.32-z.16`。
+- **验证方法与结果**：Go 单测 `TestWeComDailyReportConfigAndMarkdown`、前端 `pnpm run build`（含 `check:i18n` + `vue-tsc -b` + `vite build`）与 `go build -tags embed -o /dev/null ./cmd/server` 全部通过；未做真实浏览器与线上企微群实发验证。
+- **版本与交付物**：提交 `main-z` 并推送 annotated tag `v0.2.32-z.16` 触发 GitHub Actions Release。
+- **状态**：已推送发版 `v0.2.32-z.16`。
+
+---
+
 ## 2026-12-23 · 企微日报新增「规范日报」预设及 Pro/Plus 正常与降智、今日产出变量
 
 - **需求**：用户需要给管理层看精简规范日报，只保留「正常Pro号、（降智Pro号）、正常Plus号、降智Plus号、今日产出」（不含 Free 号与报错明细），并同步将相关计数补入自定义模版变量防止后续返工。

@@ -526,8 +526,8 @@ func WeComTemplatePresets() map[string]string {
 		wecomReportModeStandardBrief: strings.TrimSpace(`
 ### Sub2API 规范日报（{{today_date}}）
 
-> Pro号：**{{pro_total_count}}**（正常 <font color="info">{{pro_normal_count}}</font> · 降智 <font color="warning">{{pro_degraded_count}}</font>）
-> Plus号：**{{plus_total_count}}**（正常 <font color="info">{{plus_normal_count}}</font> · 降智 <font color="warning">{{plus_degraded_count}}</font>）
+> Pro号：**{{pro_total_count}}**（降智Pro号：<font color="warning">{{pro_degraded_count}}</font>）
+> Plus号：**{{plus_total_count}}**（降智Plus号：<font color="warning">{{plus_degraded_count}}</font>）
 > 今日产出：<font color="info">**{{today_standard_cost}}**</font>
 `),
 		wecomReportModeExecutive: strings.TrimSpace(`

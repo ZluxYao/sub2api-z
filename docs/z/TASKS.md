@@ -9,10 +9,10 @@
 
 ## 1. 当前快照
 
-- **所在分支**：`main-z`（当前版本 `v0.2.32-z.15`）
+- **所在分支**：`main-z`（当前版本 `v0.2.32-z.16`）
 - **官方基线**：`v0.2.32`（commit `998890b2d`）
 - **远端配置**：`origin` 已绑定 `https://github.com/ZluxYao/sub2api-z.git`；`upstream` 已绑定 `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推）
-- **当前阶段**：已推送发版 `v0.2.32-z.15`（企微「规范日报」预设及 Pro/Plus 总数/正常/降智、今日实时产出变量）
+- **当前阶段**：已推送发版 `v0.2.32-z.16`（精简「规范日报」预设为 Pro/Plus 总数 + 降智 + 今日产出，自定义变量继续保留正常数）
 
 ---
 
@@ -37,6 +37,7 @@
 - [x] **2026-12-23 · `v0.2.32-z.14`（Z-08 Codex 指纹加固 + 4 项接线缺口补全）**：落地 Privacy 去 `req/v3` UA + 24h 节流、内置探针 HTTP 形态对齐、WS v2/Ingress/Passthrough 线协议收口（移除握手头 `x-codex-turn-state` 迁入帧内 `client_metadata`）、补齐 `guardOpenAICodexTurnStatePayload` 3 处跨号守卫、补齐 WS passthrough/bridge/`models` 绑定代理 Fail-Closed、同步 `openai_ws_execution_scope.go`、补齐 `refresh_reason` 与 `RetireAuthClient`、封堵内置旧 OAuth 路由；单元测试、`go vet` 与 `-tags embed` 一体构建通过，已推送发版 `v0.2.32-z.14`。
 - [x] **2026-12-23 · Codex 指纹、会话与并发子代理八方静态对比咨询**：只读对比 `codex-rs`、官方 `sub2api`、`sub2api-z`、`sub2api-zuchengchen`、`sub2api-ranxi2001`、`vm2api`、朋友的 `rust-g` 与 `codex-proxy-rs`，并查验 `0.166.0` 真机抓包黄金库确认 `x-codex-installation-id` 为 `0.166.0` 之后新增的请求头（当前锁定 `0.166.0` 期间保持剥离，未来升级新版 CLI 黄金版本库时一并放行）。
 - [x] **2026-12-23 · `v0.2.32-z.15` 企微「规范日报」预设与 Pro/Plus 拆分、今日实时产出变量**：新增 `standard_brief`（「规范日报」）预设（Pro号/Plus号总数与正常/降智拆分 + 今日实时产出，不含 Free 号），补充 9 个自定义模版变量与前端一键载入按钮，单元测试与前后端一体编译通过，已推送发版 `v0.2.32-z.15`。
+- [x] **2026-12-23 · `v0.2.32-z.16` 调整「规范日报」预设为严格总数 + 降智格式**：按管理层规范将 `standard_brief` 默认输出精简为 `Pro号（降智Pro号）`、`Plus号（降智Plus号）`、`今日产出`（自定义变量池仍完整保留 `正常Pro号` 与 `正常Plus号`），测试与前后端构建通过并推送发版 `v0.2.32-z.16`。
 
 ---
 

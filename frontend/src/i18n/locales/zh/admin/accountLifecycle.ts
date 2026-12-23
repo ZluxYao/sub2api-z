@@ -144,7 +144,7 @@ export default {
       modeExecutive: '精简版',
       modeOpsDetail: '详细版',
       modeCustom: '自定义',
-      modeStandardBriefDesc: '仅展示 Pro/Plus 总数（含正常与降智拆分）及今日产出，不含 Free 号与报错明细',
+      modeStandardBriefDesc: '仅展示 Pro号（降智Pro号）、Plus号（降智Plus号）与今日产出，不含 Free 号与报错明细',
       modeExecutiveDesc: '一屏扫完，含核心产出、7 天额度余量与 Top 3 报错原因，不显示账号邮箱',
       modeOpsDetailDesc: '补充实扣金额、非 429 报错与 4 项 7 天额度明细，同样不含账号邮箱',
       modeCustomDesc: '自由编排 Markdown 模版，点下方变量标签即可插入，实时预览所见即所得',
