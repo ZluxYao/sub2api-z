@@ -2298,6 +2298,34 @@ func (r *accountLifecycleRepository) GetWeComDailyReportData(ctx context.Context
 	out.EffectiveSuccessRate = m.EffectiveSuccessRate
 	out.TotalSuccessRate = m.TotalSuccessRate
 
+	// 1b. Today's real-time output (Asia/Shanghai 00:00 -> now), taking MAX with daily_stats rollup.
+	nowLocal := time.Now().In(loc)
+	todayStart := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, loc)
+	todayEnd := todayStart.AddDate(0, 0, 1)
+	out.TodayDate = todayStart.Format("2006-01-02")
+	_ = r.db.QueryRowContext(ctx, `
+		SELECT
+			COALESCE(SUM(total_cost), 0)::double precision,
+			COALESCE(SUM(actual_cost), 0)::double precision
+		FROM usage_logs
+		WHERE created_at >= $1 AND created_at < $2
+	`, todayStart.UTC(), todayEnd.UTC()).Scan(&out.TodayStandardCost, &out.TodayUserCost)
+	var todayRollupStd, todayRollupUser float64
+	if r.db.QueryRowContext(ctx, `
+		SELECT
+			COALESCE(SUM(standard_cost), 0)::double precision,
+			COALESCE(SUM(user_cost), 0)::double precision
+		FROM account_lifecycle_daily_stats
+		WHERE stat_date = $1::date
+	`, out.TodayDate).Scan(&todayRollupStd, &todayRollupUser) == nil {
+		if todayRollupStd > out.TodayStandardCost {
+			out.TodayStandardCost = todayRollupStd
+		}
+		if todayRollupUser > out.TodayUserCost {
+			out.TodayUserCost = todayRollupUser
+		}
+	}
+
 	// 2. Top error reasons yesterday from ops_error_logs (sanitized executive content, zero emails).
 	out.ExpiringPlanCounts = make(map[string]int64)
 	if errRows, err := r.db.QueryContext(ctx, `
@@ -2381,13 +2409,35 @@ func (r *accountLifecycleRepository) GetWeComDailyReportData(ctx context.Context
 				normPlan := service.NormalizeLifecyclePlan(plan)
 				out.PaidActiveTotal += cnt
 				out.PlanCounts[normPlan] += cnt
+				isPro := normPlan == "pro100" || normPlan == "pro200" || normPlan == "pro500"
+				isPlus := normPlan == "plus"
+				if isPro {
+					out.ProTotalCount += cnt
+				} else if isPlus {
+					out.PlusTotalCount += cnt
+				}
 				switch monStatus {
 				case service.AccountMonitorStatusNormal:
 					out.NormalCount += cnt
+					if isPro {
+						out.ProNormalCount += cnt
+					} else if isPlus {
+						out.PlusNormalCount += cnt
+					}
 				case service.AccountMonitorStatusMildDegraded:
 					out.MildCount += cnt
+					if isPro {
+						out.ProDegradedCount += cnt
+					} else if isPlus {
+						out.PlusDegradedCount += cnt
+					}
 				case service.AccountMonitorStatusDegraded:
 					out.DegradedCount += cnt
+					if isPro {
+						out.ProDegradedCount += cnt
+					} else if isPlus {
+						out.PlusDegradedCount += cnt
+					}
 				}
 			}
 		}

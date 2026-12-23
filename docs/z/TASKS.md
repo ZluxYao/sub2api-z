@@ -9,10 +9,10 @@
 
 ## 1. 当前快照
 
-- **所在分支**：`main-z`（当前版本 `v0.2.32-z.14`）
+- **所在分支**：`main-z`（当前版本 `v0.2.32-z.15`）
 - **官方基线**：`v0.2.32`（commit `998890b2d`）
 - **远端配置**：`origin` 已绑定 `https://github.com/ZluxYao/sub2api-z.git`；`upstream` 已绑定 `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推）
-- **当前阶段**：已完成 Z-08 指纹加固及 4 项线协议/并发子代理接线补全并推送发版 `v0.2.32-z.14`
+- **当前阶段**：已推送发版 `v0.2.32-z.15`（企微「规范日报」预设及 Pro/Plus 总数/正常/降智、今日实时产出变量）
 
 ---
 
@@ -36,13 +36,19 @@
 - [x] **2026-12-23 · `v0.2.32-z.13` 合并官方 `v0.2.32` 主线并发版**：快进 `main` 至 `upstream/main`（`998890b2d`）并合并入 `main-z`（仅 `VERSION` 冲突，无新 SQL 迁移撞号，10 个重叠文件全部自动合并并通过语义复核），按新约定保持 `-z.13` 不变发版 `v0.2.32-z.13`。
 - [x] **2026-12-23 · `v0.2.32-z.14`（Z-08 Codex 指纹加固 + 4 项接线缺口补全）**：落地 Privacy 去 `req/v3` UA + 24h 节流、内置探针 HTTP 形态对齐、WS v2/Ingress/Passthrough 线协议收口（移除握手头 `x-codex-turn-state` 迁入帧内 `client_metadata`）、补齐 `guardOpenAICodexTurnStatePayload` 3 处跨号守卫、补齐 WS passthrough/bridge/`models` 绑定代理 Fail-Closed、同步 `openai_ws_execution_scope.go`、补齐 `refresh_reason` 与 `RetireAuthClient`、封堵内置旧 OAuth 路由；单元测试、`go vet` 与 `-tags embed` 一体构建通过，已推送发版 `v0.2.32-z.14`。
 - [x] **2026-12-23 · Codex 指纹、会话与并发子代理八方静态对比咨询**：只读对比 `codex-rs`、官方 `sub2api`、`sub2api-z`、`sub2api-zuchengchen`、`sub2api-ranxi2001`、`vm2api`、朋友的 `rust-g` 与 `codex-proxy-rs`，并查验 `0.166.0` 真机抓包黄金库确认 `x-codex-installation-id` 为 `0.166.0` 之后新增的请求头（当前锁定 `0.166.0` 期间保持剥离，未来升级新版 CLI 黄金版本库时一并放行）。
+- [x] **2026-12-23 · `v0.2.32-z.15` 企微「规范日报」预设与 Pro/Plus 拆分、今日实时产出变量**：新增 `standard_brief`（「规范日报」）预设（Pro号/Plus号总数与正常/降智拆分 + 今日实时产出，不含 Free 号），补充 9 个自定义模版变量与前端一键载入按钮，单元测试与前后端一体编译通过，已推送发版 `v0.2.32-z.15`。
 
 ---
 
 ## 3. 进行中 / 下一步待办
 
+- [ ] **P0 候选 · 并发子代理 WS 韧性与 `turn-state` 守卫补强**（2026-12-23 七方复审新识别）：
+  1. 为 WS Ingress 首轮建连与后续 turn 增加短时异步等槽 / 队满重选（解决 `openai_gateway_handler.go:3577,3798,3998` `TryAcquireAccountSlot` 满额直接回 `1013` 踢断并发子代理的问题）；
+  2. 将 `openAICodexTurnStateSeed`（`openai_codex_turn_state.go:40-49`）升级为复用 `collectCodexTurnEvidence` 统一优先级（防请求头被剥离时跨号 `turn-state` 守卫静默跳过）；
+  3. 评估移植 `zuchengchen` 的瞬时 429 软缓冲（`ratelimit_openai_429` + `openai_same_account_retry`）与 WS 边缘退避（`openai_ws_edge_backoff`）。
+- [ ] **P1 候选 · 粘性会话 CAS 保护、HTTP `zstd` 默认开启与 Guardian 协议细节**：给 `openai_sticky_compat.go` 补 Redis CAS 防排队覆写（借鉴 `ranxi2001`）；评估 OpenAI OAuth 默认开启 `codex_request_compression`（zstd level 3）；放宽只读子代理父亲和并处理 `x-codex-guardian` 与 Guardian 跳过 `x-codex-routing-hint`。
 - [ ] **未来升级新版 Codex CLI 黄金版本库（超过 `0.166.0`）时必做**：在 Ubuntu 实机录齐新版 CLI 黄金包后，将 `x-codex-installation-id` 移出 `codexHTTPNonOfficialHeaders`/`codexWSNonOfficialHeaders` 并按新版 `codex-rs` 规则在 OpenAI 官方域名 HTTP/WS 头上发送。
-- [ ] **后续备选（P2 进阶）**：按 `account_id` 严格隔离的轻量 Cloudflare/OpenAI 基础设施 Cookie Jar（对齐官方 `codex-rs` `__cf_bm`/`__cflb`/`__oailb`/`cf_clearance` 路由亲和），以及按需评估默认开启 HTTP `zstd` 请求体压缩。
+- [ ] **后续备选（P2 进阶）**：按 `(account_id, proxy_url)` 严格隔离的轻量 Cloudflare/`__oailb` Cookie Jar（对齐官方 `codex-rs`）、移植 `zuchengchen` 的 `openai_ws_delta_chain` 与 `compat_cc2_` 分片缓存键，以及按需评估 `ranxi2001` 的分组禁子代理 / 本地 OAuth RPM 预检。
 - [ ] **后续备选**：收编 `/zlux/test` 账号资产台账（加密保管邮箱/密码/2FA/GPT 凭据/卡号并与账号生命周期自动关联）。
 
 ---

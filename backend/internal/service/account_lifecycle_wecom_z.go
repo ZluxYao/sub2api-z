@@ -25,10 +25,11 @@ import (
 const (
 	wecomReportConfigStateKey = "wecom_daily_report_config_v1"
 	wecomReportStatusStateKey = "wecom_daily_report_status_v1"
-	wecomReportMaxBytes       = 3950
-	wecomReportModeExecutive  = "executive"
-	wecomReportModeOpsDetail  = "ops_detail"
-	wecomReportModeCustom     = "custom"
+	wecomReportMaxBytes          = 3950
+	wecomReportModeStandardBrief = "standard_brief"
+	wecomReportModeExecutive     = "executive"
+	wecomReportModeOpsDetail     = "ops_detail"
+	wecomReportModeCustom        = "custom"
 )
 
 var (
@@ -133,6 +134,9 @@ type WeComDailyReportData struct {
 	StandardCost         float64
 	AccountCost          float64
 	UserCost             float64
+	TodayDate            string  // YYYY-MM-DD (today in Asia/Shanghai)
+	TodayStandardCost    float64 // Today's real-time official output (Asia/Shanghai 00:00 -> now)
+	TodayUserCost        float64 // Today's real-time actual billed cost
 	TotalTokens          int64
 	InputTokens          int64
 	OutputTokens         int64
@@ -153,12 +157,18 @@ type WeComDailyReportData struct {
 	TotalSuccessRate     *float64
 
 	// Pool & IQ distribution (current snapshot)
-	PaidActiveTotal int64
-	PlanCounts      map[string]int64
-	NormalCount     int64
-	MildCount       int64
-	DegradedCount   int64
-	PoolQuota       *WeComPoolQuotaSummary
+	PaidActiveTotal  int64
+	PlanCounts       map[string]int64
+	NormalCount      int64
+	MildCount        int64
+	DegradedCount    int64
+	ProTotalCount    int64
+	ProNormalCount   int64
+	ProDegradedCount int64
+	PlusTotalCount   int64
+	PlusNormalCount  int64
+	PlusDegradedCount int64
+	PoolQuota        *WeComPoolQuotaSummary
 
 	// Yesterday's state changes
 	YesterdayNewDegraded   int64
@@ -192,6 +202,8 @@ func defaultWeComDailyReportConfig() WeComDailyReportConfig {
 
 func normalizeWeComReportMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case wecomReportModeStandardBrief:
+		return wecomReportModeStandardBrief
 	case wecomReportModeOpsDetail:
 		return wecomReportModeOpsDetail
 	case wecomReportModeCustom:
@@ -511,6 +523,13 @@ func formatQuotaMoneyWeCom(v float64) string {
 // WeComTemplatePresets returns the built-in Markdown presets keyed by report_mode.
 func WeComTemplatePresets() map[string]string {
 	return map[string]string{
+		wecomReportModeStandardBrief: strings.TrimSpace(`
+### Sub2API 规范日报（{{today_date}}）
+
+> Pro号：**{{pro_total_count}}**（正常 <font color="info">{{pro_normal_count}}</font> · 降智 <font color="warning">{{pro_degraded_count}}</font>）
+> Plus号：**{{plus_total_count}}**（正常 <font color="info">{{plus_normal_count}}</font> · 降智 <font color="warning">{{plus_degraded_count}}</font>）
+> 今日产出：<font color="info">**{{today_standard_cost}}**</font>
+`),
 		wecomReportModeExecutive: strings.TrimSpace(`
 ### Sub2API 昨日运营日报（{{date}}）
 
@@ -557,6 +576,9 @@ func WeComTemplatePresets() map[string]string {
 // WeComAvailableTemplateVars returns grouped template variable metadata for the frontend editor.
 func WeComAvailableTemplateVars() []WeComTemplateVarMeta {
 	return []WeComTemplateVarMeta{
+		{Key: "today_date", Label: "今日日期", Category: "output"},
+		{Key: "today_standard_cost", Label: "今日产出", Category: "output"},
+		{Key: "today_user_cost", Label: "今日实扣", Category: "output"},
 		{Key: "date", Label: "昨日日期", Category: "output"},
 		{Key: "standard_cost", Label: "官方产额", Category: "output"},
 		{Key: "user_cost", Label: "实扣金额", Category: "output"},
@@ -569,6 +591,12 @@ func WeComAvailableTemplateVars() []WeComTemplateVarMeta {
 		{Key: "effective_success_rate", Label: "有效成功率", Category: "output"},
 		{Key: "total_success_rate", Label: "上游总成功率", Category: "output"},
 
+		{Key: "pro_normal_count", Label: "正常Pro号", Category: "pool"},
+		{Key: "pro_degraded_count", Label: "降智Pro号", Category: "pool"},
+		{Key: "pro_total_count", Label: "Pro总数", Category: "pool"},
+		{Key: "plus_normal_count", Label: "正常Plus号", Category: "pool"},
+		{Key: "plus_degraded_count", Label: "降智Plus号", Category: "pool"},
+		{Key: "plus_total_count", Label: "Plus总数", Category: "pool"},
 		{Key: "paid_active_total", Label: "在役付费总数", Category: "pool"},
 		{Key: "plan_breakdown", Label: "套餐分布", Category: "pool"},
 		{Key: "normal_count", Label: "正常账号数", Category: "pool"},
@@ -597,6 +625,9 @@ func WeComAvailableTemplateVars() []WeComTemplateVarMeta {
 // BuildWeComTemplateVars builds the complete placeholder substitution map from yesterday's aggregated data.
 func BuildWeComTemplateVars(data *WeComDailyReportData) map[string]string {
 	vars := map[string]string{
+		"today_date":                "—",
+		"today_standard_cost":       "$0.00",
+		"today_user_cost":           "$0.00",
 		"date":                      "—",
 		"standard_cost":             "$0.00",
 		"user_cost":                 "$0.00",
@@ -615,6 +646,12 @@ func BuildWeComTemplateVars(data *WeComDailyReportData) map[string]string {
 		"normal_rate":               "0.0%",
 		"mild_count":                "0",
 		"degraded_count":            "0",
+		"pro_total_count":           "0",
+		"pro_normal_count":          "0",
+		"pro_degraded_count":        "0",
+		"plus_total_count":          "0",
+		"plus_normal_count":         "0",
+		"plus_degraded_count":       "0",
 		"new_degraded":              "0",
 		"recovered":                 "0",
 		"expired_to_free":           "0",
@@ -657,6 +694,13 @@ func BuildWeComTemplateVars(data *WeComDailyReportData) map[string]string {
 		expParens = fmt.Sprintf("（%s）", expPlan)
 	}
 
+	todayDate := strings.TrimSpace(data.TodayDate)
+	if todayDate == "" {
+		todayDate = time.Now().In(timezone.Location()).Format("2006-01-02")
+	}
+	vars["today_date"] = todayDate
+	vars["today_standard_cost"] = formatWeComMoneyComma(data.TodayStandardCost)
+	vars["today_user_cost"] = formatWeComMoneyComma(data.TodayUserCost)
 	vars["date"] = data.ReportDate
 	vars["standard_cost"] = formatWeComMoneyComma(data.StandardCost)
 	vars["user_cost"] = formatWeComMoneyComma(data.UserCost)
@@ -677,6 +721,12 @@ func BuildWeComTemplateVars(data *WeComDailyReportData) map[string]string {
 	vars["normal_rate"] = normalRate
 	vars["mild_count"] = fmt.Sprintf("%d", data.MildCount)
 	vars["degraded_count"] = fmt.Sprintf("%d", data.DegradedCount)
+	vars["pro_total_count"] = fmt.Sprintf("%d", data.ProTotalCount)
+	vars["pro_normal_count"] = fmt.Sprintf("%d", data.ProNormalCount)
+	vars["pro_degraded_count"] = fmt.Sprintf("%d", data.ProDegradedCount)
+	vars["plus_total_count"] = fmt.Sprintf("%d", data.PlusTotalCount)
+	vars["plus_normal_count"] = fmt.Sprintf("%d", data.PlusNormalCount)
+	vars["plus_degraded_count"] = fmt.Sprintf("%d", data.PlusDegradedCount)
 	vars["new_degraded"] = fmt.Sprintf("%d", data.YesterdayNewDegraded)
 	vars["recovered"] = fmt.Sprintf("%d", data.YesterdayRecovered)
 	vars["expired_to_free"] = fmt.Sprintf("%d", data.YesterdayExpiredToFree)
@@ -773,6 +823,8 @@ func BuildWeComDailyReportMarkdownWithMode(data *WeComDailyReportData, mode, cus
 	normMode := normalizeWeComReportMode(mode)
 	tpl := presets[wecomReportModeExecutive]
 	switch normMode {
+	case wecomReportModeStandardBrief:
+		tpl = presets[wecomReportModeStandardBrief]
 	case wecomReportModeOpsDetail:
 		tpl = presets[wecomReportModeOpsDetail]
 	case wecomReportModeCustom:

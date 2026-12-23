@@ -136,7 +136,14 @@
               <span class="text-[11px] font-medium text-gray-600 dark:text-gray-300">
                 {{ t('admin.accountLifecycle.wecom.insertVarsTitle') }}
               </span>
-              <div class="flex items-center gap-1.5">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  class="rounded-md border border-gray-200 bg-white px-2 py-0.5 text-[11px] font-medium text-gray-700 transition hover:bg-gray-50 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200 dark:hover:bg-dark-600"
+                  @click="loadPresetIntoCustom('standard_brief')"
+                >
+                  {{ t('admin.accountLifecycle.wecom.loadStandardBriefPreset') }}
+                </button>
                 <button
                   type="button"
                   class="rounded-md border border-gray-200 bg-white px-2 py-0.5 text-[11px] font-medium text-gray-700 transition hover:bg-gray-50 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200 dark:hover:bg-dark-600"
@@ -213,7 +220,7 @@
         <div class="space-y-1.5">
           <div class="flex items-center justify-between text-xs">
             <span class="font-medium text-gray-700 dark:text-gray-300">
-              {{ t('admin.accountLifecycle.wecom.previewTitle', { date: configView?.preview_date || '' }) }}
+              {{ previewHeading }}
             </span>
             <span class="text-[11px] text-gray-400">
               {{ t('admin.accountLifecycle.wecom.previewHint') }}
@@ -328,15 +335,31 @@ const draft = reactive({
 })
 
 const modeOptions = computed<Array<{ value: WeComReportMode; label: string }>>(() => [
+  { value: 'standard_brief', label: t('admin.accountLifecycle.wecom.modeStandardBrief') },
   { value: 'executive', label: t('admin.accountLifecycle.wecom.modeExecutive') },
   { value: 'ops_detail', label: t('admin.accountLifecycle.wecom.modeOpsDetail') },
   { value: 'custom', label: t('admin.accountLifecycle.wecom.modeCustom') }
 ])
 
 const activeModeDesc = computed(() => {
+  if (draft.reportMode === 'standard_brief') return t('admin.accountLifecycle.wecom.modeStandardBriefDesc')
   if (draft.reportMode === 'ops_detail') return t('admin.accountLifecycle.wecom.modeOpsDetailDesc')
   if (draft.reportMode === 'custom') return t('admin.accountLifecycle.wecom.modeCustomDesc')
   return t('admin.accountLifecycle.wecom.modeExecutiveDesc')
+})
+
+const previewHeading = computed(() => {
+  const vars = configView.value?.template_vars
+  const yDate = configView.value?.preview_date || ''
+  const tDate = vars?.today_date || yDate
+  if (draft.reportMode === 'standard_brief') {
+    return t('admin.accountLifecycle.wecom.previewTitleBrief', { date: tDate })
+  }
+  if (draft.reportMode === 'custom') {
+    const usesToday = draft.customTemplate.includes('{{today_')
+    return t('admin.accountLifecycle.wecom.previewTitleBrief', { date: usesToday ? tDate : yDate })
+  }
+  return t('admin.accountLifecycle.wecom.previewTitle', { date: yDate })
 })
 
 const groupedVars = computed(() => {
@@ -370,7 +393,9 @@ const previewText = computed(() => {
   let raw = ''
   if (vars && presets) {
     let tpl = presets.executive || ''
-    if (draft.reportMode === 'ops_detail') {
+    if (draft.reportMode === 'standard_brief') {
+      tpl = presets.standard_brief || tpl
+    } else if (draft.reportMode === 'ops_detail') {
       tpl = presets.ops_detail || tpl
     } else if (draft.reportMode === 'custom') {
       tpl = draft.customTemplate.trim() ? draft.customTemplate : tpl
@@ -398,7 +423,7 @@ function selectReportMode(mode: WeComReportMode) {
   }
 }
 
-function loadPresetIntoCustom(presetKey: 'executive' | 'ops_detail') {
+function loadPresetIntoCustom(presetKey: 'standard_brief' | 'executive' | 'ops_detail') {
   const preset = configView.value?.template_presets?.[presetKey]
   if (preset) {
     draft.customTemplate = preset

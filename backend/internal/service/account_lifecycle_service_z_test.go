@@ -146,8 +146,11 @@ func (r *stubAccountLifecycleRepo) GetWeComDailyReportData(_ context.Context, re
 	cache := 93.4
 	return &WeComDailyReportData{
 		ReportDate:             reportDate.Format("2006-01-02"),
+		TodayDate:              reportDate.AddDate(0, 0, 1).Format("2006-01-02"),
 		StandardCost:           1842.5,
 		UserCost:               1842.5,
+		TodayStandardCost:      965.25,
+		TodayUserCost:          965.25,
 		TotalTokens:            2_650_000_000,
 		CacheHitRate:           &cache,
 		SuccessRequests:        28210,
@@ -166,6 +169,12 @@ func (r *stubAccountLifecycleRepo) GetWeComDailyReportData(_ context.Context, re
 		NormalCount:            29,
 		MildCount:              2,
 		DegradedCount:          52,
+		ProTotalCount:          40,
+		ProNormalCount:         18,
+		ProDegradedCount:       22,
+		PlusTotalCount:         43,
+		PlusNormalCount:        11,
+		PlusDegradedCount:      32,
 		YesterdayNewDegraded:   3,
 		YesterdayRecovered:     5,
 		YesterdayExpiredToFree: 1,
@@ -551,16 +560,31 @@ func TestWeComDailyReportConfigAndMarkdown(t *testing.T) {
 	require.NotContains(t, view.PreviewMarkdown, "exp@example.com")
 	require.NotContains(t, view.PreviewMarkdown, "err@example.com")
 
+	// Standard brief preset renders concise Pro/Plus normal+degraded + today's output (no Free accounts)
+	briefMode := wecomReportModeStandardBrief
+	briefView, err := svc.UpdateWeComDailyReportConfig(context.Background(), &UpdateWeComDailyReportInput{
+		ReportMode: &briefMode,
+	})
+	require.NoError(t, err)
+	require.Equal(t, wecomReportModeStandardBrief, briefView.ReportMode)
+	require.Contains(t, briefView.PreviewMarkdown, "Sub2API 规范日报")
+	require.Contains(t, briefView.PreviewMarkdown, "Pro号：**40**（正常 <font color=\"info\">18</font> · 降智 <font color=\"warning\">22</font>）")
+	require.Contains(t, briefView.PreviewMarkdown, "Plus号：**43**（正常 <font color=\"info\">11</font> · 降智 <font color=\"warning\">32</font>）")
+	require.Contains(t, briefView.PreviewMarkdown, "今日产出：<font color=\"info\">**$965.25**</font>")
+	require.NotContains(t, briefView.PreviewMarkdown, "Free")
+	require.Equal(t, "40", briefView.TemplateVars["pro_total_count"])
+	require.Equal(t, "43", briefView.TemplateVars["plus_total_count"])
+
 	// Custom template mode renders user-defined template with live variables
 	customMode := wecomReportModeCustom
-	customTpl := "【自定义日报 {{date}}】产额 {{standard_cost}} · 剩余额度(按限) {{quota_remaining_limited}} · 正常 {{normal_count}}({{normal_rate}})"
+	customTpl := "【自定义日报 {{today_date}}】Pro {{pro_normal_count}}({{pro_degraded_count}}) · Plus {{plus_normal_count}}({{plus_degraded_count}}) · 今日 {{today_standard_cost}} · 昨日 {{standard_cost}} · 剩余额度(按限) {{quota_remaining_limited}}"
 	customView, err := svc.UpdateWeComDailyReportConfig(context.Background(), &UpdateWeComDailyReportInput{
 		ReportMode:     &customMode,
 		CustomTemplate: &customTpl,
 	})
 	require.NoError(t, err)
 	require.Equal(t, wecomReportModeCustom, customView.ReportMode)
-	require.Contains(t, customView.PreviewMarkdown, "产额 $1,842.50 · 剩余额度(按限) $426")
+	require.Contains(t, customView.PreviewMarkdown, "Pro 18(22) · Plus 11(32) · 今日 $965.25 · 昨日 $1,842.50 · 剩余额度(按限) $426")
 
 	// Sanitizer strips emails, JSON wrappers, and secret tokens cleanly
 	require.Equal(t, "上游网关异常（Bad Gateway）", SanitizeWeComErrorReason(502, `<html>502 Bad Gateway</html>`, "", ""))

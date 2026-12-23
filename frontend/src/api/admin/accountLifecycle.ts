@@ -310,7 +310,7 @@ export interface WeComTemplateVarMeta {
   category: 'output' | 'pool' | 'quota' | 'alerts' | string
 }
 
-export type WeComReportMode = 'executive' | 'ops_detail' | 'custom'
+export type WeComReportMode = 'standard_brief' | 'executive' | 'ops_detail' | 'custom'
 
 export interface WeComDailyReportConfigView {
   enabled: boolean

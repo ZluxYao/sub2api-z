@@ -4,6 +4,89 @@
 
 ---
 
+## 2026-12-23 · 企微日报新增「规范日报」预设及 Pro/Plus 正常与降智、今日产出变量
+
+- **需求**：用户需要给管理层看精简规范日报，只保留「正常Pro号、（降智Pro号）、正常Plus号、降智Plus号、今日产出」（不含 Free 号与报错明细），并同步将相关计数补入自定义模版变量防止后续返工。
+- **具体改动与涉及文件**：
+  1. **后端按套餐拆分正常/降智与今日实时产出**（[account_lifecycle_repo_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/account_lifecycle_repo_z.go)）：
+     - 在 `GetWeComDailyReportData` 中新增今日实时产出查询（`Asia/Shanghai` 当日 `00:00` 至今实时汇总 `usage_logs` 的 `total_cost` / `actual_cost`，并与 `account_lifecycle_daily_stats` 当日值取 `MAX` 防日志裁剪回退）；
+     - 复用既有 `plan_type × monitor_status` 分组查询，按 `pro100`/`pro200`/`pro500` 合并统计 `ProTotalCount`、`ProNormalCount`、`ProDegradedCount`（含 `degraded` 与 `mild_degraded`），按 `plus` 统计 `PlusTotalCount`、`PlusNormalCount`、`PlusDegradedCount`。
+  2. **企微模版预设与变量池扩展**（[account_lifecycle_wecom_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/account_lifecycle_wecom_z.go)、[account_lifecycle_service_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/account_lifecycle_service_z_test.go)）：
+     - 新增 `standard_brief`（「规范日报」）预设模版：以 `Pro号：{{pro_total_count}}（正常 {{pro_normal_count}} · 降智 {{pro_degraded_count}}）`、`Plus号：{{plus_total_count}}（正常 {{plus_normal_count}} · 降智 {{plus_degraded_count}}）` 与 `今日产出：{{today_standard_cost}}` 呈现（总数为首、同时列出正常与降智拆分，不含 Free 号、邮箱与报错块）；
+     - 在 `WeComAvailableTemplateVars` 与 `BuildWeComTemplateVars` 中新增 9 个可点击插入变量：`today_date`（今日日期）、`today_standard_cost`（今日产出）、`today_user_cost`（今日实扣）、`pro_normal_count`（正常Pro号）、`pro_degraded_count`（降智Pro号）、`pro_total_count`（Pro总数）、`plus_normal_count`（正常Plus号）、`plus_degraded_count`（降智Plus号）、`plus_total_count`（Plus总数）；
+     - 扩充 `TestWeComDailyReportConfigAndMarkdown` 覆盖 `standard_brief` 渲染与新变量自定义替换。
+  3. **前端企微日报弹窗与中英双语 i18n**（[AccountLifecycleWeComModal.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/components/account/AccountLifecycleWeComModal.vue)、[accountLifecycle.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/api/admin/accountLifecycle.ts)、[zh/admin/accountLifecycle.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/zh/admin/accountLifecycle.ts)、[en/admin/accountLifecycle.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/en/admin/accountLifecycle.ts)）：
+     - 模式切换栏新增「规范日报」一键选项，自定义编辑器新增「载入规范日报」按钮；
+     - 预览标题在「规范日报」及引用 `{{today_*}}` 的自定义模版下自动切换为今日日期标题（`日报内容预览（{date}）`），保持精简版/详细版原有昨日预览标题不变。
+- **验证方法与结果**（本机自动化测试、静态检查与前后端一体编译）：
+  - `go test -v -tags unit -count=1 -run "TestWeCom|TestAccountLifecycle" ./internal/service/... ./internal/handler/admin/...`：**全部通过**；
+  - `go vet ./internal/service/... ./internal/repository/... ./internal/handler/admin/...`：**通过（0 警告）**；
+  - `pnpm run check:i18n` 与 `pnpm run build`（含 `vue-tsc -b` + `vite build`）：**全部通过**；
+  - `pnpm exec vitest run src/views/admin/__tests__/AccountLifecycleView.spec.ts`：**通过（2/2）**；
+  - `go build -tags embed -o /dev/null ./cmd/server`：**前后端一体编译通过**。
+- **已知限制与未验证项**：
+  - 本次未在浏览器中打开弹窗实测桌面/窄屏渲染效果，也未向真实企业微信 Webhook 实发消息，待线上升级 `v0.2.32-z.15` 后实测验证。
+- **版本与交付物**：
+  - 更新 `backend/cmd/server/VERSION` 为 `0.2.32-z.15`，提交至 `main-z` 并推送 annotated tag `v0.2.32-z.15` 触发 GitHub Actions Release 自动构建。
+- **状态**：已推送发版 `v0.2.32-z.15`。
+
+---
+
+## 2026-12-23 · 企微自定义日报模版变量支持范围咨询（按套餐拆分正常/降智数与今日/昨日产出）
+
+- **需求**：用户咨询能否直接通过「日报模版 → 自定义」改写为仅包含 `Pro号`、`（降智Pro号）`、`Plus号`、`降智Plus号`、`今日产出`（不含 Free 号）的规范日报。
+- **核对范围**（只读源码核查）：
+  - [account_lifecycle_wecom_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/account_lifecycle_wecom_z.go)（`WeComAvailableTemplateVars`、`BuildWeComTemplateVars`、`RenderWeComTemplate`、`WeComTemplatePresets`）；
+  - [account_lifecycle_repo_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/account_lifecycle_repo_z.go)（`GetWeComDailyReportData`，第 2226–2460 行）；
+  - [AccountLifecycleWeComModal.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/components/account/AccountLifecycleWeComModal.vue) 与 [account_lifecycle_handler_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/admin/account_lifecycle_handler_z.go)。
+- **核心结论**：
+  - 「自定义」输入框本身可直接自由增删改排版并实时预览/保存生效；
+  - 但现有变量池**尚不支持**按套餐拆分正常数与降智数（SQL 已按 `plan_type × monitor_status` 分组查询，但聚合时被拆成了全池 `normal_count`/`mild_count`/`degraded_count` 与混合 `plan_breakdown`），且现有产额变量 `{{standard_cost}}` 统计的是**昨日**（而非当天实时「今日产出」）。
+- **改动**：仅补充本条咨询记录，未修改业务代码、版本或构建产物。
+- **验证方法与结果**：纯源码只读核对，未运行测试、编译或实际发送推送。
+- **状态**：咨询完成，待用户确认具体统计口径后决定是否新增对应模板变量。
+
+---
+
+## 2026-12-23 · 账号收益/生命周期/降智恢复与用户日消耗数据库表及 SQL 查询咨询
+
+- **需求**：用户咨询账号每日产生收益、账号注册、账号订阅、账号升级时间、账号降智时间、账号恢复时间、平台用户每日消耗费用分别关联哪些数据库表以及如何查询。
+- **核对范围**（只读源码与迁移核查）：
+  - 官方表结构：[account.go](file:///Users/zlux/subPlugin/sub2api-z/backend/ent/schema/account.go)、[usage_log.go](file:///Users/zlux/subPlugin/sub2api-z/backend/ent/schema/usage_log.go)、[user.go](file:///Users/zlux/subPlugin/sub2api-z/backend/ent/schema/user.go)、[user_subscription.go](file:///Users/zlux/subPlugin/sub2api-z/backend/ent/schema/user_subscription.go)、[payment_order.go](file:///Users/zlux/subPlugin/sub2api-z/backend/ent/schema/payment_order.go)、[034_usage_dashboard_aggregation_tables.sql](file:///Users/zlux/subPlugin/sub2api-z/backend/migrations/034_usage_dashboard_aggregation_tables.sql)、[107_add_account_cost_to_dashboard_tables.sql](file:///Users/zlux/subPlugin/sub2api-z/backend/migrations/107_add_account_cost_to_dashboard_tables.sql)、[222_group_usage_daily_rollups.sql](file:///Users/zlux/subPlugin/sub2api-z/backend/migrations/222_group_usage_daily_rollups.sql)；
+  - 二开生命周期与监控表：[255_account_lifecycle.sql](file:///Users/zlux/subPlugin/sub2api-z/backend/migrations/255_account_lifecycle.sql)、[256_account_monitor.sql](file:///Users/zlux/subPlugin/sub2api-z/backend/migrations/256_account_monitor.sql)、[account_lifecycle_repo_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/account_lifecycle_repo_z.go)、[account_lifecycle_service_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/account_lifecycle_service_z.go)、[builtin_account_monitor_service_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/builtin_account_monitor_service_z.go)、[builtin_runtime_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/builtin_runtime_z.go)、[sync.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/sync.go)。
+- **改动**：仅补充本条咨询记录，未修改任何代码、版本或产物。
+- **验证方法与结果**：源码与 SQL 迁移只读核对，未连接线上数据库实跑 SQL。
+- **状态**：咨询完成。
+
+---
+
+## 2026-12-23 · 另一台已有旧插件服务器升级 `sub2api-z` `v0.2.32-z.14` 迁移方案咨询
+
+- **需求**：用户咨询另一台已部署原版 `sub2api` + 旧插件（`local.account-monitor`）的服务器如何平滑升级到当前 `sub2api-z`（`v0.2.32-z.14`）。
+- **核对范围**：只读核查 [builtin_account_monitor_service_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/builtin_account_monitor_service_z.go)（`loadOrSeedConfig` 首次启动自动解密承接 `sub2api_plugin_installations` 配置）、[builtin_runtime_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/builtin_runtime_z.go)（`watchBuiltinLoops` 旧插件冲突保护与停用后 10 秒自动接管）、[plugin_manager_legacy_export_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/plugin_manager_legacy_export_z.go)（进程内共享 `plugin:kv:v1:local.account-monitor:*` Redis KV）、[257_builtin_account_monitor.sql](file:///Users/zlux/subPlugin/sub2api-z/backend/migrations/257_builtin_account_monitor.sql)、[254_backfill_codex_fingerprint_default_full.sql](file:///Users/zlux/subPlugin/sub2api-z/backend/migrations/254_backfill_codex_fingerprint_default_full.sql) 与 [.github/release-tools/release-images.sh](file:///Users/zlux/subPlugin/sub2api-z/.github/release-tools/release-images.sh)。
+- **改动**：仅补充本条咨询记录，未修改任何源码、版本或产物。
+- **验证方法与结果**：纯源码与发布脚本只读核对，未运行测试、编译或远程操作用户服务器。
+- **状态**：咨询完成，待用户按步骤在目标服务器执行升级。
+
+---
+
+## 2026-12-23 · `v0.2.32-z.14` 落地后七方全链路对比复审（指纹 / `session_id` / 并发子代理可优化清单）
+
+- **需求**：在 `v0.2.32-z.14`（Z-08）正式发版后，再次以源码为据，将当前 `sub2api-z`（`b49cec5ef`）与官方 `sub2api`（`dfbcf17e2`）、`sub2api-zuchengchen`（`41863ade5`）、`sub2api-ranxi2001`（`a2697cc`）、官方 `codex-rs`（`0519eb6`）、朋友的 `rust-g`（`sub2api-rust-gateway-v0.2.30`）及 `codex-proxy-rs`（`e9254ba`）做指纹、`session_id` 与并发子代理横向对比，梳理仍然值得优化的增量项。
+- **核心发现（相对 `v0.2.32-z.14` 仍存在的真实可优化点）**：
+  1. **P0 · WS Ingress 账号并发槽位零等待直接 1013**：`openai_gateway_handler.go:3572-3590`（首轮建连）、`3798-3810`（后续 turn）、`3998-4006`（同号重试）均只调一次 `TryAcquireAccountSlot`，满并发即回 `1013 Try Again Later`；而官方 `codex-rs` 默认 `max_concurrent_threads_per_session = 4`（父+3 并发子代理）且每子代理开独立 WS 连接共用根 `session-id`，账号并发设为 2~3 时易频繁断连/掉回 HTTP 冷却 5m。可借鉴 `ranxi2001` 的异步等槽（`admitOpenAIWSTurn`）与 `zuchengchen` 的队满重选（`acquireOpenAIAccountSlotWithQueueReselection`）。
+  2. **P0 · 并发子代理突发 429 缓冲与 WS 边缘退避**：`sub2api-z` 尚未移植 `zuchengchen` 的瞬时 429 软缓冲（`ratelimit_openai_429.go`、`openai_same_account_retry.go`）及细粒度 WS 边缘退避（`openai_ws_edge_backoff.go`、`openai_ws_pool_preconnect.go`）。
+  3. **P0 · `openAICodexTurnStateSeed` 仅读 HTTP 请求头**：`openai_codex_turn_state.go:40-49` 仅读 `extractClientSessionID(c.Request.Header)`；当上游反代/中继剥离请求头、会话 ID 仅存在于 `client_metadata` / `x-codex-turn-metadata` 时，`seed` 为空会导致跨号 `turn-state` 守卫（`guardOpenAICodexTurnStatePayload`）静默跳过。建议复用 `collectCodexTurnEvidence` 统一优先级。
+  4. **P1 · HTTP `zstd` 请求压缩默认关闭 & 常规版 `accept-encoding: zstd,gzip` 门控**：`openai_codex_request_compression.go`（zstd level 3）已实现但 `account.go:2694-2700` 默认关闭；`http_upstream_codex_z.go:29` 的 `appendCodexResponseEncoding` 仅对 `source-build` 生效。
+  5. **P1 · 粘性会话并发 CAS 保护 + 非 `codex-auto-review` 子代理父亲和 + Guardian 协议细节**：`openai_sticky_compat.go` 缺 `ranxi2001` 式 Redis CAS（防等槽后覆写并发切号结果）；`openai_guardian_affinity.go:29` 仅覆盖 `codex-auto-review`；官方 `codex-rs` 的 Guardian 子代理还发送 `x-codex-guardian: reviewer|classifier` 且不发 `x-codex-routing-hint`（`openai_routing_hint.go` 当前对全部 OAuth 请求无差别写入）。
+  6. **P2 · 长期演进储备**：按 `(account_id, proxy_url)` 严格隔离的 CF/`__oailb` Cookie Jar（对齐 `codex-rs` `chatgpt_cloudflare_cookies.rs`）；升级超过 `0.166.0` 黄金库时放行 `x-codex-installation-id` 头；按需移植 `zuchengchen` 的 `openai_ws_delta_chain` 与 `compat_cc2_`、以及 `ranxi2001` 的分组禁子代理 / 本地 OAuth RPM 预检。
+  7. **已验证无需重复投入项**：`rust-g` 的按账号+代理隔离连接池在 `sub2api-z` 的 `DoHTTP1`（单请求独立 TCP+TLS）及 `H2Pool`（池键含 `accountID|proxyURL|target` 且业务请求独立池）中已天然满足；Go `x/net/proxy.SOCKS5` 已默认远端解析 DNS；`deriveCodexIdentityCompositeValue` 已覆盖 `guardian:<uuid>` 复合缓存键。
+- **改动**：仅更新 `docs/z/DEVELOPMENT_LOG.md` 与 `docs/z/TASKS.md`；未修改任何业务源码、版本或构建产物。
+- **验证方法与结果**：7 个本地仓库并行只读源码审计 + `sub2api-z` 关键文件逐行交叉核验；未执行测试、编译或线上网络抓包。
+- **状态**：对比复审完成，待用户确认是否优先实施 P0/P1 优化项；未发版。
+
+---
+
 ## 2026-12-23 · `v0.2.32-z.14` 补齐 4 项指纹与并发子代理接线缺口并合并 Z-08 正式发版
 
 - **需求**：在 `v0.2.32-z.14` 发版前补齐八方源码比对新发现的 4 项真实接线缺口，与工作区既有 Z-08 六项加固合并提交并推送 annotated tag `v0.2.32-z.14` 触发 Release 构建。

@@ -13,7 +13,7 @@
 | **上游仓库 (`upstream`)** | `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推） |
 | **远端仓库 (`origin`)** | `https://github.com/ZluxYao/sub2api-z.git`（当前 Public，未来可随时一键切 Private 转内部） |
 | **当前上游基线版本** | **`v0.2.32`**（commit `998890b2d`，含 Claude 5.6、组合分组自定义选号错误、国产模型目录/定价与 Codex/OAuth 修复） |
-| **当前二开版本** | **`v0.2.32-z.14`**（遵循 `v<官方版>-z.<累计序号>` 标准 SemVer，同步官方时 `-z.` 序号保持不变，0 改动兼容官方 Release Actions） |
+| **当前二开版本** | **`v0.2.32-z.15`**（遵循 `v<官方版>-z.<累计序号>` 标准 SemVer，同步官方时 `-z.` 序号保持不变，0 改动兼容官方 Release Actions） |
 | **官方镜像分支** | `main`（严格只快进同步 `upstream/main`，禁止直接提交二开） |
 | **二开主分支** | `main-z`（当前开发分支，已合并官方 `v0.2.32`） |
 | **参考仓库（只读）** | `../sub2api-zuchengchen`（`zuchengchen/sub2api`，仅按需参考不直接合并） |
