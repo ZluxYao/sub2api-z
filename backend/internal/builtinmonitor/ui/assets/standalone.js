@@ -191,6 +191,32 @@
   }
   const sameMapping = (a, b) => JSON.stringify(Object.entries(a || {}).sort()) === JSON.stringify(Object.entries(b || {}).sort());
   const isShadow = row => !!(row.parent_account_id || row.parent_plan_type || row.parent_email || row.quota_dimension === "spark");
+  function protectionOf(row) {
+    if (!row || row.platform !== "openai" || !["oauth", "setup-token"].includes(row.type) || isShadow(row)) return null;
+    const e = row.extra && typeof row.extra === "object" ? row.extra : {};
+    const hasSessions = Object.prototype.hasOwnProperty.call(e, "max_sessions") && e.max_sessions != null;
+    const hasRpm = Object.prototype.hasOwnProperty.call(e, "base_rpm") && e.base_rpm != null;
+    const rawSessions = hasSessions ? Number(e.max_sessions) : null;
+    const rawRpm = hasRpm ? Number(e.base_rpm) : null;
+    const rawIdle = typeof e.session_idle_timeout_minutes === "number" && e.session_idle_timeout_minutes > 0 ? Math.trunc(e.session_idle_timeout_minutes) : null;
+    const mode = (hasSessions && rawSessions <= 0) || (hasRpm && rawRpm <= 0) ? "disabled" : (hasSessions || hasRpm) ? "manual" : "preset";
+    return {
+      plan_tier: String(row.protection_plan_tier || "plus"),
+      recommended_concurrency: Number.isSafeInteger(row.recommended_concurrency) && row.recommended_concurrency > 0 ? row.recommended_concurrency : 1,
+      max_sessions: Number.isSafeInteger(row.max_sessions) && row.max_sessions > 0 ? row.max_sessions : 0,
+      session_idle_timeout_minutes: Number.isSafeInteger(row.session_idle_timeout_minutes) && row.session_idle_timeout_minutes > 0 ? row.session_idle_timeout_minutes : 5,
+      active_sessions: Number.isSafeInteger(row.active_sessions) && row.active_sessions > 0 ? row.active_sessions : 0,
+      max_sessions_source: String(row.max_sessions_source || ""),
+      base_rpm: Number.isSafeInteger(row.base_rpm) && row.base_rpm > 0 ? row.base_rpm : 0,
+      current_rpm: Number.isSafeInteger(row.current_rpm) && row.current_rpm > 0 ? row.current_rpm : 0,
+      rpm_soft_limit: Number.isSafeInteger(row.rpm_soft_limit) && row.rpm_soft_limit > 0 ? row.rpm_soft_limit : 0,
+      base_rpm_source: String(row.base_rpm_source || ""),
+      mode,
+      raw_sessions: rawSessions,
+      raw_rpm: rawRpm,
+      raw_idle: rawIdle
+    };
+  }
   // The host deletes Spark children with their parent. Read every page before
   // offering deletion, then recheck the exact scope, including after step-up.
   async function deletionScope(id, token) {
@@ -247,7 +273,7 @@
     if (type === "account.load") {
       const row = await api(path);
       const isKey = row?.type === "apikey";
-      return {account:accountView(row, id, true), naming:namingMetadata(row), subscription:isKey ? {label:"API", expires_at:""} : subscriptionOf(row), pause:isKey ? null : window.monitorConcurrency.pauseOf(row), models:modelsOf(row)};
+      return {account:accountView(row, id, true), naming:namingMetadata(row), subscription:isKey ? {label:"API", expires_at:""} : subscriptionOf(row), pause:isKey ? null : window.monitorConcurrency.pauseOf(row), protection:isKey ? null : protectionOf(row), models:modelsOf(row)};
     }
     if (type === "account.refresh") {
       // Original "刷新令牌": exchanges the stored refresh token, also re-reads plan and expiry.
@@ -364,6 +390,42 @@
       });
       for (const w of Object.keys(wanted)) if (Math.abs(pause[w].own - extra[`auto_pause_${w}_threshold`]) > 1e-6) throw Error("后台未确认停调阈值，请刷新核对。");
       return {pause};
+    }
+    if (type === "account.protection") {
+      const mode = String(values.mode || "");
+      if (!["preset", "manual", "disabled"].includes(mode)) throw Error("保号模式无效");
+      let maxSessions = 0, idleMinutes = 5, baseRpm = 0;
+      if (mode === "manual") {
+        maxSessions = Number(values.max_sessions);
+        idleMinutes = Number(values.session_idle_timeout_minutes ?? 5);
+        baseRpm = Number(values.base_rpm);
+        if (!Number.isSafeInteger(maxSessions) || maxSessions < 1 || maxSessions > 50) throw Error("最大活跃会话数须为 1–50 的整数");
+        if (!Number.isSafeInteger(idleMinutes) || idleMinutes < 1 || idleMinutes > 120) throw Error("会话空闲窗口须为 1–120 分钟");
+        if (!Number.isSafeInteger(baseRpm) || baseRpm < 1 || baseRpm > 1000) throw Error("本地严格 RPM 硬上限须为 1–1000 的整数");
+      }
+      const saved = await sensitive(async token => {
+        const row = await api(path, {token});
+        if (row?.id !== id || row.platform !== "openai" || !["oauth", "setup-token"].includes(row.type) || isShadow(row)) {
+          throw Error("仅支持 OpenAI OAuth 主账号设置保号护栏");
+        }
+        const extra = {...(row.extra && typeof row.extra === "object" ? row.extra : {})};
+        if (mode === "manual") {
+          extra.max_sessions = maxSessions;
+          extra.session_idle_timeout_minutes = idleMinutes;
+          extra.base_rpm = baseRpm;
+        } else if (mode === "disabled") {
+          extra.max_sessions = 0;
+          extra.base_rpm = 0;
+          delete extra.session_idle_timeout_minutes;
+        } else {
+          delete extra.max_sessions;
+          delete extra.session_idle_timeout_minutes;
+          delete extra.base_rpm;
+        }
+        await api(path, {method:"PUT", token, body:{extra}});
+        return api(path, {token});
+      });
+      return {protection:protectionOf(saved)};
     }
     if (type === "account.priority") {
       const p = values.priority;
@@ -548,7 +610,8 @@
         const available = row.status === "active" && row.schedulable === true && !blockedUntil && !expired;
         // Request models the account accepts (whitelist + mapping keys); absent = no restriction.
         const mapping = row.credentials?.model_mapping, models = mapping && typeof mapping === "object" ? Object.keys(mapping).filter(k => typeof mapping[k] === "string") : [];
-        out[row.id] = {current, max, available, group_ids:groupIDs(row.group_ids ?? []), ...(Number.isSafeInteger(row.priority) ? {priority:row.priority} : {}), ...(models.length ? {models} : {})};
+        const protection = protectionOf(row);
+        out[row.id] = {current, max, available, group_ids:groupIDs(row.group_ids ?? []), ...(Number.isSafeInteger(row.priority) ? {priority:row.priority} : {}), ...(models.length ? {models} : {}), ...(protection ? {protection} : {})};
         rows.set(row.id, row);
       }
     }
@@ -714,6 +777,42 @@
     for (const id of Array.isArray(r?.failed_ids) ? r.failed_ids : []) failed[id] ||= "失败";
     return {success:Number(r?.success) || 0, failed};
   }
+  const protectionPresets = {
+    plus:  {concurrency:1,  max_sessions:1, session_idle_timeout_minutes:5, base_rpm:20},
+    team:  {concurrency:2,  max_sessions:2, session_idle_timeout_minutes:5, base_rpm:25},
+    pro:   {concurrency:3,  max_sessions:2, session_idle_timeout_minutes:5, base_rpm:35},
+    burst: {concurrency:50, max_sessions:0, base_rpm:0}
+  };
+  async function protectionApply(values) {
+    const ids = values.account_ids, preset = String(values.preset || "");
+    if (!["plus", "team", "pro", "burst", "auto"].includes(preset) || !Array.isArray(ids) || !ids.length || ids.length > 2000 || ids.some(id => !Number.isSafeInteger(id) || id <= 0)) throw Error("参数无效");
+    const unique = [...new Set(ids)];
+    if (preset === "auto") {
+      // Auto preset requires removing explicit extra keys per account (JSONB merge won't delete keys).
+      const failed = {}; let success = 0;
+      await sensitive(async token => {
+        for (const id of unique) {
+          try {
+            const row = await api("/admin/accounts/" + id, {token});
+            const extra = {...(row?.extra && typeof row.extra === "object" ? row.extra : {})};
+            delete extra.max_sessions; delete extra.session_idle_timeout_minutes; delete extra.base_rpm;
+            await api("/admin/accounts/" + id, {method:"PUT", token, body:{extra}});
+            success++;
+          } catch (e) { failed[id] = String(e?.message || "失败"); }
+        }
+      });
+      return {success, failed};
+    }
+    const p = protectionPresets[preset];
+    const extra = {max_sessions:p.max_sessions, base_rpm:p.base_rpm};
+    if (p.session_idle_timeout_minutes) extra.session_idle_timeout_minutes = p.session_idle_timeout_minutes;
+    const body = {account_ids:unique, extra, ...(values.apply_concurrency !== false ? {concurrency:p.concurrency} : {})};
+    const r = await sensitive(token => api("/admin/accounts/bulk-update", {method:"POST", token, body}));
+    const failed = {};
+    for (const x of Array.isArray(r?.results) ? r.results : []) if (x && !x.success) failed[x.account_id] = String(x.error || "失败");
+    for (const id of Array.isArray(r?.failed_ids) ? r.failed_ids : []) failed[id] ||= "失败";
+    return {success:Number(r?.success) || 0, failed};
+  }
   async function planAccounts() {
     const rows = [], token = currentToken();
     for (let page = 1; page <= 20; page++) {
@@ -722,7 +821,7 @@
       for (const row of data.items) {
         if (!Number.isSafeInteger(row.id)) continue;
         const shadow = !!row.parent_plan_type || !!row.parent_email;
-        rows.push({id:row.id, name:String(row.name || ""), plan:rawPlan(row), shadow, disabled:modelsOf(row).disabled, ws:wsModeOf(row.extra), priority:Number.isSafeInteger(row.priority) ? row.priority : null, group_ids:groupIDs(row.group_ids ?? []), ...splitMapping(row.credentials?.model_mapping)});
+        rows.push({id:row.id, name:String(row.name || ""), plan:rawPlan(row), shadow, disabled:modelsOf(row).disabled, ws:wsModeOf(row.extra), concurrency:Number.isSafeInteger(row.concurrency) ? row.concurrency : 0, protection:protectionOf(row), priority:Number.isSafeInteger(row.priority) ? row.priority : null, group_ids:groupIDs(row.group_ids ?? []), ...splitMapping(row.credentials?.model_mapping)});
       }
       if (!data.items.length || page >= data.pages || !Number.isSafeInteger(data.pages)) break;
       if (page === 20) throw Error("账号超过 2000 个，未读取完整");
@@ -994,6 +1093,7 @@
     if (type === "plan.accounts") return planAccounts();
     if (type === "plan.apply") return planApply(values);
     if (type === "ws.apply") return wsApply(values);
+    if (type === "protection.apply") return protectionApply(values);
     if (type === "priority.apply") return priorityApply(values);
     if (type === "proxy.list") return proxyList();
     if(type === "context503.binding") return api("/binding", {raw:true, local:true});
@@ -1030,7 +1130,7 @@
       }
       return {usage, errors};
     }
-    if (["account.load","account.refresh","account.schedule","account.rename","account.models","account.group-options","account.groups","account.update","account.priority","account.pause","account.model-mapping","account.reauth-url","account.reauth","account.delete-preview","account.delete"].includes(type)) return accountRequest(type, values);
+    if (["account.load","account.refresh","account.schedule","account.rename","account.models","account.group-options","account.groups","account.update","account.priority","account.pause","account.protection","account.model-mapping","account.reauth-url","account.reauth","account.delete-preview","account.delete"].includes(type)) return accountRequest(type, values);
     if (type === "history.load") {
       if(!Number.isSafeInteger(values.account_id) || values.account_id===0 || !/^[a-f0-9]{16}$/.test(values.suite))throw Error("历史记录参数无效");
       return api(`/history/${values.account_id}/${values.suite}`,{raw:true,local:true});

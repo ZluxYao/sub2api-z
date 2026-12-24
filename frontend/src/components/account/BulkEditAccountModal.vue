@@ -2002,7 +2002,7 @@ const enableOpenAICompactModelMapping = ref(false)
 const enableRpmLimit = ref(false)
 const enableOpenAIProtection = ref(false)
 const bulkOpenAIMaxSessions = ref<number>(1)
-const bulkOpenAISessionIdleMinutes = ref<number>(15)
+const bulkOpenAISessionIdleMinutes = ref<number>(5)
 const bulkOpenAIBaseRpm = ref<number>(20)
 
 const applyBulkOpenAIProtectionPreset = (tier: 'plus' | 'team' | 'pro' | 'burst') => {
@@ -2015,7 +2015,7 @@ const applyBulkOpenAIProtectionPreset = (tier: 'plus' | 'team' | 'pro' | 'burst'
   const p = presets[tier]
   enableOpenAIProtection.value = true
   bulkOpenAIMaxSessions.value = p.maxSessions
-  bulkOpenAISessionIdleMinutes.value = 15
+  bulkOpenAISessionIdleMinutes.value = 5
   bulkOpenAIBaseRpm.value = p.baseRpm
   enableConcurrency.value = true
   concurrency.value = p.concurrency
@@ -2546,7 +2546,7 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   if (enableOpenAIProtection.value && allOpenAIOAuth.value) {
     const extra = ensureExtra()
     extra.max_sessions = Math.max(0, Math.round(bulkOpenAIMaxSessions.value ?? 0))
-    extra.session_idle_timeout_minutes = Math.max(1, Math.round(bulkOpenAISessionIdleMinutes.value ?? 15))
+    extra.session_idle_timeout_minutes = Math.max(1, Math.round(bulkOpenAISessionIdleMinutes.value ?? 5))
     extra.base_rpm = Math.max(0, Math.round(bulkOpenAIBaseRpm.value ?? 0))
     updates.extra = extra
   }
@@ -2862,7 +2862,7 @@ watch(
       bulkBaseRpm.value = null
       enableOpenAIProtection.value = false
       bulkOpenAIMaxSessions.value = 1
-      bulkOpenAISessionIdleMinutes.value = 15
+      bulkOpenAISessionIdleMinutes.value = 5
       bulkOpenAIBaseRpm.value = 20
       bulkRpmStrategy.value = 'tiered'
       bulkRpmStickyBuffer.value = null

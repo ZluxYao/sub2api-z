@@ -56,7 +56,7 @@ func customizeCompositeNoAccountResponse(c *gin.Context, apiKey *service.APIKey,
 	return classification
 }
 
-var selectionModelRateLimitedPattern = regexp.MustCompile(`(?:model_rate_limited|rate_limited)=(\d+)`)
+var selectionModelRateLimitedPattern = regexp.MustCompile(`(?:model_rate_limited|rate_limited|oauth_rpm_limited|oauth_session_limited)=(\d+)`)
 
 // classifySelectionFailureError preserves the scheduler's compact reason when
 // every model-capable account is temporarily rate limited.

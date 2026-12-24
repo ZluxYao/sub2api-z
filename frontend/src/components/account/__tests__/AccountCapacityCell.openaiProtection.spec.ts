@@ -44,7 +44,7 @@ function makeAccount(overrides: Partial<Account> = {}): Account {
     session_window_status: null,
     current_concurrency: 1,
     max_sessions: 2,
-    session_idle_timeout_minutes: 15,
+    session_idle_timeout_minutes: 5,
     active_sessions: 1,
     base_rpm: 35,
     current_rpm: 12,

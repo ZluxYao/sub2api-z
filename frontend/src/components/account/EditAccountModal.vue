@@ -3176,7 +3176,7 @@
             t('admin.accounts.openaiProtection.presetNotice', {
               tier: openAIProtectionTierLabel,
               sessions: openAIProtectionDefaults.maxSessions,
-              idle: 15,
+              idle: 5,
               rpm: openAIProtectionDefaults.baseRpm,
               soft: openAIProtectionDefaults.softRpm
             })
@@ -4541,7 +4541,7 @@ const autoPause7dDisabled = ref(false)
 // OpenAI OAuth 保号护栏（三态：preset=跟套餐自动预设 / manual=手动自定义 / disabled=显式写 0 关闭）
 const openAIProtectionMode = ref<'preset' | 'manual' | 'disabled'>('preset')
 const openAIMaxSessions = ref<number>(1)
-const openAISessionIdleMinutes = ref<number>(15)
+const openAISessionIdleMinutes = ref<number>(5)
 const openAIBaseRpm = ref<number>(20)
 
 const openAIProtectionTier = computed(() => {
@@ -4592,13 +4592,13 @@ const openAIProtectionEffectiveSummary = computed(() => {
   }
   if (openAIProtectionMode.value === 'manual') {
     return {
-      sessions: `${openAIMaxSessions.value || 1} (${openAISessionIdleMinutes.value || 15}m)`,
+      sessions: `${openAIMaxSessions.value || 1} (${openAISessionIdleMinutes.value || 5}m)`,
       rpm: `${openAIBaseRpm.value || 20} (80%=${openAIManualSoftRpmPreview.value})`
     }
   }
   const d = openAIProtectionDefaults.value
   return {
-    sessions: `${d.maxSessions} (15m)`,
+    sessions: `${d.maxSessions} (5m)`,
     rpm: `${d.baseRpm} (80%=${d.softRpm})`
   }
 })
@@ -4609,7 +4609,7 @@ const switchOpenAIProtectionToManual = () => {
       openAIMaxSessions.value = openAIProtectionDefaults.value.maxSessions
     }
     if (!openAISessionIdleMinutes.value || openAISessionIdleMinutes.value <= 0) {
-      openAISessionIdleMinutes.value = 15
+      openAISessionIdleMinutes.value = 5
     }
     if (!openAIBaseRpm.value || openAIBaseRpm.value <= 0) {
       openAIBaseRpm.value = openAIProtectionDefaults.value.baseRpm
@@ -4632,7 +4632,7 @@ const applyOpenAIProtectionPreset = (tier: 'plus' | 'team' | 'pro' | 'burst') =>
   const p = presets[tier]
   form.concurrency = p.concurrency
   openAIMaxSessions.value = p.maxSessions
-  openAISessionIdleMinutes.value = 15
+  openAISessionIdleMinutes.value = 5
   openAIBaseRpm.value = p.baseRpm
   openAIProtectionMode.value = 'manual'
 }
@@ -4641,7 +4641,7 @@ const resetOpenAIProtectionToAuto = () => {
   const d = openAIProtectionDefaults.value
   form.concurrency = d.concurrency
   openAIMaxSessions.value = d.maxSessions
-  openAISessionIdleMinutes.value = 15
+  openAISessionIdleMinutes.value = 5
   openAIBaseRpm.value = d.baseRpm
   openAIProtectionMode.value = 'preset'
 }
@@ -5333,7 +5333,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 		openAISessionIdleMinutes.value =
 			typeof extra?.session_idle_timeout_minutes === 'number' && extra.session_idle_timeout_minutes > 0
 				? extra.session_idle_timeout_minutes
-				: (newAccount.session_idle_timeout_minutes ?? 15)
+				: (newAccount.session_idle_timeout_minutes ?? 5)
 		if ((hasRawSessions && (rawSessions ?? 0) <= 0) || (hasRawRpm && (rawRpm ?? 0) <= 0)) {
 			openAIProtectionMode.value = 'disabled'
 			openAIMaxSessions.value = defSessions
@@ -7139,7 +7139,7 @@ const handleSubmit = async () => {
 		if ((props.account.type === 'oauth' || props.account.type === 'setup-token') && !isSparkShadow.value) {
 			if (openAIProtectionMode.value === 'manual') {
 				newExtra.max_sessions = Math.max(1, Math.round(openAIMaxSessions.value || 1))
-				newExtra.session_idle_timeout_minutes = Math.max(1, Math.round(openAISessionIdleMinutes.value || 15))
+				newExtra.session_idle_timeout_minutes = Math.max(1, Math.round(openAISessionIdleMinutes.value || 5))
 				newExtra.base_rpm = Math.max(1, Math.round(openAIBaseRpm.value || 20))
 			} else if (openAIProtectionMode.value === 'disabled') {
 				newExtra.max_sessions = 0

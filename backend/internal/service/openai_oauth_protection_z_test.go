@@ -11,13 +11,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
 type stubStrictRPMCache struct {
-	mu     sync.Mutex
-	counts map[int64]int
+	mu          sync.Mutex
+	counts      map[int64]int
+	getRPMCalls int
+	batchErr    error
 }
 
 func newStubStrictRPMCache() *stubStrictRPMCache {
@@ -27,12 +30,16 @@ func newStubStrictRPMCache() *stubStrictRPMCache {
 func (c *stubStrictRPMCache) GetRPM(_ context.Context, accountID int64) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.getRPMCalls++
 	return c.counts[accountID], nil
 }
 
 func (c *stubStrictRPMCache) GetRPMBatch(_ context.Context, accountIDs []int64) (map[int64]int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.batchErr != nil {
+		return nil, c.batchErr
+	}
 	out := make(map[int64]int, len(accountIDs))
 	for _, id := range accountIDs {
 		out[id] = c.counts[id]
@@ -59,12 +66,33 @@ func (c *stubStrictRPMCache) TryAcquireRPM(_ context.Context, accountID int64, l
 
 type stubSessionLimitCache struct {
 	SessionLimitCache
-	mu       sync.Mutex
-	sessions map[int64]map[string]time.Time
+	mu                   sync.Mutex
+	sessions             map[int64]map[string]time.Time
+	isSessionActiveCalls int
+	statusBatchCalls     int
+	statusBatchErr       error
+	lastIsActiveTimeout  time.Duration
 }
 
 func newStubSessionLimitCache() *stubSessionLimitCache {
 	return &stubSessionLimitCache{sessions: make(map[int64]map[string]time.Time)}
+}
+
+func (c *stubSessionLimitCache) activeSessionsLocked(accountID int64, idleTimeout time.Duration) map[string]time.Time {
+	m := c.sessions[accountID]
+	if m == nil {
+		return nil
+	}
+	if idleTimeout <= 0 {
+		return m
+	}
+	cutoff := time.Now().Add(-idleTimeout)
+	for sid, ts := range m {
+		if !ts.After(cutoff) {
+			delete(m, sid)
+		}
+	}
+	return m
 }
 
 func (c *stubSessionLimitCache) RegisterSession(_ context.Context, accountID int64, sessionUUID string, maxSessions int, _ time.Duration) (bool, error) {
@@ -123,14 +151,55 @@ func (c *stubSessionLimitCache) GetActiveSessionCountBatch(_ context.Context, ac
 }
 
 func (c *stubSessionLimitCache) IsSessionActive(_ context.Context, accountID int64, sessionUUID string) (bool, error) {
+	return c.IsSessionActiveWithTimeout(context.Background(), accountID, sessionUUID, 5*time.Minute)
+}
+
+func (c *stubSessionLimitCache) IsSessionActiveWithTimeout(_ context.Context, accountID int64, sessionUUID string, idleTimeout time.Duration) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	m := c.sessions[accountID]
+	c.isSessionActiveCalls++
+	c.lastIsActiveTimeout = idleTimeout
+	m := c.activeSessionsLocked(accountID, idleTimeout)
 	if m == nil {
 		return false, nil
 	}
 	_, ok := m[sessionUUID]
 	return ok, nil
+}
+
+func (c *stubSessionLimitCache) GetActiveSessionStatusBatch(_ context.Context, accountIDs []int64, idleTimeouts map[int64]time.Duration, sessionUUID string) (map[int64]int, map[int64]bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.statusBatchCalls++
+	if c.statusBatchErr != nil {
+		return nil, nil, c.statusBatchErr
+	}
+	counts := make(map[int64]int, len(accountIDs))
+	active := make(map[int64]bool, len(accountIDs))
+	for _, id := range accountIDs {
+		timeout := idleTimeouts[id]
+		m := c.activeSessionsLocked(id, timeout)
+		counts[id] = len(m)
+		if sessionUUID != "" && m != nil {
+			if _, ok := m[sessionUUID]; ok {
+				active[id] = true
+			}
+		}
+	}
+	return counts, active, nil
+}
+
+func (c *stubSessionLimitCache) TouchSession(_ context.Context, accountID int64, sessionUUID string, idleTimeout time.Duration) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m := c.activeSessionsLocked(accountID, idleTimeout)
+	if m == nil {
+		m = make(map[string]time.Time)
+		c.sessions[accountID] = m
+	}
+	_, existed := m[sessionUUID]
+	m[sessionUUID] = time.Now()
+	return !existed, nil
 }
 
 func (c *stubSessionLimitCache) SetSessionIdleTimeout(_ context.Context, _ int64, _ time.Duration) error {
@@ -150,7 +219,7 @@ func TestResolveOpenAIOAuthProtection_PresetsManualAndDisabled(t *testing.T) {
 	require.Equal(t, 3, proProt.RecommendedConcurrency)
 	require.Equal(t, 2, proProt.MaxSessions)
 	require.Equal(t, OpenAIOAuthProtectionSourcePreset, proProt.MaxSessionsSource)
-	require.Equal(t, 15, proProt.SessionIdleTimeoutMinutes)
+	require.Equal(t, 5, proProt.SessionIdleTimeoutMinutes)
 	require.Equal(t, 35, proProt.BaseRPM)
 	require.Equal(t, 28, proProt.RPMSoftLimit)
 	require.Equal(t, OpenAIOAuthProtectionSourcePreset, proProt.BaseRPMSource)
@@ -320,18 +389,130 @@ func TestOpenAIOAuthSessionLimit_SubagentSharesParentAndRollbackReleases(t *test
 	require.True(t, allowed)
 	require.False(t, newly)
 
-	// Second distinct session is rejected when full
+	// Second distinct session is marked soft-full by scheduler check, while TouchSession allows spillover registration
 	require.False(t, svc.isOpenAIOAuthSessionLimitAllowed(ctx, plusAcc, "sess-beta"))
 	allowed, newly = svc.RegisterOpenAIOAuthSession(ctx, plusAcc, "sess-beta")
-	require.False(t, allowed)
-	require.False(t, newly)
+	require.True(t, allowed)
+	require.True(t, newly)
 
-	// Rollback frees the slot for a new session
+	// Rollback frees the newly registered spillover session without touching sess-alpha
+	svc.UnregisterOpenAIOAuthSession(ctx, plusAcc, "sess-beta")
+	require.True(t, svc.isOpenAIOAuthSessionLimitAllowed(ctx, plusAcc, "sess-alpha"))
+	require.False(t, svc.isOpenAIOAuthSessionLimitAllowed(ctx, plusAcc, "sess-beta"))
+
+	// Unregistering sess-alpha makes the account clean again for sess-beta
 	svc.UnregisterOpenAIOAuthSession(ctx, plusAcc, "sess-alpha")
 	require.True(t, svc.isOpenAIOAuthSessionLimitAllowed(ctx, plusAcc, "sess-beta"))
 	allowed, newly = svc.RegisterOpenAIOAuthSession(ctx, plusAcc, "sess-beta")
 	require.True(t, allowed)
 	require.True(t, newly)
+}
+
+func TestOpenAIOAuthSession_CustomIdleTimeoutAndZeroSerialRedisCallsAfterPrefetch(t *testing.T) {
+	sessCache := newStubSessionLimitCache()
+	svc := &OpenAIGatewayService{}
+	svc.SetProtectionCaches(sessCache, nil)
+
+	acc1 := Account{
+		ID:          101,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Credentials: map[string]any{"plan_type": "plus"},
+		Extra:       map[string]any{"max_sessions": 1, "session_idle_timeout_minutes": 15},
+	}
+	acc2 := Account{
+		ID:          102,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Credentials: map[string]any{"plan_type": "plus"},
+		Extra:       map[string]any{"max_sessions": 1, "session_idle_timeout_minutes": 15},
+	}
+	// Put an 8-minute-old session on acc1: past 5m default, still active under acc1's 15m custom window!
+	sessCache.sessions[101] = map[string]time.Time{
+		"sess-old-sticky": time.Now().Add(-8 * time.Minute),
+	}
+
+	// Unprefetched Layer-1 check must honor 15m custom timeout (no 5m vs 15m self-lockout!)
+	require.True(t, svc.isOpenAIOAuthSessionLimitAllowed(context.Background(), &acc1, "sess-old-sticky"))
+	require.Equal(t, 15*time.Minute, sessCache.lastIsActiveTimeout)
+
+	// Prefetch once for both accounts: subsequent per-account checks MUST make ZERO extra IsSessionActive calls
+	beforeCalls := sessCache.isSessionActiveCalls
+	prefCtx := svc.withOpenAIOAuthProtectionPrefetch(context.Background(), []Account{acc1, acc2}, "sess-old-sticky")
+	require.Equal(t, 1, sessCache.statusBatchCalls)
+	require.True(t, svc.isOpenAIOAuthSessionLimitAllowed(prefCtx, &acc1, "sess-old-sticky"))
+	require.True(t, svc.isOpenAIOAuthSessionLimitAllowed(prefCtx, &acc2, "sess-old-sticky"))
+	require.Equal(t, beforeCalls, sessCache.isSessionActiveCalls, "prefetched checks must not issue per-account Redis calls")
+}
+
+func TestOpenAIOAuthScheduler_SoftSpilloverPrevents503WhenAllSessionsFullOrSoftRPM(t *testing.T) {
+	ctx := context.Background()
+	groupID := int64(77)
+	accounts := []Account{
+		{
+			ID:          7701,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 1,
+			Priority:    1,
+			Credentials: map[string]any{"plan_type": "plus"}, // max_sessions=1, base_rpm=20 (soft=16)
+		},
+		{
+			ID:          7702,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 1,
+			Priority:    1,
+			Credentials: map[string]any{"plan_type": "plus"},
+		},
+	}
+
+	cfg := &config.Config{}
+	cfg.Gateway.Scheduling.LoadBatchEnabled = true
+	sessCache := newStubSessionLimitCache()
+	rpmCache := newStubStrictRPMCache()
+	svc := &OpenAIGatewayService{
+		accountRepo:        schedulerTestOpenAIAccountRepo{accounts: accounts},
+		cache:              &schedulerTestGatewayCache{},
+		cfg:                cfg,
+		concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{}),
+	}
+	svc.SetProtectionCaches(sessCache, rpmCache)
+
+	// Case 1: acc 7701 has 1/1 active session, acc 7702 is clean (0/1) -> strictly picks 7702
+	_, _ = svc.RegisterOpenAIOAuthSession(ctx, &accounts[0], "sess-a")
+	sel, _, err := svc.SelectAccountWithScheduler(ctx, &groupID, "", "sess-new-1", "gpt-5.4", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.NotNil(t, sel)
+	require.Equal(t, int64(7702), sel.Account.ID)
+
+	// Case 2: ALL accounts are session-full (7701 has 2/1, 7702 has 1/1), concurrency idle -> MUST NOT 503!
+	// Smoothly spills over and prefers 7702 (fewer active sessions).
+	_, _ = svc.RegisterOpenAIOAuthSession(ctx, &accounts[0], "sess-b")
+	_, _ = svc.RegisterOpenAIOAuthSession(ctx, &accounts[1], "sess-c")
+	sel, _, err = svc.SelectAccountWithScheduler(ctx, &groupID, "", "sess-new-2", "gpt-5.4", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err, "full max_sessions pool must smoothly spill over instead of returning ErrNoAvailableAccounts/503")
+	require.NotNil(t, sel)
+	require.Equal(t, int64(7702), sel.Account.ID)
+
+	// Case 3: ALL accounts at 80% RPM soft watermark (16/20, below 20 hard cap) -> MUST NOT 503!
+	rpmCache.counts[7701] = 18
+	rpmCache.counts[7702] = 16
+	sel, _, err = svc.SelectAccountWithScheduler(ctx, &groupID, "", "sess-new-3", "gpt-5.4", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err, "soft RPM watermark must smoothly spill over instead of 503")
+	require.NotNil(t, sel)
+	require.Equal(t, int64(7702), sel.Account.ID)
+
+	// Case 4: ALL accounts at 100% hard RPM cap (20/20) -> hard blocked with oauth_rpm_limited reason
+	rpmCache.counts[7701] = 20
+	rpmCache.counts[7702] = 20
+	_, _, err = svc.SelectAccountWithScheduler(ctx, &groupID, "", "sess-new-4", "gpt-5.4", nil, OpenAIUpstreamTransportAny, false)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "oauth_rpm_limited=2")
 }
 
 func TestIsCodexSubagentRequest(t *testing.T) {
@@ -426,4 +607,216 @@ func TestOpenAIWSStateStore_AccountScopedTurnStateIsolation(t *testing.T) {
 	gotLegacy, okLegacy := store.GetSessionTurnState(1, "sess-1")
 	require.True(t, okLegacy)
 	require.Equal(t, "turn-state-acc-100", gotLegacy)
+}
+
+func TestOpenAIOAuthLegacyScheduler_ImmediateSoftSpilloverWhenCleanPoolBusyAndDeterministicOrder(t *testing.T) {
+	ctx := context.Background()
+	groupID := int64(88)
+	accounts := []Account{
+		{
+			ID:          8801,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 1,
+			Priority:    1,
+			Credentials: map[string]any{"plan_type": "plus"}, // clean: 0 sessions, busy 1/1
+		},
+		{
+			ID:          8802,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 1,
+			Priority:    1,
+			Credentials: map[string]any{"plan_type": "plus"}, // softSpillover: 2/1 sessions, idle 0/1
+		},
+		{
+			ID:          8803,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 1,
+			Priority:    1,
+			Credentials: map[string]any{"plan_type": "plus"}, // softSpillover: 1/1 session, idle 0/1
+		},
+	}
+
+	cfg := &config.Config{}
+	cfg.Gateway.Scheduling.LoadBatchEnabled = true
+	sessCache := newStubSessionLimitCache()
+	rpmCache := newStubStrictRPMCache()
+	concCache := schedulerTestConcurrencyCache{
+		loadMap: map[int64]*AccountLoadInfo{
+			8801: {AccountID: 8801, CurrentConcurrency: 1, LoadRate: 100},
+			8802: {AccountID: 8802, CurrentConcurrency: 0, LoadRate: 0},
+			8803: {AccountID: 8803, CurrentConcurrency: 0, LoadRate: 0},
+		},
+		acquireResults: map[int64]bool{
+			8801: false,
+			8802: true,
+			8803: true,
+		},
+	}
+	svc := &OpenAIGatewayService{
+		accountRepo:        schedulerTestOpenAIAccountRepo{accounts: accounts},
+		cache:              &schedulerTestGatewayCache{},
+		cfg:                cfg,
+		concurrencyService: NewConcurrencyService(concCache),
+	}
+	svc.SetProtectionCaches(sessCache, rpmCache)
+
+	// 8801 is clean (0 sessions) but full concurrency (1/1); 8802 has 2 sessions, 8803 has 1 session.
+	_, _ = svc.RegisterOpenAIOAuthSession(ctx, &accounts[1], "sess-x1")
+	_, _ = svc.RegisterOpenAIOAuthSession(ctx, &accounts[1], "sess-x2")
+	_, _ = svc.RegisterOpenAIOAuthSession(ctx, &accounts[2], "sess-y1")
+
+	// Default Legacy scheduler MUST immediately spill over to 8803 (NOT return WaitPlan on busy 8801),
+	// and across 25 runs with LastUsedAt==nil MUST deterministically pick 8803 (fewer sessions) over 8802.
+	for i := 0; i < 25; i++ {
+		sel, _, err := svc.SelectAccountWithScheduler(ctx, &groupID, "", "sess-new", "gpt-5.4", nil, OpenAIUpstreamTransportAny, false)
+		require.NoError(t, err)
+		require.NotNil(t, sel)
+		require.True(t, sel.Acquired, "must acquire idle softSpillover account immediately instead of blocking on WaitPlan")
+		require.Nil(t, sel.WaitPlan)
+		require.Equal(t, int64(8803), sel.Account.ID, "shuffle must preserve fewer active sessions ordering")
+	}
+
+	// Equal active sessions (1 each), lower RPM must deterministically win across 25 runs
+	_ = sessCache.UnregisterSession(ctx, 8802, "sess-x2")
+	rpmCache.counts[8802] = 17
+	rpmCache.counts[8803] = 10
+	for i := 0; i < 25; i++ {
+		sel, _, err := svc.SelectAccountWithScheduler(ctx, &groupID, "", "sess-new-rpm", "gpt-5.4", nil, OpenAIUpstreamTransportAny, false)
+		require.NoError(t, err)
+		require.NotNil(t, sel)
+		require.True(t, sel.Acquired)
+		require.Equal(t, int64(8803), sel.Account.ID, "shuffle must preserve lower RPM ordering")
+	}
+}
+
+func TestOpenAIOAuthPrefetchFailure_FailOpenWithoutSerialRedisStorm(t *testing.T) {
+	sessCache := newStubSessionLimitCache()
+	sessCache.statusBatchErr = errors.New("NOSCRIPT No matching script")
+	rpmCache := newStubStrictRPMCache()
+	rpmCache.batchErr = errors.New("redis timeout")
+
+	svc := &OpenAIGatewayService{}
+	svc.SetProtectionCaches(sessCache, rpmCache)
+
+	accounts := []Account{
+		{ID: 9901, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"plan_type": "plus"}},
+		{ID: 9902, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"plan_type": "plus"}},
+		{ID: 9903, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"plan_type": "plus"}},
+	}
+
+	prefCtx := svc.withOpenAIOAuthProtectionPrefetch(context.Background(), accounts, "sess-1")
+	for i := range accounts {
+		require.True(t, svc.isOpenAIOAuthSessionLimitAllowed(prefCtx, &accounts[i], "sess-1"))
+		ok, _ := svc.isOpenAIOAuthRPMSchedulable(prefCtx, &accounts[i], false)
+		require.True(t, ok)
+	}
+	require.Equal(t, 0, sessCache.isSessionActiveCalls, "failed session batch prefetch must fail-open with zero per-account Redis calls")
+	require.Equal(t, 0, rpmCache.getRPMCalls, "failed RPM batch prefetch must fail-open with zero per-account Redis calls")
+}
+
+func TestOpenAIOAuthSticky_ReturningSessionPreservedAndEncryptedReasoningSuppressesConcurrencyEscape(t *testing.T) {
+	ctx := context.Background()
+	groupID := int64(91)
+	accounts := []Account{
+		{
+			ID:          9101,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 1,
+			Priority:    1,
+			GroupIDs:    []int64{groupID},
+			Credentials: map[string]any{"plan_type": "plus"},
+		},
+		{
+			ID:          9102,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 1,
+			Priority:    1,
+			GroupIDs:    []int64{groupID},
+			Credentials: map[string]any{"plan_type": "plus"},
+		},
+	}
+
+	cfg := &config.Config{}
+	cfg.Gateway.Scheduling.LoadBatchEnabled = true
+	cfg.Gateway.Scheduling.StickySessionMaxWaiting = 3
+	cfg.Gateway.Scheduling.StickySessionWaitTimeout = 10 * time.Second
+	cfg.Gateway.OpenAIScheduler.StickyEscapeEnabled = true
+
+	gwCache := &schedulerTestGatewayCache{sessionBindings: map[string]int64{
+		"openai:sess-returning": 9101,
+	}}
+	sessCache := newStubSessionLimitCache()
+	rpmCache := newStubStrictRPMCache()
+
+	// 1) Returning sticky session whose 5m active window expired while another session spilled onto 9101:
+	//    must stay on idle sticky account 9101 instead of unnecessarily switching to 9102.
+	svcIdle := &OpenAIGatewayService{
+		accountRepo:        schedulerTestOpenAIAccountRepo{accounts: accounts},
+		cache:              gwCache,
+		cfg:                cfg,
+		concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{}),
+	}
+	svcIdle.SetProtectionCaches(sessCache, rpmCache)
+	_, _ = svcIdle.RegisterOpenAIOAuthSession(ctx, &accounts[0], "sess-other-spillover")
+
+	sel, _, err := svcIdle.SelectAccountWithScheduler(ctx, &groupID, "", "sess-returning", "gpt-5.4", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.NotNil(t, sel)
+	require.Equal(t, int64(9101), sel.Account.ID, "returning sticky session must stay on its own idle sticky account")
+
+	// 2) Advanced scheduler: sticky account 9101 is concurrency-full (1/1).
+	//    - Without encrypted_content: concurrency_full triggers sticky escape to idle 9102.
+	//    - With encrypted_content: concurrency_full escape is suppressed -> returns WaitPlan on 9101.
+	concBusy := schedulerTestConcurrencyCache{
+		loadMap: map[int64]*AccountLoadInfo{
+			9101: {AccountID: 9101, CurrentConcurrency: 1, LoadRate: 100},
+			9102: {AccountID: 9102, CurrentConcurrency: 0, LoadRate: 0},
+		},
+		acquireResults: map[int64]bool{
+			9101: false,
+			9102: true,
+		},
+	}
+	svcAdv := &OpenAIGatewayService{
+		accountRepo:        schedulerTestOpenAIAccountRepo{accounts: accounts},
+		cache:              gwCache,
+		cfg:                cfg,
+		concurrencyService: NewConcurrencyService(concBusy),
+	}
+	svcAdv.SetProtectionCaches(sessCache, rpmCache)
+	advScheduler := newDefaultOpenAIAccountScheduler(svcAdv, newOpenAIAccountRuntimeStats())
+
+	req := OpenAIAccountScheduleRequest{
+		GroupID:        &groupID,
+		Platform:       PlatformOpenAI,
+		SessionHash:    "sess-returning",
+		RequestedModel: "gpt-5.4",
+	}
+
+	selEscaped, _, err := advScheduler.Select(ctx, req)
+	require.NoError(t, err)
+	require.NotNil(t, selEscaped)
+	require.Equal(t, int64(9102), selEscaped.Account.ID, "without encrypted_content, busy sticky escapes to idle 9102")
+
+	selHeld, _, err := advScheduler.Select(WithOpenAIEncryptedReasoningContext(ctx, true), req)
+	require.NoError(t, err)
+	require.NotNil(t, selHeld)
+	require.Equal(t, int64(9101), selHeld.Account.ID, "with encrypted_content, busy sticky must hold WaitPlan on 9101 instead of immediate escape")
+	require.NotNil(t, selHeld.WaitPlan)
+	require.Equal(t, int64(9101), selHeld.WaitPlan.AccountID)
 }

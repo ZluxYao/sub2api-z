@@ -591,11 +591,9 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		clearBinding()
 		return nil, false, nil
 	}
-	// sub2api-z: OpenAI OAuth 保号铁闸——粘性命中仅在达到 100% RPM 硬停或活跃会话满员（新会话）时临时溢出到 Layer 2，不清除原有粘性绑定
+	// sub2api-z: OpenAI OAuth 保号铁闸——粘性命中仅在达到 100% RPM 硬停时临时溢出到 Layer 2，不清除原有粘性绑定；
+	// 已绑定老会话本身归属该粘性号，不再因 5m 会话窗过期后被软溢出占坑而误踢跨号。
 	if rpmOK, _ := s.service.isOpenAIOAuthRPMSchedulable(ctx, account, true); !rpmOK {
-		return nil, true, nil
-	}
-	if !s.service.isOpenAIOAuthSessionLimitAllowed(ctx, account, sessionHash) {
 		return nil, true, nil
 	}
 	escapeCfg := s.service.openAIStickyEscapeConfig()
@@ -627,7 +625,8 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	cfg := s.service.schedulingConfig()
 	// WaitPlan.MaxConcurrency 使用 Concurrency（非 EffectiveLoadFactor），因为 WaitPlan 控制的是 Redis 实际并发槽位等待。
 	if s.service.concurrencyService != nil {
-		if escapeCfg.enabled && !req.DisableStickyEscape && acquireErr == nil && result != nil && !result.Acquired {
+		// sub2api-z: 携带 encrypted_content 时同样抑制 concurrency_full 无等待立即逃逸，先走粘性短等避免无故切号失密文
+		if escapeCfg.enabled && !req.DisableStickyEscape && !openAIContextHasEncryptedReasoning(ctx) && acquireErr == nil && result != nil && !result.Acquired {
 			errorRate, ttft, _ := s.stats.snapshot(accountID)
 			slog.Info("sticky_escape_triggered",
 				"account_id", accountID,
@@ -1005,6 +1004,23 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 		}
 	}
 
+	hasSessionSample := false
+	minActiveSessions, maxActiveSessions := 0, 0
+	for i := range candidates {
+		sessCount := s.service.openAIOAuthActiveSessionCount(ctx, candidates[i].account)
+		if !hasSessionSample {
+			minActiveSessions, maxActiveSessions = sessCount, sessCount
+			hasSessionSample = true
+		} else {
+			if sessCount < minActiveSessions {
+				minActiveSessions = sessCount
+			}
+			if sessCount > maxActiveSessions {
+				maxActiveSessions = sessCount
+			}
+		}
+	}
+
 	for i := range candidates {
 		item := &candidates[i]
 		priorityFactor := 1.0
@@ -1017,6 +1033,12 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 			loadRate = rpmPct
 		}
 		loadFactor := 1 - clamp01(loadRate/100.0)
+		// sub2api-z: 活跃会话数在候选间有差异时，优先倾斜给活跃会话更少的账号（溢出期也能均匀分摊）
+		if hasSessionSample && maxActiveSessions > minActiveSessions {
+			sessCount := s.service.openAIOAuthActiveSessionCount(ctx, item.account)
+			sessPenalty := 0.25 * float64(sessCount-minActiveSessions) / float64(maxActiveSessions-minActiveSessions)
+			loadFactor = clamp01(loadFactor - sessPenalty)
+		}
 		queueFactor := 1 - clamp01(float64(item.loadInfo.WaitingCount)/float64(maxWaiting))
 		errorFactor := 1 - clamp01(item.errorRate)
 		ttftFactor := 0.5
@@ -1348,6 +1370,10 @@ func (s *defaultOpenAIAccountScheduler) tryFallbackToWeightedSticky(
 			isGrokModelQuotaBlocked(account.ID, upstreamModel, now) {
 			continue
 		}
+		// sub2api-z: 粘性加权回落同样遵守 100% RPM 硬上限，避免选出必超限账号浪费重试
+		if !s.service.isOpenAIOAuthRPMHardAllowed(ctx, account) {
+			continue
+		}
 		result, acquireErr := s.service.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
 		if acquireErr != nil {
 			return nil, acquireErr
@@ -1462,8 +1488,8 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 	if len(accounts) == 0 {
 		return nil, 0, 0, 0, noAvailableOpenAISelectionError(req.RequestedModel, false, openAISelectionFilterStats{}.summary(""))
 	}
-	// sub2api-z: 批量预取 OpenAI OAuth RPM 与活跃会话计数，供候选过滤与负载评分使用
-	ctx = s.service.withOpenAIOAuthProtectionPrefetch(ctx, accounts)
+	// sub2api-z: 单次 Redis Pipeline 批量预取 OpenAI OAuth RPM 与活跃会话计数/归属，消除 N+1 串行 RTT
+	ctx = s.service.withOpenAIOAuthProtectionPrefetch(ctx, accounts, req.SessionHash)
 	// Local free-tier soft gate on the Grok scheduling path only (not admin probe).
 	accounts = s.filterGrokFreeQuotaAccounts(ctx, accounts)
 	if len(accounts) == 0 {
@@ -1489,6 +1515,7 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 
 	filterStats := openAISelectionFilterStats{pool: len(accounts)}
 	filtered := make([]*Account, 0, len(accounts))
+	softSpillover := make([]*Account, 0)
 	loadReq := make([]AccountWithConcurrency, 0, len(accounts))
 	for i := range accounts {
 		account := &accounts[i]
@@ -1526,13 +1553,17 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 			filterStats.exclude("transport_incompatible")
 			continue
 		}
-		// sub2api-z: OpenAI OAuth 保号铁闸——80% RPM 软水线对非粘性新会话避让，100% 硬停；活跃会话满员时拒绝新会话
-		if rpmOK, _ := s.service.isOpenAIOAuthRPMSchedulable(ctx, account, false); !rpmOK {
+		// sub2api-z: OpenAI OAuth 保号铁闸
+		// - 100% RPM 硬上限：严格拦下不超发；
+		// - 80% RPM 软水线与活跃会话上限：优先隔离到清爽候选池；全池无清爽候选或清爽池无空闲并发槽时平滑溢出，绝不误报 503。
+		if !s.service.isOpenAIOAuthRPMHardAllowed(ctx, account) {
 			filterStats.exclude("oauth_rpm_limited")
 			continue
 		}
-		if !s.service.isOpenAIOAuthSessionLimitAllowed(ctx, account, req.SessionHash) {
-			filterStats.exclude("oauth_session_limited")
+		rpmSoftOK, _ := s.service.isOpenAIOAuthRPMSchedulable(ctx, account, false)
+		sessionSoftOK := s.service.isOpenAIOAuthSessionLimitAllowed(ctx, account, req.SessionHash)
+		if !rpmSoftOK || !sessionSoftOK {
+			softSpillover = append(softSpillover, account)
 			continue
 		}
 		filtered = append(filtered, account)
@@ -1540,6 +1571,15 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 			ID:             account.ID,
 			MaxConcurrency: account.EffectiveLoadFactor(),
 		})
+	}
+	if len(filtered) == 0 && len(softSpillover) > 0 {
+		slog.Debug("openai_oauth_protection_soft_spillover",
+			"pool", len(accounts),
+			"spillover_candidates", len(softSpillover),
+		)
+		filtered = softSpillover
+		softSpillover = nil
+		loadReq = buildOpenAIAccountLoadRequest(filtered)
 	}
 	if len(filtered) == 0 {
 		return nil, 0, 0, 0, noAvailableOpenAISelectionError(req.RequestedModel, false, filterStats.summary(""))
@@ -1550,6 +1590,39 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 		if batchLoad, loadErr := s.service.concurrencyService.GetAccountsLoadBatch(ctx, loadReq); loadErr == nil {
 			loadMap = batchLoad
 		}
+	}
+
+	trySoftSpilloverImmediate := func() (*AccountSelectionResult, int, int, float64, bool) {
+		if len(softSpillover) == 0 || budget.acquireExhausted() {
+			return nil, 0, 0, 0, false
+		}
+		spillLoadMap := map[int64]*AccountLoadInfo{}
+		if s.service.concurrencyService != nil {
+			if batchLoad, loadErr := s.service.concurrencyService.GetAccountsLoadBatch(ctx, buildOpenAIAccountLoadRequest(softSpillover)); loadErr == nil {
+				spillLoadMap = batchLoad
+			}
+		}
+		if req.SubscriptionPriority {
+			subSpill, regSpill := partitionOpenAIChatGPTSubscriptionAccounts(softSpillover)
+			if len(subSpill) > 0 {
+				spAttempt := s.trySelectByLoadBalancePool(ctx, req, subSpill, spillLoadMap, budget)
+				if spAttempt.err == nil && spAttempt.result != nil {
+					return spAttempt.result, spAttempt.candidateCount, spAttempt.topK, spAttempt.loadSkew, true
+				}
+			}
+			if len(regSpill) > 0 {
+				spAttempt := s.trySelectByLoadBalancePool(ctx, req, regSpill, spillLoadMap, budget)
+				if spAttempt.err == nil && spAttempt.result != nil {
+					return spAttempt.result, spAttempt.candidateCount, spAttempt.topK, spAttempt.loadSkew, true
+				}
+			}
+			return nil, 0, 0, 0, false
+		}
+		spAttempt := s.trySelectByLoadBalancePool(ctx, req, softSpillover, spillLoadMap, budget)
+		if spAttempt.err == nil && spAttempt.result != nil {
+			return spAttempt.result, spAttempt.candidateCount, spAttempt.topK, spAttempt.loadSkew, true
+		}
+		return nil, 0, 0, 0, false
 	}
 
 	if req.SubscriptionPriority {
@@ -1570,6 +1643,9 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 				if regularAttempt.result != nil {
 					return regularAttempt.result, regularAttempt.candidateCount, regularAttempt.topK, regularAttempt.loadSkew, nil
 				}
+				if spRes, spCand, spTopK, spSkew, ok := trySoftSpilloverImmediate(); ok {
+					return spRes, spCand, spTopK, spSkew, nil
+				}
 				var result *AccountSelectionResult
 				candidateCount, topK, loadSkew := regularAttempt.candidateCount, regularAttempt.topK, regularAttempt.loadSkew
 				fallbackErr := regularAttempt.err
@@ -1588,6 +1664,9 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 				}
 				return result, candidateCount, topK, loadSkew, fallbackErr
 			}
+			if spRes, spCand, spTopK, spSkew, ok := trySoftSpilloverImmediate(); ok {
+				return spRes, spCand, spTopK, spSkew, nil
+			}
 			return s.finishLoadBalanceSelectionFallback(ctx, req, attempt, budget, filterStats)
 		}
 	}
@@ -1598,6 +1677,9 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 	}
 	if attempt.result != nil {
 		return attempt.result, attempt.candidateCount, attempt.topK, attempt.loadSkew, nil
+	}
+	if spRes, spCand, spTopK, spSkew, ok := trySoftSpilloverImmediate(); ok {
+		return spRes, spCand, spTopK, spSkew, nil
 	}
 	return s.finishLoadBalanceSelectionFallback(ctx, req, attempt, budget, filterStats)
 }

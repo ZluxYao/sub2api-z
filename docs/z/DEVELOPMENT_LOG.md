@@ -4,6 +4,102 @@
 
 ---
 
+## 2026-12-24 · 问题排查：`v0.2.32-z.17` 号池仍有并发但 WebSocket `/v1/responses` 返回 `429`（`upstream_ws_failover_exhausted`）
+
+- **用户问题**：线上当前运行 `v0.2.32-z.17`，监控面板显示对应模型仍有剩余并发，但单条 WebSocket `/v1/responses` 请求返回 `429`（`code: upstream_ws_failover_exhausted`、`message: upstream rate limit exceeded, please retry later`，详情页「上游状态码」显示 `—`）。
+- **根因核对**（只读核查 `v0.2.32-z.17` 源码，未改业务代码）：
+  1. **不是本地并发不足，而是上游 OpenAI 返回了 429 后 WS failover 终止**：`upstream_ws_failover_exhausted` 唯一出口为 [openai_gateway_handler.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/openai_gateway_handler.go) 的 `closeOpenAIWSFailoverExhausted`，仅在 WS 握手拨号 HTTP 429 或帧内语义事件匹配 `isOpenAIWSRateLimitError`（`rate_limit_exceeded` / `usage_limit_reached` / `insufficient_quota`）构造 `UpstreamFailoverError{StatusCode: 429}` 后触发；该路径调用 `MarkOpsStreamFailure` 而未写 `SetOpsUpstreamError`，因此详情页「上游状态码」显示 `—`。
+  2. **仍有并发却未切到其他账号的三条触发路径**：
+     - ① **WS 长连接第 2 轮及以后（`turn > 1`）撞上游 429**：[openai_ws_forwarder_ingress.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_ws_forwarder_ingress.go) 在 `turn > 1` 的 `defer` 中强制将 `failoverErr` 包装为 `retryPayload = nil`（原生 WS 不在网关缓存完整对话用于跨号迁移），外层 `retrySafe == false` 直接调用 `closeOpenAIWSFailoverExhausted` 报 429 断开（`1013`）让客户端重连，**不尝试切号也不做同号重试**；
+     - ② **连续 3 个 OpenAI OAuth 账号撞上游 429 触发熔断**：[openai_account_runtime_block_fastpath.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_account_runtime_block_fastpath.go) 中 `ShouldStopOpenAIOAuth429Failover` 在 `failedSwitches >= openAIOAuth429MaxAccountAttempts`（`3`）时主动停止继续换号并报 `upstream_ws_failover_exhausted`（截图同时显示冷却号数量偏高，连续抽中 3 个限流号概率较大）；
+     - ③ **切号重选时无可用候选**：故障瞬间剩余可用号刚好被占满/冷却，或首包带 `previous_response_id` 触发严格续链亲和导致原号排除后 `SelectAccount` 无可切候选。
+- **改动**：仅补充本条排查记录，未修改任何代码、版本或构建产物。
+- **验证方法与结果**：结合 `v0.2.32-z.17` 源码核对与线上 `journalctl` 实测日志确认：**100% 命中路径 ①**——该连接为持续 `330s` 的多轮 WS 长连接（连续多轮 `stage: subsequent_turn`），在最后一轮发出后 `0.46s` 撞上游 429，无 `websocket_upstream_failover_switching` / `websocket_account_select_failed`，因 `turn > 1` 原生 WS 不允许中途跨号迁移而直接 `1013` 断连并记一条 `429 upstream_ws_failover_exhausted`。
+- **状态**：根因已通过线上日志 100% 实锤确认。
+
+---
+
+## 2026-12-24 · `v0.2.32-z.19` 发版前补丁：修复调度体检检出的 3 处 Bug 与 2 处粘性边界细节
+
+- **需求**：按调度体检结论，在 `v0.2.32-z.19` 推送发版前补齐默认 Legacy 调度器漏溢出、洗牌打乱排序、Redis `NOSCRIPT` 回退 N+1 及 2 处粘性边界细节。
+- **具体改动与涉及文件**：
+  1. **默认 Legacy 调度器清爽池满并发立即平滑溢出 + 保序洗牌**：[openai_gateway_scheduling.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_gateway_scheduling.go) 抽离 `tryAcquireImmediatePool`，当清爽池并发全满时立即尝试 `softSpillover` 空闲号（与高级调度器 `trySoftSpilloverImmediate` 对齐，避免有空闲号却落入 Layer 3 排队最多 30s）；新增 `shuffleOpenAIAccountsWithinSortGroups` 仅在 `(Priority, LoadRate, ActiveSessions, RPMUtil, LastUsedAt)` 全部相等时打乱，不再洗乱最少会话/最低 RPM 排序。
+  2. **Redis Pipeline `NOSCRIPT` 自动重载 + 预取失败零 N+1 兜底**：[session_limit_cache.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/session_limit_cache.go) 的 `GetActiveSessionCountBatch` 与 `GetActiveSessionStatusBatch` 遇 `NOSCRIPT` 时自动 `Load` Lua 脚本并重试一次，彻底失败时返回错误；[openai_oauth_protection_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_oauth_protection_z.go) 在 `GetRPMBatch` / `GetActiveSessionStatusBatch` 失败时写入失败哨兵并在本次选号中直接 fail-open（0 额外逐号 Redis 调用），防止 Redis 重启或抖动诱发 N+1 串行风暴。
+  3. **粘性边界细节硬化**：[openai_gateway_scheduling.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_gateway_scheduling.go) 与 [openai_account_scheduler.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_account_scheduler.go) Layer 1 粘性命中仅保留 100% RPM 硬停溢出，不再因 5m 会话窗过期后被软溢出占坑而误踢回流老会话；高级调度器 `concurrency_full` 粘性逃逸补充 `!openAIContextHasEncryptedReasoning(ctx)` 抑制（携带密文时走粘性短等而非立刻切号）；`tryFallbackToWeightedSticky` 补充 `isOpenAIOAuthRPMHardAllowed` 校验。
+  4. **新增回归测试**：[openai_oauth_protection_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_oauth_protection_z_test.go) 新增 `TestOpenAIOAuthLegacyScheduler_ImmediateSoftSpilloverWhenCleanPoolBusyAndDeterministicOrder`（25 轮确定性校验）、`TestOpenAIOAuthPrefetchFailure_FailOpenWithoutSerialRedisStorm` 与 `TestOpenAIOAuthSticky_ReturningSessionPreservedAndEncryptedReasoningSuppressesConcurrencyEscape`。
+- **验证方法与结果**（本机自动化测试、竞态检测、静态检查与嵌入编译）：
+  - `go test -v -race -tags=unit -count=1 ./internal/service -run "TestResolveOpenAIOAuthProtection|TestOpenAIOAuthRPM|TestOpenAIOAuthSession|TestOpenAIOAuthScheduler|TestOpenAIOAuthLegacyScheduler|TestOpenAIOAuthPrefetchFailure|TestOpenAIOAuthSticky|TestIsCodexSubagent|TestStripOpenAIEncrypted|TestOpenAICodexTurnStateSeed|TestOpenAIWSStateStore|TestOpenAIAccountScheduler"`：**全部通过（`7.244s`）**；
+  - `go test -race -tags=unit -count=1 ./internal/handler -run "TestClassifySelectionFailureError|TestAcquireAccountSlotForWSWithWait"`：**全部通过（`3.165s`）**；
+  - `go vet ./...`：**通过（0 警告）**；
+  - `go build -tags embed -o /dev/null ./cmd/server`：**通过**；
+  - **未验证项（如实记录）**：未在真实 Redis 实例上人工执行 `SCRIPT FLUSH` 实机压测，也未实机部署上线，待推送发版 `v0.2.32-z.19` 后在线上观察确认。
+- **状态**：已提交并推送发版 `v0.2.32-z.19`。
+
+---
+
+## 2026-12-24 · 调度源码体检与六方横向对比咨询（`sub2api-z v0.2.32-z.19` vs 官方 / `zuchengchen` / `ranxi2001` / `vm2api` / `rust-g` & `codex-proxy-rs`）
+
+- **问题与需求**：全面检查当前 `sub2api-z`（`v0.2.32-z.19`）OpenAI/Codex 调度实现是否存在逻辑漏洞，并与官方 `sub2api`（`v0.2.32`）、`sub2api-zuchengchen`（`41863ade5`）、`sub2api-ranxi2001`、`vm2api`（及 `rust-g` / `codex-proxy-rs`）进行全维度对比。
+- **核对范围**（纯只读源码静态核查）：
+  - `sub2api-z`：[openai_account_scheduler.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_account_scheduler.go)、[openai_gateway_scheduling.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_gateway_scheduling.go)、[openai_oauth_protection_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_oauth_protection_z.go)、[openai_sticky_compat.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_sticky_compat.go)、[gateway_scheduling.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/gateway_scheduling.go)、[openai_gateway_handler.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/openai_gateway_handler.go)、[gateway_helper.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/gateway_helper.go)、[rpm_cache.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/rpm_cache.go)、[session_limit_cache.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/session_limit_cache.go)；
+  - `sub2api-zuchengchen`：`openai_account_scheduler.go`、`openai_near_limit_{runtime,select}.go`、`openai_gateway_scheduling.go`、`gateway_helper.go`、`openai_overload_fairness.go`、`openai_recovery_budget.go`、`ratelimit_openai_429.go`、`openai_429_recovery_probe.go`、`openai_ws_edge_backoff.go`、`openai_ws_delta_chain.go`、`account_health.go`；
+  - `sub2api-ranxi2001`：`openai_account_scheduler.go`、`priority_scheduling*.go`、`openai_rpm.go`、`openai_sticky_compat.go`（Redis CAS）、`openai_strict_session_affinity.go`、`scheduler_effort_feedback.go`、`upstream_cost_scheduling.go`、`group_subagent_policy.go`、`openai_disable_scheduling_429.go`、`regional_scheduler_*.go`、`openai_ws_forwarder_ingress.go`；
+  - `vm2api`：`session_gate.rs`、`engine/{acquire,reserve,sticky,queue_handoff,lease_lifecycle}.rs`、`tier_rank.rs`、`pool_queue.rs`、`health.rs`、`transient_ban.rs`、`attempt_prep.rs`、`ws_session.rs`；
+  - `codex-proxy-rs`（单号直连无多号调度）与 `rust-g`（`v0.2.30` TLS 桥接包 + 403/代理补丁，无独立调度引擎）。
+- **体检发现（`v0.2.32-z.19` 待修 4 处细节，建议发版前优先补齐第 1~2 项）**：
+  1. **高优 · 默认 Legacy 调度器漏掉「清爽池满并发 → 平滑溢出 `softSpillover`」**：[openai_gateway_scheduling.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_gateway_scheduling.go#L1454-L1626) 仅在 `len(candidates) == 0` 时启用 `softSpillover`；当清爽池有 1+ 个账号但并发均满、而 `softSpillover` 池有大量空闲账号时，默认调度器（`openai_advanced_scheduler_enabled=false`）不会像高级调度器 `trySoftSpilloverImmediate()` 那样立即溢出，而是直接进入 Layer 3 排队最多 30s；
+  2. **中优 · Legacy 调度器 `shuffleWithinSortGroups` 未包含活跃会话/RPM 维度**：[openai_gateway_scheduling.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_gateway_scheduling.go#L1523) 调用的 `sameAccountWithLoadGroup` 仅比较 `Priority` / `LoadRate` / `LastUsedAt`，在多号 `LastUsedAt == nil` 或同秒更新时会打乱 `sessA < sessB` 与 `rpmA < rpmB` 排序；
+  3. **中优 · 高级调度器 `concurrency_full` 粘性逃逸未受 `encrypted_content` 抑制**：[openai_account_scheduler.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_account_scheduler.go#L630-L639) 仅在质量/TTFT 逃逸检查了 `!openAIContextHasEncryptedReasoning(ctx)`，并发满槽仍会立刻触发无等待逃逸；另 `attemptPreviousResponseLayer` / `tryFallbackToWeightedSticky` 未前置拦截 100% RPM 硬顶；
+  4. **中低优 · Layer 1 粘性 5m 会话窗过期 + 软溢出占坑可能误踢回流老会话**：粘性 TTL 1h 而活跃会话窗 5m，老会话停顿 >5m 后回流若被软溢出占坑，即使原粘性账号空闲也可能被挤走触发无谓跨号。
+- **改动**：仅补充本条咨询体检日志并同步登记至 [TASKS.md](TASKS.md)，未改动任何业务代码、版本或构建产物。
+- **验证方法与结果**：纯源码静态核查，未运行测试或编译。
+- **状态**：咨询完成，待用户确认是否在 `v0.2.32-z.19` 推送前顺手修复上述调度细节。
+
+---
+
+## 2026-12-24 · `v0.2.32-z.19` 紧急修复 `z.18` 全池 503 与选号 N+1 Redis 风暴 + 保号控制同步进「账号检测」主控面板
+
+- **问题与需求**：
+  1. **生产事故排查（`v0.2.32-z.18`）**：升级后 2 分钟内全池 OpenAI 请求连续报错 `503`（`账号 = -`、`耗时 = -`），同时「账号检测」并发不显示/掉零。源码定位 3 个叠加根因：
+     - ① 默认按 `max_sessions = 1`（Plus）/ `2`（Pro/Team）+ **15 分钟**空闲窗在选号阶段做**硬过滤**，短请求结束后虽并发归 `0/1` 却占坑 15 分钟，全池满坑后被 `oauth_session_limited` 100% 剔除，且 `classifySelectionFailureError` 未识别该 reason，全部对外报 `503`；
+     - ② [session_limit_cache.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/session_limit_cache.go) 的 `IsSessionActive` 写死默认 5 分钟，与 `GetActiveSessionCountBatch` 的 15 分钟错位，导致老会话在 5~15 分钟内自锁；
+     - ③ [openai_oauth_protection_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_oauth_protection_z.go) 的 `isOpenAIOAuthSessionLimitAllowed` 在选号循环中未先看预取计数就直接逐号串行调用 Redis `IsSessionActive`（108 个账号每次选号串行打 100+ 次 Redis Lua，拖垮选号与「账号检测」并发轮询）。
+  2. **主控面板需求**：用户日常以内置「账号检测」（`/account-monitor/`）为主控面板，要求将 OpenAI OAuth 保号/速刷实时徽章、单账号三态保号护栏与批量保号/速刷预设完整同步进「账号检测」控制面板。
+- **具体改动与涉及文件**：
+  1. **消除 N+1 串行 Redis 与 5m/15m 窗口错位**：
+     - [session_limit_cache.go (service)](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/session_limit_cache.go) & [session_limit_cache.go (repository)](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/session_limit_cache.go)：新增可选扩展接口 `OpenAISessionActivityCache`（`IsSessionActiveWithTimeout`、`GetActiveSessionStatusBatch`、`TouchSession`），用单次 Redis Pipeline（`getActiveSessionStatusScript`）一次返回全部候选账号的活跃会话数与当前 `sessionHash` 归属状态，并严格按各账号真实 `idleTimeout` 判断，彻底消除 N+1 串行 RTT 与窗口错位。
+  2. **会话上限与 80% RPM 软水线改为「软隔离优先 + 自动平滑溢出」，绝不触发 503**：
+     - [openai_oauth_protection_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_oauth_protection_z.go)：默认空闲窗口由 `15m` 调为 `5m`；`withOpenAIOAuthProtectionPrefetch` 单次 Pipeline 同时预取计数与当前会话归属；`isOpenAIOAuthSessionLimitAllowed` 优先消费预取结果（0 额外 Redis 调用）；`RegisterOpenAIOAuthSession` 改走 `TouchSession` 原子登记/续期，不再因软溢出拒绝已选账号；新增 `isOpenAIOAuthRPMHardAllowed` 与 `openAIOAuthActiveSessionCount`。
+     - [openai_account_scheduler.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_account_scheduler.go) & [openai_gateway_scheduling.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_gateway_scheduling.go)：选号拆分为「清爽主候选池（未达 `max_sessions` 且 `< 80%` RPM）」与「软溢出候选池（仍低于 `100%` RPM 硬顶）」；平时严格隔离，当清爽池为空或全部占满并发时自动平滑溢出到活跃会话最少、RPM 最低的空闲账号，仅 `100%` BaseRPM 硬顶执行硬拦截。
+     - [no_account_error.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/no_account_error.go)：`classifySelectionFailureError` 补充识别 `oauth_rpm_limited` / `oauth_session_limited`，全池真触达 100% RPM 硬顶时明确返回 `429 rate_limit_error` 而非误导性 `503`。
+  3. **内置「账号检测」(`/account-monitor/`) 主控面板与原版前端对齐**：
+     - [standalone.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/standalone.js)、[index.html](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/index.html)、[styles.css](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/styles.css)、[app.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/app.js)、[plan-models.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/plan-models.js)：主表「账号状态」列实时渲染 `并发`（超推荐提醒）、`会话 [A|M]`、`RPM [A|M]`、`⚡ 速刷·不限` 徽章（复用 5s 轮询零额外请求），并在并发同步失败时在提示中透出具体错误原因；单账号设置弹窗新增 `#account-protection-section` 三态保号护栏与 5 枚一键预设；「检测设置 → 批量设置」新增批量保号/速刷弹窗；默认空闲窗文案与值同步为 `5m` 并注明软隔离平滑溢出语义。
+     - [AccountCapacityCell.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/components/account/AccountCapacityCell.vue)、[EditAccountModal.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/components/account/EditAccountModal.vue)、[BulkEditAccountModal.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/components/account/BulkEditAccountModal.vue)、[AccountCapacityCell.openaiProtection.spec.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/components/account/__tests__/AccountCapacityCell.openaiProtection.spec.ts)：同步默认空闲窗 `5m` 并重编 `backend/internal/web/dist`。
+  4. **回归测试与版本**：
+     - [openai_oauth_protection_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_oauth_protection_z_test.go)：新增 `TestOpenAIOAuthSession_CustomIdleTimeoutAndZeroSerialRedisCallsAfterPrefetch`（验证 15m 自定义窗口不自锁 + 预取后零逐号 Redis 调用）与 `TestOpenAIOAuthScheduler_SoftSpilloverPrevents503WhenAllSessionsFullOrSoftRPM`（验证清爽隔离、全池满会话平滑溢出最少会话号、全池 80% 软 RPM 平滑溢出、100% 硬 RPM 拦截）。
+     - [no_account_error_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/no_account_error_test.go)：新增 `TestClassifySelectionFailureError_OpenAIOAuthProtectionLimitsUpgradeTo429`。
+     - 同步更新 [VERSION](file:///Users/zlux/subPlugin/sub2api-z/backend/cmd/server/VERSION) 为 `0.2.32-z.19` 及 [PROJECT.md](file:///Users/zlux/subPlugin/sub2api-z/docs/z/PROJECT.md)、[TASKS.md](file:///Users/zlux/subPlugin/sub2api-z/docs/z/TASKS.md)。
+- **验证方法与结果**：
+  - `node --check` 校验 `standalone.js`、`app.js`、`plan-models.js`：**全部 0 语法错误**；
+  - `go test -v -race -tags=unit -count=1 ./internal/service -run "TestResolveOpenAIOAuthProtection|TestOpenAIOAuthRPM|TestOpenAIOAuthSession|TestOpenAIOAuthScheduler|TestIsCodexSubagent|TestStripOpenAIEncrypted|TestOpenAICodexTurnStateSeed|TestOpenAIWSStateStore"`：**全部通过（`7.128s`）**；
+  - `go test -v -race -tags=unit -count=1 ./internal/handler -run "TestClassifySelectionFailureError|TestAcquireAccountSlotForWSWithWait"`：**全部通过**；
+  - `go test -race -tags=unit -count=1 ./internal/handler/dto ./internal/builtinmonitor/...`：**全部通过（`builtinmonitor 1.537s`）**；
+  - `pnpm run check:i18n && pnpm run build && pnpm exec vitest run src/components/account/__tests__/AccountCapacityCell.openaiProtection.spec.ts`：**通过（`3/3` i18n，`vue-tsc -b` + `vite build` 成功，`3/3` Vitest 通过）**；
+  - `go vet ./...`：**通过（0 警告）**；`go test -tags=unit ./cmd/server -run TestProvide`：**通过（`0.855s`）**；`go build -tags embed -o /dev/null ./cmd/server`：**通过**；
+  - **未验证项（如实说明）**：本次未在本地启动真实 Redis/PostgreSQL 实机压测，也未在本机浏览器打开 `/account-monitor/` 点击弹窗验证宽窄屏排版，待升级 `v0.2.32-z.19` 后在线上观察确认。
+- **状态**：已完成修复与全量本地验证，待提交并推送 `v0.2.32-z.19`。
+
+---
+
+## 2026-12-24 · 文档补记：登记线上安装与升级方式（`/opt/sub2api` + `systemd` + 1Panel OpenResty）
+
+- **需求**：用户要求找回并持久化记录其线上 `sub2api-z` 部署与升级方式，方便后续直接给出精准升级命令。
+- **改动**：查验历史记录（`2026-12-23` 迁移日志、[sub2api.service](file:///Users/zlux/subPlugin/sub2api-z/deploy/sub2api.service) 与 [.goreleaser.yaml](file:///Users/zlux/subPlugin/sub2api-z/.goreleaser.yaml)）后，在 [PROJECT.md](file:///Users/zlux/subPlugin/sub2api-z/docs/z/PROJECT.md) 新增第 5 节「线上部署与常规升级方式」，登记 `/opt/sub2api/sub2api`（`sub2api:sub2api`）+ `systemd` + 1Panel OpenResty 标准带备份/校验升级与一键回滚命令。
+- **验证方法与结果**：纯文档更新，已核对 Release 归档命名模板与 `sub2api.service` 路径/属主；未改版本与构建产物。
+- **状态**：已完成（本地文档待随下次提交或在需要时同步）。
+
+---
+
 ## 2026-12-24 · `v0.2.32-z.18`（Z-09）OpenAI OAuth 保号铁闸、WS 韧性、跨号净化与管理端可视化参数对比
 
 - **需求**：针对高并发/高频工具循环导致 OpenAI OAuth 订阅号（Plus/Team/Pro）被封禁或降智的风险，落地开箱即用的套餐保号阈值铁闸，同时补齐 WS 短等槽、跨号协议净化、分组禁子代理开关，并将关键保号参数透明展示在管理端列表与编辑弹窗中便于横向比对与一键套用。

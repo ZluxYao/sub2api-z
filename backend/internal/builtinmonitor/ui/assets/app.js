@@ -127,9 +127,9 @@
       changed = JSON.stringify(stopped) !== JSON.stringify(conc.stopped) || JSON.stringify(apikeyAccounts) !== JSON.stringify(conc.apikeyAccounts);
       conc.stopped = stopped;
       conc.apikeyAccounts = apikeyAccounts;
-      conc.defaults = r.quota_defaults || null; conc.at = r.at || new Date().toISOString(); conc.error = false;
+      conc.defaults = r.quota_defaults || null; conc.at = r.at || new Date().toISOString(); conc.error = false; conc.errorMsg = "";
     }
-    catch { conc.error = true; /* Keep the last values, visibly marked as stale. */ }
+    catch (err) { conc.error = true; conc.errorMsg = err?.message || String(err || ""); /* Keep the last values, visibly marked as stale. */ }
     finally {
       conc.pending = false; conc.next = Date.now() + 4000;
       if (state.alive && changed) updateDirectory();
@@ -138,12 +138,48 @@
       else if (state.alive) updateConcurrency();
     }
   }
+  const protTierName = tier => tier === "pro" ? "Pro" : tier === "team" ? "Team" : tier === "free" ? "Free" : "Plus";
+  const protDefaultsForTier = tier => tier === "pro" ? {concurrency:3, max_sessions:2, base_rpm:35, soft_rpm:28}
+    : tier === "team" ? {concurrency:2, max_sessions:2, base_rpm:25, soft_rpm:20}
+    : {concurrency:1, max_sessions:1, base_rpm:20, soft_rpm:16};
+  const protSoftRpm = base => base <= 0 ? 0 : base === 1 ? 1 : Math.max(1, Math.min(base - 1, Math.ceil(base * 0.8)));
+  const protSourceLabel = (src, tier) => src === "manual" ? "手动设置" : src === "disabled" ? "已关闭" : src === "burst" ? "速刷免限（并发 ≥ 20）" : `${protTierName(tier)} 套餐预设`;
+  const isProtBurst = p => !!p && !p.max_sessions && !p.base_rpm && (["burst", "disabled"].includes(p.max_sessions_source) || ["burst", "disabled"].includes(p.base_rpm_source));
   function paintConcurrency(el) {
     const v = loadOf(el.dataset.concId);
     el.hidden = !v; if (!v) return;
-    el.textContent = `并发 ${v.current}/${v.max}`;
-    el.dataset.tone = v.max && v.current >= v.max ? "full" : v.current > 0 ? "busy" : "";
-    el.title = `正在占用 ${v.current} 个并发槽位，上限 ${v.max}（与原版账号管理一致）\n更新于 ${time(conc.at)}`;
+    const p = v.protection, rec = p?.recommended_concurrency || 0;
+    const over = !!p && !isProtBurst(p) && rec > 0 && v.max > rec;
+    el.textContent = over ? `并发 ${v.current}/${v.max} (>${rec})` : `并发 ${v.current}/${v.max}`;
+    el.dataset.tone = v.max && v.current >= v.max ? "full" : v.current > 0 ? "busy" : over ? "over" : "";
+    const recNote = p ? (isProtBurst(p) ? `\n速刷放开模式（并发上限 ${v.max}，不限会话与 RPM）` : `\n套餐 ${protTierName(p.plan_tier)} 推荐并发 ${rec}${over ? "（当前高于推荐值，高并发可能增加风控风险）" : ""}`) : "";
+    el.title = `正在占用 ${v.current} 个并发槽位，上限 ${v.max}（与原版账号管理一致）${recNote}\n更新于 ${time(conc.at)}`;
+  }
+  function paintProtection(el) {
+    const v = loadOf(el.dataset.protId), p = v?.protection;
+    el.replaceChildren();
+    if (!p) { el.hidden = true; return; }
+    el.hidden = false;
+    if (isProtBurst(p)) {
+      const tag = node("span", "⚡ 速刷·不限", "prot-badge");
+      tag.dataset.tone = "burst";
+      tag.title = `速刷放开模式：不限制活跃会话数与本地 RPM（${protSourceLabel(p.max_sessions_source || p.base_rpm_source, p.plan_tier)}）\n适合 30 分钟窗口全速刷完，如需限流请在账号设置中切换模式`;
+      el.append(tag);
+      return;
+    }
+    if (p.max_sessions > 0) {
+      const tag = node("span", `会话 ${p.active_sessions}/${p.max_sessions} ${p.max_sessions_source === "manual" ? "[M]" : "[A]"}`, "prot-badge");
+      tag.dataset.tone = p.active_sessions >= p.max_sessions ? "full" : p.active_sessions >= p.max_sessions * 0.8 ? "warn" : "";
+      tag.title = `活跃会话 ${p.active_sessions}/${p.max_sessions}（空闲窗口 ${p.session_idle_timeout_minutes || 5} 分钟 · 来源：${protSourceLabel(p.max_sessions_source, p.plan_tier)}）\n同会话及其 Codex 子代理共享 1 个会话槽位；满员时优先分流其他账号，全池满自动平滑溢出（不报 503）`;
+      el.append(tag);
+    }
+    if (p.base_rpm > 0) {
+      const soft = p.rpm_soft_limit > 0 ? p.rpm_soft_limit : protSoftRpm(p.base_rpm);
+      const tag = node("span", `RPM ${p.current_rpm}/${p.base_rpm} ${p.base_rpm_source === "manual" ? "[M]" : "[A]"}`, "prot-badge");
+      tag.dataset.tone = p.current_rpm >= p.base_rpm ? "full" : p.current_rpm >= soft ? "soft" : p.current_rpm >= p.base_rpm * 0.6 ? "warn" : "";
+      tag.title = `本地严格 RPM ${p.current_rpm}/${p.base_rpm}（80% 软水线 ${soft} 优先避让新会话 · 100% 硬停 ${p.base_rpm} 本地切号防超发 · 来源：${protSourceLabel(p.base_rpm_source, p.plan_tier)}）`;
+      el.append(tag);
+    }
   }
   // Inline priority, same interaction as the original account list: −/+ on hover,
   // click the number to type; consecutive steps are merged into one save.
@@ -240,7 +276,7 @@
     // The header summary must never stop the concurrency display.
     try { updateQuotaStats(); } catch (error) { $("quota-stats").hidden = true; console.error(error); }
     usage.paint?.();
-    document.querySelectorAll("[data-conc-id]").forEach(paintConcurrency); document.querySelectorAll("[data-prio-id]").forEach(paintPriority);
+    document.querySelectorAll("[data-conc-id]").forEach(paintConcurrency); document.querySelectorAll("[data-prot-id]").forEach(paintProtection); document.querySelectorAll("[data-prio-id]").forEach(paintPriority);
     const summary = $("concurrency-summary"), total = $("concurrency-total"), note = $("concurrency-note");
     summary.hidden = !bridge.accounts;
     if (summary.hidden) return;
@@ -262,7 +298,7 @@
     total.dataset.tone = "";
     if (!conc.at) {
       total.textContent = conc.error ? "读取失败" : "读取中…";
-      total.title = "点击刷新检测状态可重试";
+      total.title = conc.error && conc.errorMsg ? `读取失败：${conc.errorMsg}（点击刷新重试）` : "点击刷新检测状态可重试";
       note.textContent = conc.error ? "请刷新重试" : "";
       return;
     }
@@ -286,7 +322,7 @@
     total.title = "";
     conc.modelRows = values; conc.modelScope = `${scope} · ${onlyAvailable ? "可用并发" : "总并发"}`;
     if (previewAnchor === total) paintModelPreview();
-    note.title = conc.error ? `读取失败，以上为 ${time(conc.at)} 的数据；点击刷新重试。` : unknown ? "系统默认额度阈值读取失败，无法确认继承默认值的账号是否可用；可切到总并发查看总容量，或点击刷新重试。" : "不可用账号已从可用并发的占用和容量中一并排除；总并发包含这些账号。额度阈值检查同时包含 5h 与周额度。";
+    note.title = conc.error ? `读取失败${conc.errorMsg ? `（${conc.errorMsg}）` : ""}，以上为 ${time(conc.at)} 的数据；点击刷新重试。` : unknown ? "系统默认额度阈值读取失败，无法确认继承默认值的账号是否可用；可切到总并发查看总容量，或点击刷新重试。" : "不可用账号已从可用并发的占用和容量中一并排除；总并发包含这些账号。额度阈值检查同时包含 5h 与周额度。";
   }
 
   function updatePlan(el) {
@@ -964,7 +1000,9 @@
           cell.append(node("div", known ? (account.schedule_enabled ? (status ? "接客中" : "调度开启") : (status ? "已停调" : "手动暂停")) : "状态待同步", "meta"));
           if (account.schedule_enabled && !account.schedulable) cell.append(node("div", account.pending_schedule ? "可用性同步中" : "暂不可调度", "meta"));
         }
-        const load = node("span", undefined, "conc-badge"); load.dataset.concId = String(account.id); paintConcurrency(load); cell.append(load, priorityCell(account.id));
+        const load = node("span", undefined, "conc-badge"); load.dataset.concId = String(account.id); paintConcurrency(load);
+        const prot = node("div", undefined, "prot-badges"); prot.dataset.protId = String(account.id); paintProtection(prot);
+        cell.append(load, prot, priorityCell(account.id));
       } else if (!account.held) cell.append(badge(account.schedulable ? "正常" : "不可调度", account.schedulable ? "green" : ""));
       row.append(cell);
       const groups = node("td");
@@ -1616,6 +1654,7 @@
     for(const id of ["account-reauth","reauth-submit","reauth-copy","reauth-open"])$(id).disabled=locked||!panel?.editable;
     $("account-proxy").disabled=locked||!panel?.editable||!panel?.proxiesReady;
     for(const id of ["account-concurrency","account-load-factor","account-priority","account-rate"])$(id).disabled=locked||!panel?.editable||!panel?.sched;
+    if($("account-protection-section"))$("account-protection-section").inert=locked||!panel?.editable||!panel?.protection;
     for(const id of ["account-connection","account-iq"])$(id).disabled=locked||!bridge.manual||panel.account.outside;
     for(const id of ["close-account","cancel-account","done-account"])$(id).disabled=state.busy||(id==="done-account"&&locked);
   }
@@ -1694,6 +1733,71 @@
     $("account-error").textContent = error ? message : "";
     $("account-message").hidden = error || !message;
     $("account-message").textContent = error ? "" : message;
+  }
+  function paintProtectionPanel(panel) {
+    const sec = $("account-protection-section");
+    if (!sec) return;
+    const p = panel?.protection;
+    sec.hidden = !p;
+    if (!p) return;
+    const mode = panel.protMode || p.mode || "preset";
+    const concVal = Number($("account-concurrency").value) || panel.sched?.concurrency || 1;
+    const d = protDefaultsForTier(p.plan_tier);
+    const sessions = Number($("account-prot-sessions").value) || d.max_sessions;
+    const idle = Number($("account-prot-idle").value) || 5;
+    const rpm = Number($("account-prot-rpm").value) || d.base_rpm;
+    const soft = protSoftRpm(rpm);
+    for (const m of ["preset", "manual", "disabled"]) {
+      $("account-prot-mode-" + m)?.setAttribute("aria-pressed", String(mode === m));
+    }
+    $("account-prot-manual").hidden = mode !== "manual";
+    const summaryText = mode === "disabled"
+      ? `套餐 ${protTierName(p.plan_tier)} · 推荐并发 ${d.concurrency} · 生效模式：已显式关闭（不限活跃会话与 RPM，适合速刷）`
+      : mode === "manual"
+        ? `套餐 ${protTierName(p.plan_tier)} · 推荐并发 ${d.concurrency} · 手动设置：活跃会话 ${sessions}（${idle}m 软隔离）· RPM ${rpm}（80% 软水线 ${soft}）`
+        : concVal >= 20
+          ? `套餐 ${protTierName(p.plan_tier)} · 当前并发 ${concVal} ≥ 20 · 自动速刷免限（不限活跃会话与 RPM）`
+          : `套餐 ${protTierName(p.plan_tier)} · 推荐并发 ${d.concurrency} · 套餐预设：活跃会话 ${d.max_sessions}（5m 软隔离）· RPM ${d.base_rpm}（80% 软水线 ${d.soft_rpm}）`;
+    $("account-prot-summary").textContent = summaryText;
+    $("account-prot-hint").textContent = mode === "disabled"
+      ? "保存时写入 0 覆盖套餐自动预设，完全放开活跃会话与本地 RPM（适合 30 分钟速刷窗口）。"
+      : mode === "manual"
+        ? `活跃会话满员与 80% 软水线（${soft} RPM）优先分流其他清爽账号，全池满自动平滑溢出不报 503；100% 硬停 ${rpm} RPM 本地切号防超发。随「保存并完成」写入原版账号。`
+        : concVal >= 20
+          ? "当前并发 ≥ 20，未手动设限时后端自动进入速刷免限模式；如需对高并发号限流，请切换至「手动自定义」。"
+          : "未显式配置时自动按套餐生效；会话满员优先分流，全池满平滑溢出不报 503，仅 100% RPM 硬停切号。随「保存并完成」写入原版账号。";
+  }
+  function loadAccountProtection(panel, protection) {
+    panel.protection = protection || null;
+    if (!protection) { if ($("account-protection-section")) $("account-protection-section").hidden = true; return; }
+    const d = protDefaultsForTier(protection.plan_tier);
+    panel.protMode = protection.mode || "preset";
+    panel.protOriginal = {
+      mode: panel.protMode,
+      max_sessions: protection.mode === "manual" ? (protection.raw_sessions > 0 ? protection.raw_sessions : (protection.max_sessions || d.max_sessions)) : (protection.max_sessions || d.max_sessions),
+      session_idle_timeout_minutes: protection.raw_idle || protection.session_idle_timeout_minutes || 5,
+      base_rpm: protection.mode === "manual" ? (protection.raw_rpm > 0 ? protection.raw_rpm : (protection.base_rpm || d.base_rpm)) : (protection.base_rpm || d.base_rpm)
+    };
+    $("account-prot-sessions").value = String(panel.protOriginal.max_sessions);
+    $("account-prot-idle").value = String(panel.protOriginal.session_idle_timeout_minutes);
+    $("account-prot-rpm").value = String(panel.protOriginal.base_rpm);
+    paintProtectionPanel(panel);
+  }
+  function accountProtectionChange(panel) {
+    if (!panel?.protection || !panel.protOriginal) return null;
+    const mode = panel.protMode || "preset";
+    if (mode === "manual") {
+      const maxSessions = Number($("account-prot-sessions").value.trim());
+      const idle = Number($("account-prot-idle").value.trim());
+      const baseRpm = Number($("account-prot-rpm").value.trim());
+      if (!Number.isInteger(maxSessions) || maxSessions < 1 || maxSessions > 50) throw Error("最大活跃会话数须为 1–50 的整数。");
+      if (!Number.isInteger(idle) || idle < 1 || idle > 120) throw Error("会话空闲窗口须为 1–120 分钟。");
+      if (!Number.isInteger(baseRpm) || baseRpm < 1 || baseRpm > 1000) throw Error("严格 RPM 上限须为 1–1000 的整数。");
+      if (panel.protOriginal.mode === "manual" && panel.protOriginal.max_sessions === maxSessions && panel.protOriginal.session_idle_timeout_minutes === idle && panel.protOriginal.base_rpm === baseRpm) return null;
+      return {mode:"manual", max_sessions:maxSessions, session_idle_timeout_minutes:idle, base_rpm:baseRpm};
+    }
+    if (panel.protOriginal.mode === mode) return null;
+    return {mode};
   }
   // 调度参数 (concurrency, load factor, priority, rate): same fields as the original editor.
   const schedInputs = {concurrency:"account-concurrency", load_factor:"account-load-factor", priority:"account-priority", rate_multiplier:"account-rate"};
@@ -1777,6 +1881,7 @@
     $("account-pause-section").hidden = true;
     $("account-models-section").hidden = true;
     $("account-sched-section").hidden = true;
+    if ($("account-protection-section")) $("account-protection-section").hidden = true;
     $("account-token-section").hidden = !bridge.accounts; $("account-token-detail").textContent = "正在读取订阅信息…";
     if ($("account-oauth-head")) $("account-oauth-head").hidden = isAPIKey;
     $("reauth-box").hidden = true; $("reauth-code").value = ""; $("reauth-url").value = "";
@@ -1798,6 +1903,7 @@
         panel.sched = Number.isInteger(ra.concurrency) && ra.concurrency >= 1 && Number.isInteger(ra.priority) && Number.isFinite(ra.rate_multiplier)
           ? {concurrency:ra.concurrency, load_factor:ra.load_factor || 0, priority:ra.priority, rate_multiplier:ra.rate_multiplier} : null;
         paintSched(panel);
+        loadAccountProtection(panel, response.protection);
         applyAccount(response.account); renderAccountToken(response.subscription);
         panel.pause = response.pause || null; renderAccountPause(panel);
         loadAccountModels(panel, response.models);
@@ -2082,6 +2188,7 @@
       if(chosen)next.account_policies[panel.id]=chosen;else delete next.account_policies[panel.id];
       policies.validate(next);testing.validateBank(next);
       const pauseChanges=panel.editable?accountPauseChanges(panel):{};
+      const protChange=panel.editable?accountProtectionChange(panel):null;
       const sched=panel.editable?schedChanges(panel):{};
       const modelChange=panel.editable?accountModelChange(panel):null;
       if(panel.editable) {
@@ -2101,6 +2208,11 @@
         const original=Object.fromEntries(Object.keys(pauseChanges).map(w=>[w,panel.pause[w].own]));
         const r=await bridge.request("account.pause",{account_id:panel.id,thresholds:pauseChanges,original});officialSaved=true;panel.pause=r.pause;
         if(conc.data[panel.id])conc.data[panel.id].pause=r.pause;
+      }
+      if(protChange){
+        const r=await bridge.request("account.protection",{account_id:panel.id,...protChange});officialSaved=true;
+        loadAccountProtection(panel,r.protection);
+        if(conc.data[panel.id])conc.data[panel.id].protection=r.protection;
       }
       if(modelChange){
         const r=await bridge.request("account.model-mapping",{account_id:panel.id,mapping:modelChange,original:panel.models.mapping});officialSaved=true;panel.models=r.models;
@@ -2559,6 +2671,42 @@
   for(const b of $("dispatch-filter").querySelectorAll("button"))b.addEventListener("click",()=>{record.kind=b.dataset.kind;renderDispatchRecord();});
   $("dispatch-resume-all")?.addEventListener("click",resumeAllHeldStops);
   $("close-dispatch").addEventListener("click",()=>$("dispatch-dialog").close());
+  // 保号护栏单账号交互：模式切换、一键预设、并发/阈值联动刷新摘要
+  for (const mode of ["preset", "manual", "disabled"]) {
+    $("account-prot-mode-" + mode)?.addEventListener("click", () => {
+      const panel = state.accountPanel; if (!panel?.protection) return;
+      panel.protMode = mode;
+      paintProtectionPanel(panel);
+    });
+  }
+  for (const btn of document.querySelectorAll("[data-prot-preset]")) {
+    btn.addEventListener("click", () => {
+      const panel = state.accountPanel; if (!panel?.protection) return;
+      const preset = btn.dataset.protPreset;
+      if (preset === "auto") {
+        const d = protDefaultsForTier(panel.protection.plan_tier);
+        $("account-concurrency").value = String(d.concurrency);
+        $("account-prot-sessions").value = String(d.max_sessions);
+        $("account-prot-idle").value = "5";
+        $("account-prot-rpm").value = String(d.base_rpm);
+        panel.protMode = "preset";
+      } else if (preset === "burst") {
+        $("account-concurrency").value = "50";
+        panel.protMode = "disabled";
+      } else {
+        const d = protDefaultsForTier(preset);
+        $("account-concurrency").value = String(d.concurrency);
+        $("account-prot-sessions").value = String(d.max_sessions);
+        $("account-prot-idle").value = "5";
+        $("account-prot-rpm").value = String(d.base_rpm);
+        panel.protMode = "manual";
+      }
+      paintProtectionPanel(panel);
+    });
+  }
+  for (const id of ["account-concurrency", "account-prot-sessions", "account-prot-idle", "account-prot-rpm"]) {
+    $(id)?.addEventListener("input", () => { if (state.accountPanel?.protection) paintProtectionPanel(state.accountPanel); });
+  }
   // Plugin's own log: the host discards plugin stderr, so crashes are kept here.
   const diag={view:null,request:0,tab:"critical"};
   const diagKinds={probe:["检测失败","amber"],dispatch:["自动调度","amber"],start:["启动","teal"],crash:["崩溃","red"],panic:["内部错误","red"],exit:["进程结束","red"],health:["健康检查慢","amber"]};

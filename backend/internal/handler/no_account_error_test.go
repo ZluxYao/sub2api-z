@@ -445,3 +445,19 @@ func TestClassifySelectionFailureError_NewReasonBreakdownStillUpgrades(t *testin
 	require.Equal(t, "rate_limit_error", got.ErrType)
 	require.False(t, got.ModelNotFound)
 }
+
+func TestClassifySelectionFailureError_OpenAIOAuthProtectionLimitsUpgradeTo429(t *testing.T) {
+	fallback := noAccountErrorClassification{
+		Status:  http.StatusServiceUnavailable,
+		ErrType: "api_error",
+		Message: "Service temporarily unavailable",
+	}
+
+	gotRPM := classifySelectionFailureError(
+		fmt.Errorf("no available OpenAI accounts supporting model: gpt-6.1-sol (pool=20, filtered: oauth_rpm_limited=20)"),
+		fallback,
+	)
+	require.Equal(t, http.StatusTooManyRequests, gotRPM.Status)
+	require.Equal(t, "rate_limit_error", gotRPM.ErrType)
+	require.False(t, gotRPM.ModelNotFound)
+}

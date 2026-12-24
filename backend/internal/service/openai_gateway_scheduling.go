@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	mathrand "math/rand"
 	"sort"
 	"strconv"
 	"strings"
@@ -1314,8 +1315,8 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	if len(accounts) == 0 {
 		return nil, noAvailableOpenAISelectionError(requestedModel, false, openAISelectionFilterStats{}.summary(""))
 	}
-	// sub2api-z: 批量预取 OpenAI OAuth RPM 与活跃会话计数
-	ctx = s.withOpenAIOAuthProtectionPrefetch(ctx, accounts)
+	// sub2api-z: 单次 Redis Pipeline 批量预取 OpenAI OAuth RPM 与活跃会话计数/归属
+	ctx = s.withOpenAIOAuthProtectionPrefetch(ctx, accounts, sessionHash)
 
 	isExcluded := func(accountID int64) bool {
 		if excludedIDs == nil {
@@ -1356,10 +1357,8 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 					} else if !parentHealthyForShadow(account, s.parentAccountLookup(ctx)) {
 						_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 					} else if rpmOK, _ := s.isOpenAIOAuthRPMSchedulable(ctx, account, true); !rpmOK {
-						// sub2api-z: OpenAI OAuth 达到 100% RPM 硬停时临时溢出到 Layer 2，保留粘性绑定
-						stickySpillover = true
-					} else if !s.isOpenAIOAuthSessionLimitAllowed(ctx, account, sessionHash) {
-						// sub2api-z: OpenAI OAuth 活跃会话满员且非已活跃会话时临时溢出，保留粘性绑定
+						// sub2api-z: OpenAI OAuth 达到 100% RPM 硬停时临时溢出到 Layer 2，保留粘性绑定；
+						// 已绑定老会话本身归属该粘性号，不再因 5m 会话窗过期后被软溢出占坑而误踢跨号。
 						stickySpillover = true
 					} else {
 						result, err := s.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
@@ -1407,6 +1406,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	baseCandidateCount := 0
 	filterStats := openAISelectionFilterStats{pool: len(accounts)}
 	candidates := make([]*Account, 0, len(accounts))
+	softSpillover := make([]*Account, 0)
 	for i := range accounts {
 		acc := &accounts[i]
 		if isExcluded(acc.ID) {
@@ -1435,19 +1435,26 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			filterStats.exclude("channel_upstream_restricted")
 			continue
 		}
-		// sub2api-z: OpenAI OAuth 保号铁闸——80% RPM 软水线避让新会话，活跃会话满员拒绝新会话
-		if rpmOK, _ := s.isOpenAIOAuthRPMSchedulable(ctx, acc, false); !rpmOK {
+		// sub2api-z: OpenAI OAuth 保号铁闸——100% RPM 硬停；80% 软水线与活跃会话满员优先隔离、满池自动平滑溢出不报 503
+		if !s.isOpenAIOAuthRPMHardAllowed(ctx, acc) {
 			filterStats.exclude("oauth_rpm_limited")
 			continue
 		}
-		if !s.isOpenAIOAuthSessionLimitAllowed(ctx, acc, sessionHash) {
-			filterStats.exclude("oauth_session_limited")
+		rpmSoftOK, _ := s.isOpenAIOAuthRPMSchedulable(ctx, acc, false)
+		sessionSoftOK := s.isOpenAIOAuthSessionLimitAllowed(ctx, acc, sessionHash)
+		if !rpmSoftOK || !sessionSoftOK {
+			softSpillover = append(softSpillover, acc)
 			continue
 		}
 		baseCandidateCount++
 		candidates = append(candidates, acc)
 	}
 
+	if len(candidates) == 0 && len(softSpillover) > 0 {
+		candidates = softSpillover
+		softSpillover = nil
+		baseCandidateCount = len(candidates)
+	}
 	if len(candidates) == 0 {
 		return nil, noAvailableOpenAISelectionError(requestedModel, false, filterStats.summary(""))
 	}
@@ -1456,17 +1463,20 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		rateOrder = newOpenAILegacyUpstreamRateOrder(candidates, time.Now(), s.openAIOAuthSchedulingRateMultiplier(ctx))
 	}
 
-	accountLoads := make([]AccountWithConcurrency, 0, len(candidates))
-	for _, acc := range candidates {
-		accountLoads = append(accountLoads, AccountWithConcurrency{
-			ID:             acc.ID,
-			MaxConcurrency: acc.EffectiveLoadFactor(),
-		})
+	buildLoadReq := func(pool []*Account) []AccountWithConcurrency {
+		loads := make([]AccountWithConcurrency, 0, len(pool))
+		for _, acc := range pool {
+			loads = append(loads, AccountWithConcurrency{
+				ID:             acc.ID,
+				MaxConcurrency: acc.EffectiveLoadFactor(),
+			})
+		}
+		return loads
 	}
 
-	tryAcquireFromLoadMap := func(loadMap map[int64]*AccountLoadInfo) (*AccountSelectionResult, bool, error) {
+	tryAcquireFromLoadMap := func(pool []*Account, loadMap map[int64]*AccountLoadInfo, poolRateOrder openAILegacyUpstreamRateOrder) (*AccountSelectionResult, bool, error) {
 		var available []accountWithLoad
-		for _, acc := range candidates {
+		for _, acc := range pool {
 			loadInfo := loadMap[acc.ID]
 			if loadInfo == nil {
 				loadInfo = &AccountLoadInfo{AccountID: acc.ID}
@@ -1491,7 +1501,12 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			if a.loadInfo.LoadRate != b.loadInfo.LoadRate {
 				return a.loadInfo.LoadRate < b.loadInfo.LoadRate
 			}
-			// sub2api-z: 并发负载相同时优先挑选 RPM 占用率更低的 OpenAI OAuth 账号
+			// sub2api-z: 并发负载相同时优先挑选活跃会话更少、RPM 占用率更低的 OpenAI OAuth 账号
+			sessA := s.openAIOAuthActiveSessionCount(ctx, a.account)
+			sessB := s.openAIOAuthActiveSessionCount(ctx, b.account)
+			if sessA != sessB {
+				return sessA < sessB
+			}
 			rpmA := s.openAIOAuthRPMUtilization(ctx, a.account)
 			rpmB := s.openAIOAuthRPMUtilization(ctx, b.account)
 			if rpmA != rpmB {
@@ -1508,10 +1523,11 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 				return a.account.LastUsedAt.Before(*b.account.LastUsedAt)
 			}
 		})
-		shuffleWithinSortGroups(available)
-		if rateOrder.enabled {
+		// sub2api-z: 仅在 (Priority, LoadRate, ActiveSessions, RPMUtil, LastUsedAt) 完全相同时打乱，避免破坏保号排序
+		s.shuffleOpenAIAccountsWithinSortGroups(ctx, available)
+		if poolRateOrder.enabled {
 			sort.SliceStable(available, func(i, j int) bool {
-				return rateOrder.compare(available[i].account, available[j].account) < 0
+				return poolRateOrder.compare(available[i].account, available[j].account) < 0
 			})
 		}
 
@@ -1561,55 +1577,80 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		return nil, true, nil
 	}
 
-	loadMap, err := s.concurrencyService.GetAccountsLoadBatch(ctx, accountLoads)
-	if err != nil {
-		ordered := append([]*Account(nil), candidates...)
-		sortAccountsByPriorityAndLastUsed(ordered, false)
-		if rateOrder.enabled {
-			sort.SliceStable(ordered, func(i, j int) bool {
-				return rateOrder.compare(ordered[i], ordered[j]) < 0
-			})
+	tryAcquireImmediatePool := func(pool []*Account, poolRateOrder openAILegacyUpstreamRateOrder) (*AccountSelectionResult, error) {
+		if len(pool) == 0 {
+			return nil, nil
 		}
-		if requireCompact {
-			ordered = prioritizeOpenAICompactAccounts(ordered)
-		}
-		for _, acc := range ordered {
-			fresh := s.resolveFreshSchedulableOpenAIAccount(ctx, acc, platform, requestedModel, false, requiredCapability)
-			if fresh == nil {
-				continue
+		poolLoads := buildLoadReq(pool)
+		loadMap, err := s.concurrencyService.GetAccountsLoadBatch(ctx, poolLoads)
+		if err != nil {
+			ordered := append([]*Account(nil), pool...)
+			sortAccountsByPriorityAndLastUsed(ordered, false)
+			if poolRateOrder.enabled {
+				sort.SliceStable(ordered, func(i, j int) bool {
+					return poolRateOrder.compare(ordered[i], ordered[j]) < 0
+				})
 			}
-			fresh = s.recheckSelectedOpenAIAccountFromDB(ctx, fresh, groupID, platform, requestedModel, requireCompact, requiredCapability)
-			if fresh == nil {
-				continue
+			if requireCompact {
+				ordered = prioritizeOpenAICompactAccounts(ordered)
 			}
-			if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, fresh, requestedModel, requireCompact) {
-				continue
-			}
-			result, err := s.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency)
-			if err == nil && result != nil && result.Acquired {
-				selection, selectErr := s.newAcquiredSelectionResult(ctx, groupID, fresh, result.ReleaseFunc)
-				if selectErr != nil {
-					return nil, selectErr
+			for _, acc := range ordered {
+				fresh := s.resolveFreshSchedulableOpenAIAccount(ctx, acc, platform, requestedModel, false, requiredCapability)
+				if fresh == nil {
+					continue
 				}
-				if !stickySpillover {
-					s.bindLegacyStickyCandidate(ctx, groupID, sessionHash, selection.Account, requiredTransport)
+				fresh = s.recheckSelectedOpenAIAccountFromDB(ctx, fresh, groupID, platform, requestedModel, requireCompact, requiredCapability)
+				if fresh == nil {
+					continue
 				}
-				return selection, nil
+				if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, fresh, requestedModel, requireCompact) {
+					continue
+				}
+				result, err := s.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency)
+				if err == nil && result != nil && result.Acquired {
+					selection, selectErr := s.newAcquiredSelectionResult(ctx, groupID, fresh, result.ReleaseFunc)
+					if selectErr != nil {
+						return nil, selectErr
+					}
+					if !stickySpillover {
+						s.bindLegacyStickyCandidate(ctx, groupID, sessionHash, selection.Account, requiredTransport)
+					}
+					return selection, nil
+				}
 			}
+			return nil, nil
 		}
-	} else {
-		if selection, attempted, selectErr := tryAcquireFromLoadMap(loadMap); selectErr != nil {
+		if selection, attempted, selectErr := tryAcquireFromLoadMap(pool, loadMap, poolRateOrder); selectErr != nil {
 			return nil, selectErr
 		} else if selection != nil {
 			return selection, nil
 		} else if attempted {
-			if freshLoadMap, loadErr := s.concurrencyService.GetAccountsLoadBatchFresh(ctx, accountLoads); loadErr == nil {
-				if selection, _, selectErr := tryAcquireFromLoadMap(freshLoadMap); selectErr != nil {
+			if freshLoadMap, loadErr := s.concurrencyService.GetAccountsLoadBatchFresh(ctx, poolLoads); loadErr == nil {
+				if selection, _, selectErr := tryAcquireFromLoadMap(pool, freshLoadMap, poolRateOrder); selectErr != nil {
 					return nil, selectErr
 				} else if selection != nil {
 					return selection, nil
 				}
 			}
+		}
+		return nil, nil
+	}
+
+	if selection, selectErr := tryAcquireImmediatePool(candidates, rateOrder); selectErr != nil {
+		return nil, selectErr
+	} else if selection != nil {
+		return selection, nil
+	}
+	// sub2api-z: 清爽池并发全满时立即平滑溢出到 softSpillover 空闲号（与高级调度器 trySoftSpilloverImmediate 对齐），避免死等 30s
+	if len(softSpillover) > 0 {
+		spillRateOrder := openAILegacyUpstreamRateOrder{}
+		if preferLowUpstreamRate {
+			spillRateOrder = newOpenAILegacyUpstreamRateOrder(softSpillover, time.Now(), s.openAIOAuthSchedulingRateMultiplier(ctx))
+		}
+		if selection, selectErr := tryAcquireImmediatePool(softSpillover, spillRateOrder); selectErr != nil {
+			return nil, selectErr
+		} else if selection != nil {
+			return selection, nil
 		}
 	}
 
@@ -1647,6 +1688,37 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		return nil, ErrNoAvailableCompactAccounts
 	}
 	return nil, ErrNoAvailableAccounts
+}
+
+// shuffleOpenAIAccountsWithinSortGroups 在完全并列的 OpenAI 排序组内随机打乱，
+// 保留 Priority / LoadRate / ActiveSessions / RPMUtil / LastUsedAt 的严格偏序。
+// sub2api-z: 修复通用 shuffleWithinSortGroups 忽略活跃会话与 RPM 占用率导致同组洗乱的问题。
+func (s *OpenAIGatewayService) shuffleOpenAIAccountsWithinSortGroups(ctx context.Context, accounts []accountWithLoad) {
+	if len(accounts) <= 1 {
+		return
+	}
+	sameGroup := func(a, b accountWithLoad) bool {
+		if !sameAccountWithLoadGroup(a, b) {
+			return false
+		}
+		if s.openAIOAuthActiveSessionCount(ctx, a.account) != s.openAIOAuthActiveSessionCount(ctx, b.account) {
+			return false
+		}
+		return s.openAIOAuthRPMUtilization(ctx, a.account) == s.openAIOAuthRPMUtilization(ctx, b.account)
+	}
+	i := 0
+	for i < len(accounts) {
+		j := i + 1
+		for j < len(accounts) && sameGroup(accounts[i], accounts[j]) {
+			j++
+		}
+		if j-i > 1 {
+			mathrand.Shuffle(j-i, func(a, b int) {
+				accounts[i+a], accounts[i+b] = accounts[i+b], accounts[i+a]
+			})
+		}
+		i = j
+	}
 }
 
 func (s *OpenAIGatewayService) listSchedulableAccounts(ctx context.Context, groupID *int64, platform string) ([]Account, error) {

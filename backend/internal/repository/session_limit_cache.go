@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -153,6 +154,57 @@ var (
 
 		return 1
 	`)
+
+	// getActiveSessionStatusScript 一次返回活跃会话数以及指定 sessionUUID 是否活跃
+	// KEYS[1] = session_limit:account:{accountID}
+	// ARGV[1] = idleTimeout（秒）
+	// ARGV[2] = sessionUUID（空串表示不查成员）
+	// 返回: {count, isActive(0|1)}
+	getActiveSessionStatusScript = redis.NewScript(`
+		redis.replicate_commands()
+		local key = KEYS[1]
+		local idleTimeout = tonumber(ARGV[1])
+		local sessionUUID = ARGV[2]
+
+		local timeResult = redis.call('TIME')
+		local now = tonumber(timeResult[1])
+		local expireBefore = now - idleTimeout
+
+		redis.call('ZREMRANGEBYSCORE', key, '-inf', expireBefore)
+		local count = redis.call('ZCARD', key)
+		local active = 0
+		if sessionUUID ~= '' then
+			if redis.call('ZSCORE', key, sessionUUID) ~= false then
+				active = 1
+			end
+		end
+		return {count, active}
+	`)
+
+	// touchSessionScript 原子登记或续期会话活动（不拒绝，用于软隔离溢出时保持计数准确）
+	// KEYS[1] = session_limit:account:{accountID}
+	// ARGV[1] = idleTimeout（秒）
+	// ARGV[2] = sessionUUID
+	// 返回: 1 = 本次新登记, 0 = 原已活跃仅续期
+	touchSessionScript = redis.NewScript(`
+		redis.replicate_commands()
+		local key = KEYS[1]
+		local idleTimeout = tonumber(ARGV[1])
+		local sessionUUID = ARGV[2]
+
+		local timeResult = redis.call('TIME')
+		local now = tonumber(timeResult[1])
+		local expireBefore = now - idleTimeout
+
+		redis.call('ZREMRANGEBYSCORE', key, '-inf', expireBefore)
+		local existed = redis.call('ZSCORE', key, sessionUUID) ~= false
+		redis.call('ZADD', key, now, sessionUUID)
+		redis.call('EXPIRE', key, idleTimeout + 60)
+		if existed then
+			return 0
+		end
+		return 1
+	`)
 )
 
 type sessionLimitCache struct {
@@ -174,6 +226,8 @@ func NewSessionLimitCache(rdb *redis.Client, defaultIdleTimeoutMinutes int) serv
 		refreshSessionScript,
 		getActiveSessionCountScript,
 		isSessionActiveScript,
+		getActiveSessionStatusScript,
+		touchSessionScript,
 	}
 	for _, script := range scripts {
 		if err := script.Load(ctx, rdb).Err(); err != nil {
@@ -253,57 +307,159 @@ func (c *sessionLimitCache) GetActiveSessionCount(ctx context.Context, accountID
 	return result, nil
 }
 
+func isRedisNoScriptErr(err error) bool {
+	return err != nil && strings.Contains(strings.ToUpper(err.Error()), "NOSCRIPT")
+}
+
 // GetActiveSessionCountBatch 批量获取多个账号的活跃会话数
 func (c *sessionLimitCache) GetActiveSessionCountBatch(ctx context.Context, accountIDs []int64, idleTimeouts map[int64]time.Duration) (map[int64]int, error) {
 	if len(accountIDs) == 0 {
 		return make(map[int64]int), nil
 	}
 
-	results := make(map[int64]int, len(accountIDs))
+	runBatch := func() (map[int64]int, bool, error) {
+		pipe := c.rdb.Pipeline()
+		cmds := make(map[int64]*redis.Cmd, len(accountIDs))
+		for _, accountID := range accountIDs {
+			key := sessionLimitKey(accountID)
+			idleTimeout := c.defaultIdleTimeout
+			if idleTimeouts != nil {
+				if t, ok := idleTimeouts[accountID]; ok && t > 0 {
+					idleTimeout = t
+				}
+			}
+			idleTimeoutSeconds := int(idleTimeout.Seconds())
+			if idleTimeoutSeconds <= 0 {
+				idleTimeoutSeconds = int(c.defaultIdleTimeout.Seconds())
+			}
+			cmds[accountID] = getActiveSessionCountScript.Run(ctx, pipe, []string{key}, idleTimeoutSeconds)
+		}
 
-	// 使用 pipeline 批量执行
-	pipe := c.rdb.Pipeline()
-
-	cmds := make(map[int64]*redis.Cmd, len(accountIDs))
-	for _, accountID := range accountIDs {
-		key := sessionLimitKey(accountID)
-		// 使用各账号自己的 idleTimeout，如果没有则用默认值
-		idleTimeout := c.defaultIdleTimeout
-		if idleTimeouts != nil {
-			if t, ok := idleTimeouts[accountID]; ok && t > 0 {
-				idleTimeout = t
+		_, pipeErr := pipe.Exec(ctx)
+		noScript := isRedisNoScriptErr(pipeErr)
+		results := make(map[int64]int, len(accountIDs))
+		for accountID, cmd := range cmds {
+			if result, err := cmd.Int(); err == nil {
+				results[accountID] = result
+			} else if isRedisNoScriptErr(err) {
+				noScript = true
 			}
 		}
-		idleTimeoutSeconds := int(idleTimeout.Seconds())
-		cmds[accountID] = getActiveSessionCountScript.Run(ctx, pipe, []string{key}, idleTimeoutSeconds)
+		if len(results) == 0 && pipeErr != nil {
+			return results, noScript, pipeErr
+		}
+		return results, noScript, nil
 	}
 
-	// 执行 pipeline，即使部分失败也尝试获取成功的结果
-	_, _ = pipe.Exec(ctx)
-
-	for accountID, cmd := range cmds {
-		if result, err := cmd.Int(); err == nil {
-			results[accountID] = result
+	results, noScript, err := runBatch()
+	if noScript {
+		if loadErr := getActiveSessionCountScript.Load(ctx, c.rdb).Err(); loadErr == nil {
+			results, _, err = runBatch()
 		}
 	}
-
-	return results, nil
+	return results, err
 }
 
 // IsSessionActive 检查会话是否活跃
 func (c *sessionLimitCache) IsSessionActive(ctx context.Context, accountID int64, sessionUUID string) (bool, error) {
+	return c.IsSessionActiveWithTimeout(ctx, accountID, sessionUUID, c.defaultIdleTimeout)
+}
+
+// IsSessionActiveWithTimeout 按指定 idleTimeout 检查特定会话是否活跃。
+// sub2api-z: 避免账号自定义空闲窗口与默认 5m 不一致导致的误判自锁。
+func (c *sessionLimitCache) IsSessionActiveWithTimeout(ctx context.Context, accountID int64, sessionUUID string, idleTimeout time.Duration) (bool, error) {
 	if sessionUUID == "" {
 		return false, nil
 	}
 
 	key := sessionLimitKey(accountID)
-	idleTimeoutSeconds := int(c.defaultIdleTimeout.Seconds())
+	idleTimeoutSeconds := int(idleTimeout.Seconds())
+	if idleTimeoutSeconds <= 0 {
+		idleTimeoutSeconds = int(c.defaultIdleTimeout.Seconds())
+	}
 
 	result, err := isSessionActiveScript.Run(ctx, c.rdb, []string{key}, idleTimeoutSeconds, sessionUUID).Int()
 	if err != nil {
 		return false, err
 	}
 	return result == 1, nil
+}
+
+// GetActiveSessionStatusBatch 使用单次 Redis Pipeline 批量获取各账号活跃会话数及指定 sessionUUID 活跃状态。
+// sub2api-z: 消除选号循环中按账号串行调用 IsSessionActive 的 N+1 Redis RTT；
+// 遇 Redis 重启/SCRIPT FLUSH 返回 NOSCRIPT 时自动重载脚本重试一次。
+func (c *sessionLimitCache) GetActiveSessionStatusBatch(
+	ctx context.Context,
+	accountIDs []int64,
+	idleTimeouts map[int64]time.Duration,
+	sessionUUID string,
+) (map[int64]int, map[int64]bool, error) {
+	if len(accountIDs) == 0 {
+		return map[int64]int{}, map[int64]bool{}, nil
+	}
+
+	runBatch := func() (map[int64]int, map[int64]bool, bool, error) {
+		pipe := c.rdb.Pipeline()
+		cmds := make(map[int64]*redis.Cmd, len(accountIDs))
+		for _, accountID := range accountIDs {
+			key := sessionLimitKey(accountID)
+			idleTimeout := c.defaultIdleTimeout
+			if idleTimeouts != nil {
+				if t, ok := idleTimeouts[accountID]; ok && t > 0 {
+					idleTimeout = t
+				}
+			}
+			idleTimeoutSeconds := int(idleTimeout.Seconds())
+			if idleTimeoutSeconds <= 0 {
+				idleTimeoutSeconds = int(c.defaultIdleTimeout.Seconds())
+			}
+			cmds[accountID] = getActiveSessionStatusScript.Run(ctx, pipe, []string{key}, idleTimeoutSeconds, sessionUUID)
+		}
+
+		_, pipeErr := pipe.Exec(ctx)
+		noScript := isRedisNoScriptErr(pipeErr)
+		counts := make(map[int64]int, len(accountIDs))
+		active := make(map[int64]bool, len(accountIDs))
+		for accountID, cmd := range cmds {
+			if vals, err := cmd.Int64Slice(); err == nil && len(vals) >= 2 {
+				counts[accountID] = int(vals[0])
+				if vals[1] == 1 {
+					active[accountID] = true
+				}
+			} else if isRedisNoScriptErr(err) {
+				noScript = true
+			}
+		}
+		if len(counts) == 0 && pipeErr != nil {
+			return counts, active, noScript, pipeErr
+		}
+		return counts, active, noScript, nil
+	}
+
+	counts, active, noScript, err := runBatch()
+	if noScript {
+		if loadErr := getActiveSessionStatusScript.Load(ctx, c.rdb).Err(); loadErr == nil {
+			counts, active, _, err = runBatch()
+		}
+	}
+	return counts, active, err
+}
+
+// TouchSession 原子登记或续期会话活动，不因上限拒绝（供软隔离溢出时准确统计各号活跃会话数）。
+func (c *sessionLimitCache) TouchSession(ctx context.Context, accountID int64, sessionUUID string, idleTimeout time.Duration) (bool, error) {
+	if sessionUUID == "" {
+		return false, nil
+	}
+	key := sessionLimitKey(accountID)
+	idleTimeoutSeconds := int(idleTimeout.Seconds())
+	if idleTimeoutSeconds <= 0 {
+		idleTimeoutSeconds = int(c.defaultIdleTimeout.Seconds())
+	}
+	res, err := touchSessionScript.Run(ctx, c.rdb, []string{key}, idleTimeoutSeconds, sessionUUID).Int()
+	if err != nil {
+		return false, err
+	}
+	return res == 1, nil
 }
 
 // ========== 5h窗口费用缓存实现 ==========

@@ -213,7 +213,7 @@ const sessionLimitTooltip = computed(() => {
   if (!showSessionLimit.value) return ''
   const current = activeSessions.value
   const max = props.account.max_sessions || 0
-  const idle = props.account.session_idle_timeout_minutes || (isOpenAIOAuthProtectionEligible.value ? 15 : 5)
+  const idle = props.account.session_idle_timeout_minutes || 5
   if (isOpenAIOAuthProtectionEligible.value) {
     const source = formatProtectionSource(props.account.max_sessions_source)
     if (current >= max) return t('admin.accounts.capacity.sessions.openaiFull', { idle, source })

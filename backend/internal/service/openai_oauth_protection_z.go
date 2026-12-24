@@ -21,12 +21,12 @@ import (
 // 目标：将单个 OpenAI OAuth / SetupToken 账号压在接近真人的安全流量形态内，
 // 防止高并发或高频工具循环把个人订阅号打死/降智：
 //  1. 按套餐自动兜底推荐阈值（支持手动覆盖或显式设 0 关闭，且前端透明可见来源）：
-//     - Pro (pro/pro100/pro200/pro500): 推荐并发 3、活跃会话 2 (15m)、RPM 35 (80% 软水线 28)
-//     - Team / Business / Enterprise:   推荐并发 2、活跃会话 2 (15m)、RPM 25 (80% 软水线 20)
-//     - Plus / Go / Free / 默认:        推荐并发 1、活跃会话 1 (15m)、RPM 20 (80% 软水线 16)
-//  2. 活跃会话上限 (max_sessions)：老会话及其共享同一 session-id 的 Codex 子代理始终放行，
-//     新会话满员时自动分流给其他空闲账号，避免单个账号同时沦为多用户公交车。
-//  3. 本地严格 RPM (base_rpm)：80% 软水线只留给粘性老会话，100% 硬停在 HTTP/WS 发包前原子拦截。
+//     - Pro (pro/pro100/pro200/pro500): 推荐并发 3、活跃会话 2 (5m)、RPM 35 (80% 软水线 28)
+//     - Team / Business / Enterprise:   推荐并发 2、活跃会话 2 (5m)、RPM 25 (80% 软水线 20)
+//     - Plus / Go / Free / 默认:        推荐并发 1、活跃会话 1 (5m)、RPM 20 (80% 软水线 16)
+//  2. 活跃会话软隔离 (max_sessions)：老会话及其共享同一 session-id 的 Codex 子代理始终放行；
+//     新会话优先分流给未满活跃会话且未达 80% RPM 软水线的清爽账号；全池满员时自动按最少活跃会话/最低 RPM 平滑溢出，绝不误报 503。
+//  3. 本地严格 RPM (base_rpm)：80% 软水线优先留给粘性老会话，100% 硬停在选号与 HTTP/WS 发包前原子拦截。
 //  4. 分组禁子代理 (block_subagents)：按协议元数据识别 Codex multi-agent 请求，高危分组一键拦截。
 //  5. 跨号加密推理净化：含 encrypted_content 时抑制质量逃逸；被迫切号时发包前主动剥离旧号密文。
 
@@ -36,7 +36,7 @@ const (
 	OpenAIOAuthProtectionSourceDisabled = "disabled"
 	OpenAIOAuthProtectionSourceBurst    = "burst"
 
-	openAIOAuthDefaultSessionIdleMinutes = 15
+	openAIOAuthDefaultSessionIdleMinutes = 5
 	openAIOAuthRPMSoftRatio              = 0.80
 	// openAIOAuthBurstConcurrencyThreshold 账号并发达到此阈值且未手动指定会话/RPM 时自动识别为速刷号免限。
 	openAIOAuthBurstConcurrencyThreshold = 20
@@ -252,7 +252,10 @@ func (a *Account) GetEffectiveOpenAIBaseRPM() int {
 // ============================================
 
 type openAIOAuthRPMPrefetchKey struct{}
+type openAIOAuthRPMPrefetchFailedKey struct{}
 type openAIOAuthSessionPrefetchKey struct{}
+type openAIOAuthSessionActivePrefetchKey struct{}
+type openAIOAuthSessionPrefetchFailedKey struct{}
 type openAIOAuthRPMReservationKey struct{}
 type openAIOAuthEncryptedReasoningKey struct{}
 type openAIOAuthCrossAccountSwitchKey struct{}
@@ -303,7 +306,7 @@ func (s *OpenAIGatewayService) SetProtectionCaches(sessionLimitCache SessionLimi
 	s.rpmCache = rpmCache
 }
 
-func (s *OpenAIGatewayService) withOpenAIOAuthProtectionPrefetch(ctx context.Context, accounts []Account) context.Context {
+func (s *OpenAIGatewayService) withOpenAIOAuthProtectionPrefetch(ctx context.Context, accounts []Account, sessionHash string) context.Context {
 	if s == nil || len(accounts) == 0 {
 		return ctx
 	}
@@ -321,6 +324,12 @@ func (s *OpenAIGatewayService) withOpenAIOAuthProtectionPrefetch(ctx context.Con
 		if len(rpmIDs) > 0 {
 			if counts, err := s.rpmCache.GetRPMBatch(ctx, rpmIDs); err == nil && counts != nil {
 				ctx = context.WithValue(ctx, openAIOAuthRPMPrefetchKey{}, counts)
+			} else if err != nil {
+				slog.Warn("openai_oauth_rpm_prefetch_failed_failopen",
+					"accounts", len(rpmIDs),
+					"error", err,
+				)
+				ctx = context.WithValue(ctx, openAIOAuthRPMPrefetchFailedKey{}, true)
 			}
 		}
 	}
@@ -336,8 +345,28 @@ func (s *OpenAIGatewayService) withOpenAIOAuthProtectionPrefetch(ctx context.Con
 			}
 		}
 		if len(sessIDs) > 0 {
-			if counts, err := s.sessionLimitCache.GetActiveSessionCountBatch(ctx, sessIDs, timeouts); err == nil && counts != nil {
+			trimmedSession := strings.TrimSpace(sessionHash)
+			if ext, ok := s.sessionLimitCache.(OpenAISessionActivityCache); ok {
+				if counts, active, err := ext.GetActiveSessionStatusBatch(ctx, sessIDs, timeouts, trimmedSession); err == nil && len(counts) > 0 {
+					ctx = context.WithValue(ctx, openAIOAuthSessionPrefetchKey{}, counts)
+					if active != nil {
+						ctx = context.WithValue(ctx, openAIOAuthSessionActivePrefetchKey{}, active)
+					}
+				} else if err != nil {
+					slog.Warn("openai_oauth_session_prefetch_failed_failopen",
+						"accounts", len(sessIDs),
+						"error", err,
+					)
+					ctx = context.WithValue(ctx, openAIOAuthSessionPrefetchFailedKey{}, true)
+				}
+			} else if counts, err := s.sessionLimitCache.GetActiveSessionCountBatch(ctx, sessIDs, timeouts); err == nil && len(counts) > 0 {
 				ctx = context.WithValue(ctx, openAIOAuthSessionPrefetchKey{}, counts)
+			} else if err != nil {
+				slog.Warn("openai_oauth_session_prefetch_failed_failopen",
+					"accounts", len(sessIDs),
+					"error", err,
+				)
+				ctx = context.WithValue(ctx, openAIOAuthSessionPrefetchFailedKey{}, true)
 			}
 		}
 	}
@@ -350,6 +379,9 @@ func (s *OpenAIGatewayService) currentOpenAIOAuthRPM(ctx context.Context, accoun
 		return 0, false
 	}
 	if ctx != nil {
+		if failed, _ := ctx.Value(openAIOAuthRPMPrefetchFailedKey{}).(bool); failed {
+			return 0, false
+		}
 		if prefetched, ok := ctx.Value(openAIOAuthRPMPrefetchKey{}).(map[int64]int); ok {
 			if count, exists := prefetched[account.ID]; exists {
 				return count, true
@@ -363,9 +395,15 @@ func (s *OpenAIGatewayService) currentOpenAIOAuthRPM(ctx context.Context, accoun
 	return count, true
 }
 
+// isOpenAIOAuthRPMHardAllowed 仅检查 100% BaseRPM 硬上限（达到则绝对不超发）。
+func (s *OpenAIGatewayService) isOpenAIOAuthRPMHardAllowed(ctx context.Context, account *Account) bool {
+	ok, _ := s.isOpenAIOAuthRPMSchedulable(ctx, account, true)
+	return ok
+}
+
 // isOpenAIOAuthRPMSchedulable 检查账号当前分钟 RPM 是否允许调度。
 // - current >= BaseRPM (100%): 硬停，无论新老会话均不可调度；
-// - !isStickyHit && current >= RPMSoftLimit (80%): 软水线，新会话避让，仅留给粘性老会话。
+// - !isStickyHit && current >= RPMSoftLimit (80%): 软水线，新会话优先避让，仅留给粘性老会话（全池满时可平滑溢出）。
 func (s *OpenAIGatewayService) isOpenAIOAuthRPMSchedulable(ctx context.Context, account *Account, isStickyHit bool) (bool, float64) {
 	if s == nil || s.rpmCache == nil || account == nil {
 		return true, 0
@@ -484,8 +522,20 @@ func (s *OpenAIGatewayService) PeekStickySessionAccountID(ctx context.Context, g
 	return id
 }
 
-// isOpenAIOAuthSessionLimitAllowed 检查该账号是否还能接纳指定 sessionHash。
+// openAIOAuthActiveSessionCount 返回预取到的账号活跃会话数（未预取或未启用返回 0，零额外 Redis RTT）。
+func (s *OpenAIGatewayService) openAIOAuthActiveSessionCount(ctx context.Context, account *Account) int {
+	if s == nil || account == nil || ctx == nil {
+		return 0
+	}
+	if prefetched, ok := ctx.Value(openAIOAuthSessionPrefetchKey{}).(map[int64]int); ok {
+		return prefetched[account.ID]
+	}
+	return 0
+}
+
+// isOpenAIOAuthSessionLimitAllowed 检查该账号在软隔离下是否仍有空闲会话槽接纳指定 sessionHash。
 // 已经活跃在该账号上的会话（含同一 session-id 下的全部 Codex 子代理）永远放行。
+// sub2api-z: 优先使用批量预取结果（零额外 Redis RTT），并按账号实际 idleTimeout 检查活跃性，避免 5m/15m 窗口错位。
 func (s *OpenAIGatewayService) isOpenAIOAuthSessionLimitAllowed(ctx context.Context, account *Account, sessionHash string) bool {
 	if s == nil || s.sessionLimitCache == nil || account == nil {
 		return true
@@ -498,15 +548,45 @@ func (s *OpenAIGatewayService) isOpenAIOAuthSessionLimitAllowed(ctx context.Cont
 	if !prot.Enabled || prot.MaxSessions <= 0 {
 		return true
 	}
-	// 已经在该账号活跃的会话（以及它的所有子代理）直接放行
-	if active, err := s.sessionLimitCache.IsSessionActive(ctx, account.ID, sessionHash); err == nil && active {
+	idleTimeout := time.Duration(prot.SessionIdleTimeoutMinutes) * time.Minute
+
+	if ctx != nil {
+		if failed, _ := ctx.Value(openAIOAuthSessionPrefetchFailedKey{}).(bool); failed {
+			return true
+		}
+		if activeMap, ok := ctx.Value(openAIOAuthSessionActivePrefetchKey{}).(map[int64]bool); ok {
+			if activeMap[account.ID] {
+				return true
+			}
+			if prefetched, okCount := ctx.Value(openAIOAuthSessionPrefetchKey{}).(map[int64]int); okCount {
+				if count, exists := prefetched[account.ID]; exists {
+					return count < prot.MaxSessions
+				}
+			}
+		} else if prefetched, okCount := ctx.Value(openAIOAuthSessionPrefetchKey{}).(map[int64]int); okCount {
+			if count, exists := prefetched[account.ID]; exists {
+				if count < prot.MaxSessions {
+					return true
+				}
+				// 仅在计数已满且未预取 active 集合时才单次查 Redis，避免对未满账号发多余 RTT
+				if active, err := s.isOpenAIOAuthSessionActive(ctx, account.ID, sessionHash, idleTimeout); err == nil && active {
+					return true
+				}
+				return false
+			}
+		}
+	}
+
+	// 未预取路径（如 Layer 1 粘性单账号检查）：按账号真实 idleTimeout 判定
+	if active, err := s.isOpenAIOAuthSessionActive(ctx, account.ID, sessionHash, idleTimeout); err == nil && active {
 		return true
 	}
-	if ctx != nil {
-		if prefetched, ok := ctx.Value(openAIOAuthSessionPrefetchKey{}).(map[int64]int); ok {
-			if count, exists := prefetched[account.ID]; exists {
-				return count < prot.MaxSessions
-			}
+	counts, err := s.sessionLimitCache.GetActiveSessionCountBatch(ctx, []int64{account.ID}, map[int64]time.Duration{
+		account.ID: idleTimeout,
+	})
+	if err == nil && counts != nil {
+		if count, exists := counts[account.ID]; exists {
+			return count < prot.MaxSessions
 		}
 	}
 	count, err := s.sessionLimitCache.GetActiveSessionCount(ctx, account.ID)
@@ -516,7 +596,16 @@ func (s *OpenAIGatewayService) isOpenAIOAuthSessionLimitAllowed(ctx context.Cont
 	return count < prot.MaxSessions
 }
 
+func (s *OpenAIGatewayService) isOpenAIOAuthSessionActive(ctx context.Context, accountID int64, sessionHash string, idleTimeout time.Duration) (bool, error) {
+	if ext, ok := s.sessionLimitCache.(OpenAISessionActivityCache); ok {
+		return ext.IsSessionActiveWithTimeout(ctx, accountID, sessionHash, idleTimeout)
+	}
+	return s.sessionLimitCache.IsSessionActive(ctx, accountID, sessionHash)
+}
+
 // RegisterOpenAIOAuthSession 原子登记/续期 OpenAI OAuth 账号活跃会话。
+// sub2api-z: 活跃会话采用「软隔离优先 + 满池平滑溢出」策略，选号阶段优先避让已满账号，
+// 选定账号发包前始终登记/续期会话（不因会话满员硬拒导致 503/429 风暴），以保证统计与最少会话均衡准确。
 // 返回 (allowed, newlyRegistered)：newlyRegistered 为 true 时若本轮发送失败，调用方可安全注销释放槽位。
 func (s *OpenAIGatewayService) RegisterOpenAIOAuthSession(ctx context.Context, account *Account, sessionHash string) (bool, bool) {
 	if s == nil || s.sessionLimitCache == nil || account == nil {
@@ -530,25 +619,29 @@ func (s *OpenAIGatewayService) RegisterOpenAIOAuthSession(ctx context.Context, a
 	if !prot.Enabled || prot.MaxSessions <= 0 {
 		return true, false
 	}
-	alreadyActive, _ := s.sessionLimitCache.IsSessionActive(ctx, account.ID, sessionHash)
 	idleTimeout := time.Duration(prot.SessionIdleTimeoutMinutes) * time.Minute
-	allowed, err := s.sessionLimitCache.RegisterSession(ctx, account.ID, sessionHash, prot.MaxSessions, idleTimeout)
-	if err != nil {
+	if ext, ok := s.sessionLimitCache.(OpenAISessionActivityCache); ok {
+		newly, err := ext.TouchSession(ctx, account.ID, sessionHash, idleTimeout)
+		if err != nil {
+			slog.Warn("openai_oauth_session_touch_failed_failopen",
+				"account_id", account.ID,
+				"max_sessions", prot.MaxSessions,
+				"error", err,
+			)
+			return true, false
+		}
+		return true, newly
+	}
+
+	alreadyActive, _ := s.isOpenAIOAuthSessionActive(ctx, account.ID, sessionHash, idleTimeout)
+	// 兼容旧版未实现 OpenAISessionActivityCache 的缓存桩：使用大上限保证平滑溢出不误拒
+	if _, err := s.sessionLimitCache.RegisterSession(ctx, account.ID, sessionHash, math.MaxInt32, idleTimeout); err != nil {
 		slog.Warn("openai_oauth_session_register_failed_failopen",
 			"account_id", account.ID,
 			"max_sessions", prot.MaxSessions,
 			"error", err,
 		)
 		return true, false
-	}
-	if !allowed {
-		slog.Info("openai_oauth_session_limit_reached",
-			"account_id", account.ID,
-			"max_sessions", prot.MaxSessions,
-			"idle_minutes", prot.SessionIdleTimeoutMinutes,
-			"plan_tier", prot.PlanTier,
-		)
-		return false, false
 	}
 	return true, !alreadyActive
 }

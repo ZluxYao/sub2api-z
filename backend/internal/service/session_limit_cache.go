@@ -68,3 +68,14 @@ type SessionLimitCache interface {
 	// 返回 map[accountID]cost，缓存未命中的账号不在 map 中
 	GetWindowCostBatch(ctx context.Context, accountIDs []int64) (map[int64]float64, error)
 }
+
+// OpenAISessionActivityCache 扩展会话缓存能力（可选接口，保持 SessionLimitCache 兼容）：
+// 1. 按账号真实 idleTimeout 检查单会话活跃状态，避免默认 5m 与自定义窗口错位；
+// 2. 单次 Redis Pipeline 批量拉取活跃会话数与当前 sessionHash 活跃状态，消除 N+1 串行 RTT；
+// 3. TouchSession 原子登记/续期会话且不硬拒，支持软隔离溢出后的准确计数与均衡分摊。
+// sub2api-z: 修复 v0.2.32-z.18 选号 N+1 RTT 与 5m/15m 窗口错位。
+type OpenAISessionActivityCache interface {
+	IsSessionActiveWithTimeout(ctx context.Context, accountID int64, sessionUUID string, idleTimeout time.Duration) (bool, error)
+	GetActiveSessionStatusBatch(ctx context.Context, accountIDs []int64, idleTimeouts map[int64]time.Duration, sessionUUID string) (counts map[int64]int, active map[int64]bool, err error)
+	TouchSession(ctx context.Context, accountID int64, sessionUUID string, idleTimeout time.Duration) (newlyRegistered bool, err error)
+}

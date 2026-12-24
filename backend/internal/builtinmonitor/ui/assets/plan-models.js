@@ -202,6 +202,84 @@
     $("ws-apply").addEventListener("click", wsApplyAll);
     $("ws-close").addEventListener("click", () => { if (!ws?.running) { $("ws-dialog").close(); if (ws?.done) onApplied?.(); } });
     $("ws-dialog").addEventListener("cancel", e => { if (ws?.running) e.preventDefault(); });
+    const protPresetLabels = {
+      plus: "Plus 保号（1并发 / 1会话 / 20RPM）",
+      team: "Team 保号（2并发 / 2会话 / 25RPM）",
+      pro: "Pro 保号（3并发 / 2会话 / 35RPM）",
+      burst: "Team 速刷（50并发 / 不限）",
+      auto: "恢复套餐自动预设"
+    };
+    const describeProt = a => {
+      const p = a.protection;
+      if (!p) return `并发 ${a.concurrency || 0}`;
+      if (!p.max_sessions && !p.base_rpm && (p.max_sessions_source === "burst" || p.max_sessions_source === "disabled")) {
+        return `并发 ${a.concurrency} · 速刷免限`;
+      }
+      const tag = p.max_sessions_source === "manual" || p.base_rpm_source === "manual" ? "手动" : "预设";
+      return `并发 ${a.concurrency} · 会话 ${p.max_sessions} · RPM ${p.base_rpm}（${tag}）`;
+    };
+    let protBulk = null;
+    function protRender() {
+      const target = $("protection-target").value, inScope = $("protection-range").value === "all" ? null : new Set(scopeIDs());
+      const frag = document.createDocumentFragment(); let need = 0, skip = 0, shown = 0;
+      for (const a of protBulk.accounts) {
+        if (inScope && !inScope.has(a.id)) continue;
+        shown++;
+        const line = node("label", undefined, "bulk-row"), check = node("input"), text = node("span");
+        check.type = "checkbox"; check.dataset.id = a.id; a.protCheck = check;
+        text.append(node("small", `#${a.id}　${a.name}`));
+        if (a.shadow) { skip++; check.disabled = true; text.append(node("strong", "影子账号，跟随母账号，跳过", "muted")); }
+        else {
+          need++; check.checked = protBulk.keep ? protBulk.keep.has(a.id) : true;
+          const t = node("strong");
+          t.append(node("span", describeProt(a)), node("span", "　→　"), node("span", protPresetLabels[target], "plan-add"));
+          text.append(t);
+        }
+        if (a.protResult) text.append(a.protResult);
+        check.addEventListener("change", protCount);
+        line.append(check, text); frag.append(line);
+      }
+      if (!shown) frag.append(node("p", "范围内没有 OpenAI OAuth 账号。", "field-hint"));
+      $("protection-list").replaceChildren(frag);
+      $("protection-scope").textContent = `范围内 ${shown} 个账号 · 可修改 ${need} · 跳过 ${skip}`;
+      protCount();
+    }
+    const protSelected = () => protBulk ? protBulk.accounts.filter(a => a.protCheck?.checked && !a.protCheck.disabled && a.protCheck.isConnected) : [];
+    function protCount() {
+      const k = protSelected().length;
+      $("protection-apply").textContent = `应用到 ${k} 个账号`;
+      $("protection-apply").disabled = !k || protBulk?.running;
+      if (!protBulk?.running && !protBulk?.done) $("protection-status").textContent = k ? "" : "请先勾选要修改的账号";
+    }
+    async function protOpen() {
+      protBulk = {accounts:[], running:false};
+      $("protection-dialog").showModal(); $("protection-list").replaceChildren(node("p", "正在读取账号…", "field-hint")); $("protection-apply").disabled = true; $("protection-status").textContent = "";
+      try { protBulk.accounts = (await bridge.request("plan.accounts")).accounts; protRender(); }
+      catch (e) { $("protection-list").replaceChildren(node("p", "读取账号失败：" + e.message, "field-hint danger-text")); }
+    }
+    async function protApplyAll() {
+      const rows = protSelected(), preset = $("protection-target").value; if (!rows.length || protBulk.running) return;
+      protBulk.running = true; protCount(); $("protection-status").textContent = "正在提交…";
+      try {
+        const r = await bridge.request("protection.apply", {account_ids:rows.map(a => a.id), preset});
+        let ok = 0, bad = 0;
+        for (const a of rows) {
+          const err = r.failed?.[a.id];
+          if (err) { bad++; a.protResult = node("em", "　失败：" + err, "danger-text"); }
+          else { ok++; a.protResult = node("em", "　已更新", "plan-add"); }
+        }
+        protBulk.done = true; protBulk.keep = new Set(); protRender();
+        $("protection-status").textContent = `已修改 ${ok} 个，失败 ${bad} 个。原版后台立即生效。`;
+      } catch (e) { $("protection-status").textContent = "提交失败：" + e.message; }
+      finally { protBulk.running = false; protCount(); }
+    }
+    $("protection-target")?.addEventListener("change", () => { if (protBulk) { protBulk.done = false; protBulk.keep = null; for (const a of protBulk.accounts) a.protResult = null; protRender(); } });
+    $("protection-range")?.addEventListener("change", () => { if (protBulk) protRender(); });
+    $("protection-all")?.addEventListener("click", () => { for (const a of protBulk?.accounts || []) if (a.protCheck && !a.protCheck.disabled) a.protCheck.checked = true; protCount(); });
+    $("protection-none")?.addEventListener("click", () => { for (const a of protBulk?.accounts || []) if (a.protCheck && !a.protCheck.disabled) a.protCheck.checked = false; protCount(); });
+    $("protection-apply")?.addEventListener("click", protApplyAll);
+    $("protection-close")?.addEventListener("click", () => { if (!protBulk?.running) { $("protection-dialog").close(); if (protBulk?.done) onApplied?.(); } });
+    $("protection-dialog")?.addEventListener("cancel", e => { if (protBulk?.running) e.preventDefault(); });
     const n = window.monitorNaming;
     let session = null;
     function editor(container) {
@@ -245,11 +323,15 @@
       }
       white.onclick = () => switchTab(false); map.onclick = () => switchTab(true); switchTab(false);
       const wsButton = node("button", "批量修改 WS mode…"); wsButton.type = "button"; wsButton.id = "ws-open"; wsButton.addEventListener("click", wsOpen);
+      const protButton = node("button", "批量设置保号 / 速刷预设…"); protButton.type = "button"; protButton.id = "protection-open"; protButton.addEventListener("click", protOpen);
       const open = node("button", "按套餐应用（模型 + 优先级）…"); open.type = "button"; open.id = "plan-models-open";
       open.addEventListener("click", preview);
       container.replaceChildren(
         node("h3", "套餐模型"), tabs, hint, grid, mappings, open,
         node("p", "套餐优先级在预览窗口里设置（每个套餐一个值，账号可单独设为「手动优先级」不跟随）。套餐按账号的官方套餐识别；影子账号和套餐未识别的账号不会修改。写入使用原版账号接口，需要时会要求二次验证。主页面顶部「按套餐应用」可直接打开。", "field-hint"),
+        node("h3", "OpenAI OAuth 保号 / 速刷护栏", "section-gap"),
+        node("p", "一键将多个 OpenAI OAuth 账号批量设为 Plus/Team/Pro 保号预设（含并发、活跃会话上限与严格 RPM）、Team 50 并发速刷放开模式，或恢复套餐自动预设。", "field-hint"),
+        protButton,
         node("h3", "WS mode", "section-gap"),
         node("p", "一次把多个 OpenAI OAuth 账号的 WS mode 改成关闭 / 上下文池 / 透传 / HTTP 桥接，与原版账号编辑里的同一设置。预览后提交，只改这一项，账号其他设置不变。", "field-hint"),
         wsButton);
