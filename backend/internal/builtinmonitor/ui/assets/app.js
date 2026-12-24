@@ -854,7 +854,7 @@
       if (panel.deleted) {
         $("delete-account-title").textContent = "账号已删除";
         $("delete-warning").hidden = true;
-        $("delete-error").textContent = "账号检测中的单账号设置未确认清理完成。重试只会清理设置。" + error.message;
+        $("delete-error").textContent = "账号管理面板中的单账号设置未确认清理完成。重试只会清理设置。" + error.message;
         confirmDelete.textContent = "重试清理"; cancelDelete.textContent = "关闭";
       } else {
         panel.scope = null;
@@ -1050,7 +1050,29 @@
       if (marks.childNodes.length) name.append(marks);
       row.append(name, node("td", "#" + account.id, "mono"));
       const platform = node("td");
-      platform.append(badge("OpenAI", "green"), node("div", isAPIKey ? "Key" : "OAuth", isAPIKey ? "meta account-type-key" : "meta"));
+      const loadItem = loadOf(account.id), dirItem = plans.directory[account.id];
+      const authMode = loadItem?.auth_mode || dirItem?.auth_mode || "";
+      const hasOA = !isAPIKey && (typeof loadItem?.has_oa_auth === "boolean" ? loadItem.has_oa_auth : typeof dirItem?.has_oa_auth === "boolean" ? dirItem.has_oa_auth : authMode !== "siwc");
+      const hasSIWC = !isAPIKey && (typeof loadItem?.has_siwc_auth === "boolean" ? loadItem.has_siwc_auth : typeof dirItem?.has_siwc_auth === "boolean" ? dirItem.has_siwc_auth : authMode === "siwc");
+      const isSIWC = !isAPIKey && authMode === "siwc";
+      platform.append(badge("OpenAI", "green"));
+      if (isSIWC) {
+        const st = badge("SIWC", "siwc-tag");
+        st.title = hasOA
+          ? "双授权：当前由 SIWC 专职打推理与检测请求，已停止 OA 推理；OA 仅用于查看 5h/7d 额度与套餐"
+          : "Sign in with ChatGPT (SIWC) 单授权";
+        platform.append(st);
+        if (hasOA) {
+          const ot = badge("OA额度", "oa-quota-tag");
+          ot.title = "已绑定 OA 授权：仅用于查询 5h/7d 剩余额度、套餐与到期时间，不打任何推理请求";
+          platform.append(ot);
+        }
+      } else if (hasSIWC) {
+        const sb = badge("SIWC备用", "siwc-standby-tag");
+        sb.title = "已绑定 SIWC 授权（当前切回 OA 通道，可在账号设置中一键切回 SIWC）";
+        platform.append(sb);
+      }
+      platform.append(node("div", isAPIKey ? "Key" : isSIWC ? (hasOA ? "SIWC · OA查额" : "OAuth · SIWC") : "OAuth", isAPIKey ? "meta account-type-key" : "meta"));
       if (bridge.accounts || isAPIKey) {
         const tag = badge("", "plan-tag"), line = node("div", undefined, "plan-line");
         tag.dataset.planId = account.id;
@@ -1538,7 +1560,7 @@
       if (account) {
         for (const id of account.group_ids || []) meta.append(badge(groupName(id), "group-tag"));
         const plan = plans.directory[account.id]?.label; if (plan) meta.append(badge(plan, "plan-tag"));
-      } else if (r.account_id) meta.append(node("span", "不在当前账号检测列表", "meta"));
+      } else if (r.account_id) meta.append(node("span", "不在当前账号管理列表", "meta"));
       who.append(meta);
       const [rank, count, side] = statsRow(i + 1, r.count, max, r.overloaded, r.last);
       if (r.account_id && i < 60) { const rate = node("span", "请求总数读取中…", "meta stats-rate"); rate.dataset.account = r.account_id; rate.dataset.count = r.count; count.append(rate); }
@@ -1758,7 +1780,7 @@
     if($("account-healthy-clear"))$("account-healthy-clear").disabled=locked||!panel?.healthyGroupIDs?.length;
     for(const b of $("account-region-chips").querySelectorAll("button"))b.disabled=locked;
     $("account-refresh-token").disabled=locked||!panel?.editable;
-    for(const id of ["account-reauth","reauth-submit","reauth-copy","reauth-open"])$(id).disabled=locked||!panel?.editable;
+    for(const id of ["account-reauth","reauth-submit","reauth-copy","reauth-open","reauth-flow-codex","reauth-flow-siwc","account-bind-siwc","account-bind-oa","account-siwc-mode-toggle"])$(id).disabled=locked||!panel?.editable;
     $("account-proxy").disabled=locked||!panel?.editable||!panel?.proxiesReady;
     for(const id of ["account-concurrency","account-load-factor","account-priority","account-rate"])$(id).disabled=locked||!panel?.editable||!panel?.sched;
     if($("account-protection-section"))$("account-protection-section").inert=locked||!panel?.editable||!panel?.protection;
@@ -2106,9 +2128,52 @@
     }
     return out;
   }
+  function renderDualAuthCard(account) {
+    const card = $("account-dual-auth");
+    if (!card) return;
+    if (!account || account.account_type === "apikey") { card.hidden = true; return; }
+    card.hidden = false;
+    const isSIWC = account.auth_mode === "siwc";
+    const hasOA = account.has_oa_auth === true;
+    const hasSIWC = account.has_siwc_auth === true || isSIWC;
+    const oaPill = $("account-oa-pill"), siwcPill = $("account-siwc-pill");
+    oaPill.textContent = hasOA ? (isSIWC ? "OA 授权：已绑定（仅查额度）" : "OA 授权：已绑定 · 生效中") : "OA 授权：未绑定";
+    oaPill.dataset.state = hasOA ? "oa" : "";
+    siwcPill.textContent = hasSIWC ? (isSIWC ? "SIWC 授权：已绑定 · 打请求中" : "SIWC 授权：已绑定（备用）") : "SIWC 授权：未绑定";
+    siwcPill.dataset.state = hasSIWC ? (isSIWC ? "siwc-active" : "siwc-standby") : "";
+    const swRow = $("account-siwc-switch-row"), sw = $("account-siwc-mode-toggle");
+    swRow.hidden = !(hasOA && hasSIWC);
+    sw?.setAttribute("aria-checked", String(isSIWC));
+    if ($("account-bind-siwc")) $("account-bind-siwc").textContent = hasSIWC ? "重授权 SIWC" : "绑定 SIWC（并切为 SIWC 打请求）";
+    if ($("account-bind-oa")) $("account-bind-oa").textContent = hasOA ? "重授权 OA（查额度）" : "绑定 OA（用于查 5h/7d 额度）";
+  }
   function renderAccountToken(subscription) {
+    const acc = state.accountPanel?.account;
+    renderDualAuthCard(acc);
+    const modePrefix = acc?.auth_mode === "siwc" ? (acc?.has_oa_auth ? "SIWC打请求 · OA查额 · " : "SIWC · ") : "";
     const label = subscription?.label || "套餐未知", expiry = model.expiry(subscription?.expires_at);
-    $("account-token-detail").textContent = `${label} · ${expiry ? `到期 ${expiry.date}（${expiry.text}）` : "没有订阅到期时间"}。刷新令牌立即生效，同时更新套餐和到期时间。`;
+    $("account-token-detail").textContent = `${modePrefix}${label} · ${expiry ? `到期 ${expiry.date}（${expiry.text}）` : "没有订阅到期时间"}。刷新令牌立即生效，同时更新套餐和到期时间。`;
+  }
+  async function toggleAccountSIWCMode() {
+    const panel = state.accountPanel; if (!panel || state.busy || !panel.editable) return;
+    const nextMode = panel.account?.auth_mode === "siwc" ? "codex" : "siwc";
+    state.busy = true; controls(); accountControls(); accountFeedback("");
+    try {
+      const r = await bridge.request("account.siwc-mode", {account_id:panel.id, mode:nextMode});
+      if (!state.alive) return;
+      if (r.account) {
+        panel.account = {...panel.account, ...r.account};
+        const entry = plans.directory[panel.id];
+        plans.directory[panel.id] = {...entry, auth_mode:r.account.auth_mode, has_oa_auth:r.account.has_oa_auth, has_siwc_auth:r.account.has_siwc_auth};
+        if (conc.data[panel.id]) Object.assign(conc.data[panel.id], {auth_mode:r.account.auth_mode, has_oa_auth:r.account.has_oa_auth, has_siwc_auth:r.account.has_siwc_auth});
+      }
+      renderAccountToken(r.subscription);
+      renderTable();
+      accountFeedback(nextMode === "siwc"
+        ? "已开启 SIWC 打请求：已停止 OA 打任何推理与检测请求，OA 仅用于查额度与套餐。"
+        : "已切回普通 OA（Codex）通道，SIWC 授权保留为备用。");
+    } catch (error) { if (state.accountPanel === panel) accountFeedback("切换通道失败：" + error.message, true); }
+    finally { state.busy = false; controls(); accountControls(); }
   }
   async function refreshAccountToken() {
     const panel = state.accountPanel;
@@ -2138,35 +2203,64 @@
     } catch (error) { if (state.accountPanel === panel) { $("account-proxy").replaceChildren(new Option("代理列表读取失败", String(panel.proxyID || 0))); $("account-proxy-hint").textContent = "代理列表读取失败：" + error.message; } }
     finally { if (state.accountPanel === panel) accountControls(); }
   }
-  async function startReauth() {
+  function paintReauthFlowUI(flow) {
+    const isSIWC = flow === "siwc";
+    $("reauth-flow-codex")?.setAttribute("aria-pressed", String(!isSIWC));
+    $("reauth-flow-siwc")?.setAttribute("aria-pressed", String(isSIWC));
+    if ($("reauth-fp-note")) {
+      $("reauth-fp-note").textContent = isSIWC
+        ? "Sign in with ChatGPT（SIWC）：走官方动态客户端 OAuth + JWKS 验签（若原账号为 SIWC 会自动复用原 device_id / client_id）。"
+        : "使用 sub2api-z 原生 Codex OAuth2 通道换票（自动对齐 Linux Codex CLI 指纹与该账号代理）。";
+      $("reauth-fp-note").hidden = false;
+    }
+    if ($("reauth-instructions")) {
+      $("reauth-instructions").textContent = isSIWC
+        ? "1. 打开授权链接，用该账号的 ChatGPT 登录并同意；2. 完整复制浏览器地址栏回调地址（需包含 code、state 和 client_id）粘贴到下面；3. 点「完成授权」。授权完成立即生效，不进入「保存并完成」。"
+        : "1. 打开授权链接，用该账号的 ChatGPT 登录并同意；2. 浏览器会跳到一个打不开的 127.0.0.1 地址，复制地址栏完整内容粘贴到下面；3. 点「完成授权」。授权完成立即生效，不进入「保存并完成」。";
+    }
+    if ($("reauth-code")) {
+      $("reauth-code").placeholder = isSIWC
+        ? "http://localhost:1455/auth/callback?code=…&state=…&client_id=…"
+        : "http://127.0.0.1:1455/auth/callback?code=…&state=…";
+    }
+  }
+  async function startReauth(preferredFlow) {
     const panel = state.accountPanel; if (!panel || state.busy || !panel.editable) return;
     if (panel.proxiesReady && Number($("account-proxy").value) !== (panel.proxyID || 0)) { accountFeedback("代理已修改但还没保存。请先「保存并完成」代理，再重新授权（授权链接使用已保存的代理）。", true); return; }
+    const flow = preferredFlow === "siwc" || preferredFlow === "codex"
+      ? preferredFlow
+      : (panel.reauthFlow || (panel.account?.auth_mode === "siwc" ? "siwc" : "codex"));
+    panel.reauthFlow = flow;
+    paintReauthFlowUI(flow);
     state.busy = true; controls(); accountControls(); accountFeedback("");
     try {
-      const r = await bridge.request("account.reauth-url", {account_id:panel.id});
+      const r = await bridge.request("account.reauth-url", {account_id:panel.id, flow});
       if (state.accountPanel !== panel) return;
       panel.reauth = r; $("reauth-url").value = r.auth_url; $("reauth-code").value = ""; $("reauth-box").hidden = false; $("reauth-code").focus();
-      if ($("reauth-fp-note")) {
-        $("reauth-fp-note").textContent = "使用 sub2api-z 原生 Codex OAuth2 通道换票（自动对齐 Linux Codex CLI 指纹与该账号代理）。";
-        $("reauth-fp-note").hidden = false;
-      }
+      paintReauthFlowUI(r.flow || flow);
     } catch (error) { if (state.accountPanel === panel) accountFeedback("生成授权链接失败：" + error.message, true); }
     finally { state.busy = false; controls(); accountControls(); }
   }
   async function finishReauth() {
     const panel = state.accountPanel; if (!panel?.reauth || state.busy) return;
     const code = $("reauth-code").value.trim(); if (!code) { accountFeedback("请粘贴授权后的回调地址。", true); return; }
+    const flow = panel.reauth.flow || panel.reauthFlow || "codex";
     state.busy = true; controls(); accountControls(); accountFeedback(""); $("reauth-submit").textContent = "正在授权…";
     try {
-      const r = await bridge.request("account.reauth", {account_id:panel.id, code, session_id:panel.reauth.session_id, state:panel.reauth.state});
+      const r = await bridge.request("account.reauth", {account_id:panel.id, code, session_id:panel.reauth.session_id, state:panel.reauth.state, flow});
       if (!state.alive) return;
       const entry = plans.directory[panel.id];
-      plans.directory[panel.id] = {...entry, ...r.subscription, plan:r.naming?.plan ?? entry?.plan};
+      plans.directory[panel.id] = {...entry, ...r.subscription, auth_mode:r.account?.auth_mode ?? entry?.auth_mode, has_oa_auth:r.account?.has_oa_auth ?? entry?.has_oa_auth, has_siwc_auth:r.account?.has_siwc_auth ?? entry?.has_siwc_auth, plan:r.naming?.plan ?? entry?.plan};
+      if (conc.data[panel.id]) Object.assign(conc.data[panel.id], {auth_mode:r.account?.auth_mode || "", has_oa_auth:!!r.account?.has_oa_auth, has_siwc_auth:!!r.account?.has_siwc_auth});
       renderTable();
       if (state.accountPanel !== panel) return;
       panel.reauth = null; $("reauth-box").hidden = true; $("reauth-code").value = "";
+      if (r.account) panel.account = {...panel.account, ...r.account};
       if (r.naming) panel.naming = r.naming;
-      renderAccountToken(r.subscription); accountFeedback("重新授权成功，新令牌已生效。");
+      renderAccountToken(r.subscription);
+      accountFeedback(flow === "siwc"
+        ? (r.account?.has_oa_auth ? "SIWC 绑定成功并已接管全部推理请求；原 OA 授权保留仅用于查询额度。" : "SIWC 重新授权成功，新令牌已生效。")
+        : (r.account?.auth_mode === "siwc" ? "OA 授权绑定成功（仅用于查 5h/7d 额度与套餐，当前仍由 SIWC 打请求）。" : "重新授权成功，新令牌已生效。"));
       await refresh(true);
       if (state.accountPanel === panel && r.account?.status === "active") {
         $("account-status-detail").textContent = "授权已更新，实际调度状态以原版账号管理为准。";
@@ -2999,7 +3093,12 @@
     });
   }
   $("account-refresh-token").addEventListener("click",refreshAccountToken);
-  $("account-reauth").addEventListener("click",startReauth);
+  $("account-reauth").addEventListener("click", () => startReauth());
+  $("account-bind-siwc")?.addEventListener("click", () => startReauth("siwc"));
+  $("account-bind-oa")?.addEventListener("click", () => startReauth("codex"));
+  $("account-siwc-mode-toggle")?.addEventListener("click", toggleAccountSIWCMode);
+  $("reauth-flow-codex")?.addEventListener("click", () => { if (state.accountPanel?.reauthFlow !== "codex") startReauth("codex"); });
+  $("reauth-flow-siwc")?.addEventListener("click", () => { if (state.accountPanel?.reauthFlow !== "siwc") startReauth("siwc"); });
   $("reauth-submit").addEventListener("click",finishReauth);
   $("reauth-cancel").addEventListener("click",()=>{if(state.accountPanel)state.accountPanel.reauth=null;$("reauth-box").hidden=true;$("reauth-code").value="";});
   $("reauth-copy").addEventListener("click",async()=>{try{await navigator.clipboard.writeText($("reauth-url").value);accountFeedback("授权链接已复制。");}catch{$("reauth-url").select();accountFeedback("浏览器不允许复制，已选中链接，请手动复制。");}});

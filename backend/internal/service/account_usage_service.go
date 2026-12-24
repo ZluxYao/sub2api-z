@@ -806,8 +806,8 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 	applyExtraToUsage(usage, account.Extra, now)
 
 	if (force || shouldRefreshOpenAICodexSnapshot(account, usage, now)) && s.shouldProbeOpenAICodexSnapshot(account.ID, now, force) {
-		if adminaccess.RestrictedFromContext(ctx) != nil {
-			// 受限额度读取只调用额度 API，不生成 /responses 合成请求或消费重置次数。
+		if adminaccess.RestrictedFromContext(ctx) != nil || account.IsOpenAISIWC() {
+			// 受限额度读取或 SIWC 模式（开启 SIWC 后严禁 OA 发任何 /responses 推理探针）：只调用只读额度 API (/wham/usage)
 			if s.openAIQuotaService != nil {
 				if quotaUsage, err := s.openAIQuotaService.QueryUsage(WithScopedAdminAccountOperation(ctx, "accounts.usage.read"), account.ID); err == nil {
 					updates := buildOpenAIAutoResetUsageUpdates(quotaUsage, now)
@@ -934,7 +934,7 @@ func (s *AccountUsageService) shouldProbeOpenAICodexSnapshot(accountID int64, no
 }
 
 func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, account *Account) (map[string]any, error) {
-	if account == nil || !account.IsOAuth() {
+	if account == nil || !account.IsOAuth() || account.IsOpenAISIWC() {
 		return nil, nil
 	}
 	accessToken := ""

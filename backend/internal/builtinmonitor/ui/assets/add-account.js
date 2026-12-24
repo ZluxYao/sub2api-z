@@ -310,28 +310,74 @@
     function renderAuth() {
       const box = s.authBox; box.replaceChildren(make("p", "OpenAI 授权", "add-subhead"));
       if (s.token) {
-        box.append(make("p", `已授权：${s.token.email || "未返回邮箱"} · ${s.token.subscription?.label || s.token.plan || "套餐未识别"}。点「添加账号」重试，无需重新授权。`, "field-hint add-authed"));
+        const modeLabel = s.token.auth_mode === "siwc" ? "SIWC" : "Codex OAuth";
+        box.append(make("p", `已授权（${modeLabel}）：${s.token.email || "未返回邮箱"} · ${s.token.subscription?.label || s.token.plan || "套餐未识别"}。点「添加账号」重试，无需重新授权。`, "field-hint add-authed"));
         return;
       }
+      const isSIWC = s.form.auth_flow === "siwc";
+      const modeTabs = make("div", undefined, "model-mode");
+      modeTabs.setAttribute("role", "group"); modeTabs.setAttribute("aria-label", "OpenAI 授权方式");
+      const codexBtn = make("button", "OpenAI OAuth（原生 Codex）"), siwcBtn = make("button", "Sign in with ChatGPT（SIWC）");
+      codexBtn.type = siwcBtn.type = "button";
+      codexBtn.setAttribute("aria-pressed", String(!isSIWC));
+      siwcBtn.setAttribute("aria-pressed", String(isSIWC));
+      const switchFlow = nextFlow => {
+        if (s.busy || s.form.auth_flow === nextFlow) return;
+        s.form.auth_flow = nextFlow;
+        if (s.auth) { s.auth = null; s.callback = ""; note("授权方式已切换，请重新生成授权链接。"); }
+        renderAuth();
+      };
+      codexBtn.addEventListener("click", () => switchFlow("codex"));
+      siwcBtn.addEventListener("click", () => switchFlow("siwc"));
+      modeTabs.append(codexBtn, siwcBtn);
+      box.append(modeTabs);
+
       const row = make("div", undefined, "account-field-row"), gen = make("button", s.auth ? "重新生成授权链接" : "生成授权链接", s.auth ? "" : "primary");
       gen.type = "button"; row.append(gen);
       gen.addEventListener("click", async () => {
         if (s.busy) return; s.busy = true; fail(""); note(""); gen.disabled = true; gen.textContent = "正在生成…"; controls();
-        try { s.auth = await bridge.request("account.add-url", {proxy_id:s.form.proxy_id, fingerprint:fpRuleOf(s.form)}); s.callback = ""; renderAuth(); }
+        try { s.auth = await bridge.request("account.add-url", {proxy_id:s.form.proxy_id, flow:s.form.auth_flow, fingerprint:fpRuleOf(s.form)}); s.callback = ""; renderAuth(); }
         catch (e) { fail("生成授权链接失败：" + e.message); gen.disabled = false; gen.textContent = "生成授权链接"; }
         finally { s.busy = false; controls(); }
       });
       box.append(row);
-      if (!s.auth) { box.append(make("p", "请先在上方选好代理，再生成授权链接，用要添加的 ChatGPT 账号登录并同意。", "field-hint")); return; }
-      const authFPInfo = "使用 sub2api-z 原生 Codex OAuth2 通道换票（自动对齐 Linux Codex CLI 指纹与当前所选代理）。";
+      if (!s.auth) {
+        box.append(make("p", isSIWC
+          ? "SIWC 使用动态客户端直连官方 api.openai.com（无需 Codex 指纹伪装，需要账号具备 SIWC 资格）。请先在上方选好代理再生成链接。"
+          : "请先在上方选好代理，再生成授权链接，用要添加的 ChatGPT 账号登录并同意。", "field-hint"));
+        return;
+      }
+      const authFPInfo = isSIWC
+        ? "Sign in with ChatGPT（SIWC）：走官方动态客户端 OAuth + OpenAI JWKS 验签，完成后直连 api.openai.com（HTTP/WS 双通道）。"
+        : "使用 sub2api-z 原生 Codex OAuth2 通道换票（自动对齐 Linux Codex CLI 指纹与当前所选代理）。";
       const link = make("div", undefined, "reauth-link"), url = make("input"), copy = make("button", "复制"), open = make("button", "打开");
       url.readOnly = true; url.value = s.auth.auth_url; url.setAttribute("aria-label", "授权链接"); copy.type = open.type = "button";
       copy.addEventListener("click", async () => { try { await navigator.clipboard.writeText(url.value); note("授权链接已复制。"); } catch { url.select(); note("浏览器不允许复制，已选中链接，请手动复制。"); } });
       open.addEventListener("click", () => { if (/^https:\/\//.test(url.value)) window.open(url.value, "_blank", "noopener"); });
       link.append(url, copy, open);
-      const code = make("textarea"); code.rows = 2; code.value = s.callback || ""; code.placeholder = "http://127.0.0.1:1455/auth/callback?code=…&state=…"; code.setAttribute("aria-label", "授权回调地址");
-      code.addEventListener("input", () => { s.callback = code.value; });
-      box.append(make("p", authFPInfo, "field-hint"), link, make("p", "登录后浏览器会跳到打不开的 127.0.0.1 地址，复制地址栏完整内容粘贴到这里，再点右下角「授权并添加」。", "field-hint"), code);
+      const code = make("textarea"); code.rows = 2; code.value = s.callback || "";
+      code.placeholder = isSIWC
+        ? "http://localhost:1455/auth/callback?code=…&state=…&client_id=…"
+        : "http://127.0.0.1:1455/auth/callback?code=…&state=…";
+      code.setAttribute("aria-label", "授权回调地址");
+      const checkHint = make("p", "", "field-hint");
+      const paintCheck = () => {
+        if (!isSIWC) { checkHint.hidden = true; return; }
+        const v = code.value.trim();
+        if (!v) { checkHint.hidden = true; return; }
+        let okCode = false, okState = false, okCid = false;
+        try { const u = new URL(v); okCode = !!u.searchParams.get("code"); okState = !!u.searchParams.get("state"); okCid = !!u.searchParams.get("client_id"); } catch {}
+        checkHint.hidden = false;
+        checkHint.textContent = okCode && okState && okCid
+          ? "已识别完整 SIWC 回调参数（code + state + client_id），可直接点右下角「授权并添加」。"
+          : "请粘贴完整回调 URL（需同时包含 code、state 和 client_id，不要只复制 code）。";
+        checkHint.classList.toggle("warn", !(okCode && okState && okCid));
+      };
+      code.addEventListener("input", () => { s.callback = code.value; paintCheck(); });
+      paintCheck();
+      box.append(make("p", authFPInfo, "field-hint"), link, make("p", isSIWC
+        ? "登录后浏览器会跳到一个打不开的本地回调地址，请完整复制地址栏内容（包含 code、state、client_id）粘贴到下方，再点右下角「授权并添加」。"
+        : "登录后浏览器会跳到打不开的 127.0.0.1 地址，复制地址栏完整内容粘贴到这里，再点右下角「授权并添加」。", "field-hint"), code, checkHint);
     }
     function renderDone() {
       const box = make("section", undefined, "add-done"), r = s.result;
@@ -341,7 +387,8 @@
       const region = r.region || "未设置";
       const fpText = r.fpSummary || "跟随全局";
       const pendingTag = s.postPending ? (s.busy ? "（保存中…）" : "（待确认）") : "";
-      info.append(make("span", "套餐"), make("strong", r.planLabel),
+      info.append(make("span", "授权方式"), make("strong", r.authMode === "siwc" ? "Sign in with ChatGPT (SIWC)" : "OpenAI OAuth (Codex)"),
+        make("span", "套餐"), make("strong", r.planLabel),
         make("span", "充值地区"), make("strong", region + (r.region ? pendingTag : "")),
         make("span", "分组"), make("strong", r.account.group_ids.map(gname).join("、") || "未分组"),
         make("span", "模型"), make("strong", r.models.length ? r.models.join("、") : "不限制"), make("span", "名称"), make("strong", r.why));
@@ -388,7 +435,7 @@
       s.busy = true; fail(""); note(""); controls();
       try {
         if (!s.token) {
-          s.token = await bridge.request("account.add-exchange", {code:s.callback, session_id:s.auth.session_id, state:s.auth.state, proxy_id:f.proxy_id});
+          s.token = await bridge.request("account.add-exchange", {code:s.callback, session_id:s.auth.session_id, state:s.auth.state, flow:s.auth.flow || f.auth_flow, proxy_id:f.proxy_id});
           renderAuth(); s.paintPreview?.(); controls();
         }
         const t = s.token, tier = tierOf(t.plan), cfg = config(getConfig());
@@ -405,7 +452,7 @@
         const rawFPRule = fpRuleOf(f);
         const fpRule = rawFPRule.mode && rawFPRule.mode !== "inherit" ? rawFPRule : null;
         const fpSummary = root.monitorFingerprint?.ruleSummary ? root.monitorFingerprint.ruleSummary(getConfig().fingerprint, rawFPRule) : (fpRule ? fpRule.mode : "跟随全局");
-        s.result = {...r, region, fpRule, fpSummary, profileBindToken:t.profile_bind_token || "", models:[...models, ...mappings.map(m => `${m.from} → ${m.to}`)], planLabel, why:named.why};
+        s.result = {...r, region, fpRule, fpSummary, authMode:t.auth_mode || "", profileBindToken:t.profile_bind_token || "", models:[...models, ...mappings.map(m => `${m.from} → ${m.to}`)], planLabel, why:named.why};
       } catch (e) {
         fail((s.token ? "添加失败（授权已保留，可修改后直接点「添加账号」重试）：" : "授权失败：") + e.message);
         s.busy = false; controls(); return;
@@ -423,7 +470,7 @@
     }
     async function open() {
       const cfg = config(getConfig());
-      s = {step:"form", busy:false, form:{...cfg, group_ids:[...cfg.group_ids], models:[], name:"", notes:"", expires_at:null, channel:"auto"}};
+      s = {step:"form", busy:false, form:{...cfg, auth_flow:"codex", group_ids:[...cfg.group_ids], models:[], name:"", notes:"", expires_at:null, channel:"auto"}};
       fail(""); note(""); groups = getGroups() || []; render(); if (!d.open) d.showModal();
       const session = s;
       const [p, g] = await Promise.allSettled([bridge.request("proxy.list"), bridge.request("account.group-options")]);

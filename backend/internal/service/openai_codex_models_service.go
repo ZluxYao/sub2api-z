@@ -1514,7 +1514,7 @@ func isOfficialOpenAICodexAccount(account *Account) bool {
 	if account == nil || account.Platform != PlatformOpenAI {
 		return false
 	}
-	if account.IsOpenAIOAuth() {
+	if account.IsOpenAIOAuth() && !account.IsOpenAISIWC() {
 		return true
 	}
 	return account.IsOpenAIApiKey() && isOfficialOpenAIModelsBaseURL(account.GetOpenAIBaseURL())

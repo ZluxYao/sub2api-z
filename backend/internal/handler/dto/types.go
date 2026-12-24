@@ -270,7 +270,10 @@ type Account struct {
 	RPMStickyBuffer  *int    `json:"rpm_sticky_buffer,omitempty"`
 	UserMsgQueueMode *string `json:"user_msg_queue_mode,omitempty"`
 
-	// sub2api-z: OpenAI OAuth 保号铁闸可视化元数据（全局开关状态、套餐等级、推荐并发、来源与软水线）
+	// sub2api-z: OpenAI OAuth 保号铁闸可视化元数据与双授权（OA+SIWC）状态
+	OpenAIAuthMode          string `json:"openai_auth_mode,omitempty"`
+	HasOpenAIOAAuth         *bool  `json:"has_openai_oa_auth,omitempty"`
+	HasOpenAISIWCAuth       *bool  `json:"has_openai_siwc_auth,omitempty"`
 	ProtectionGlobalEnabled *bool  `json:"protection_global_enabled,omitempty"`
 	ProtectionPlanTier      string `json:"protection_plan_tier,omitempty"`
 	RecommendedConcurrency  *int   `json:"recommended_concurrency,omitempty"`
@@ -397,6 +400,10 @@ type AccountListItem struct {
 	BaseRPM                 *int     `json:"base_rpm,omitempty"`
 	RPMStrategy             *string  `json:"rpm_strategy,omitempty"`
 	RPMStickyBuffer         *int     `json:"rpm_sticky_buffer,omitempty"`
+	OpenAIAuthMode          string   `json:"openai_auth_mode,omitempty"`
+	HasOpenAIOAAuth         *bool    `json:"has_openai_oa_auth,omitempty"`
+	HasOpenAISIWCAuth       *bool    `json:"has_openai_siwc_auth,omitempty"`
+	ProtectionGlobalEnabled *bool    `json:"protection_global_enabled,omitempty"`
 	ProtectionPlanTier      string   `json:"protection_plan_tier,omitempty"`
 	RecommendedConcurrency  *int     `json:"recommended_concurrency,omitempty"`
 	MaxSessionsSource       string   `json:"max_sessions_source,omitempty"`

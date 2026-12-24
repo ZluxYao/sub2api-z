@@ -303,15 +303,30 @@ func (h *OpenAIOAuthHandler) RefreshAccountToken(c *gin.Context) {
 	}
 
 	// Build new credentials from token info
-	newCredentials := h.openaiOAuthService.BuildAccountCredentials(tokenInfo)
-
-	// Preserve non-token settings from existing credentials
-	for k, v := range account.Credentials {
-		if _, exists := newCredentials[k]; !exists {
-			newCredentials[k] = v
+	var newCredentials map[string]any
+	if account.IsOpenAISIWC() && account.HasOpenAIOACredentials() {
+		newCredentials = service.BuildSIWCDualCredentialsFromTokenInfo(account.Credentials, tokenInfo)
+		if oaMerged, _, oaErr := h.openaiOAuthService.RefreshOACredentialsForDualAccount(c.Request.Context(), &service.Account{
+			ID:          account.ID,
+			Platform:    account.Platform,
+			Type:        account.Type,
+			ProxyID:     account.ProxyID,
+			Credentials: newCredentials,
+			Extra:       account.Extra,
+		}); oaErr == nil && oaMerged != nil {
+			newCredentials = oaMerged
 		}
+	} else {
+		newCredentials = h.openaiOAuthService.BuildAccountCredentials(tokenInfo)
+
+		// Preserve non-token settings from existing credentials
+		for k, v := range account.Credentials {
+			if _, exists := newCredentials[k]; !exists {
+				newCredentials[k] = v
+			}
+		}
+		newCredentials = service.NormalizeOpenAIPersonalAccessTokenCredentials(account, tokenInfo, newCredentials)
 	}
-	newCredentials = service.NormalizeOpenAIPersonalAccessTokenCredentials(account, tokenInfo, newCredentials)
 
 	updatedAccount, err := h.adminService.UpdateAccount(c.Request.Context(), accountID, &service.UpdateAccountInput{
 		Credentials: newCredentials,

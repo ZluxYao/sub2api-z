@@ -1771,7 +1771,7 @@ function getAccountPlanType(row: any): string | undefined {
 
 function getOpenAIAuthMode(row: any): string | undefined {
   if (!row || row.platform !== 'openai' || row.type !== 'oauth') return undefined
-  const authMode = row.credentials?.auth_mode
+  const authMode = row.openai_auth_mode || row.credentials?.auth_mode
   return typeof authMode === 'string' && authMode.trim() ? authMode : undefined
 }
 

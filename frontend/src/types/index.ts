@@ -1383,7 +1383,10 @@ export interface Account {
   rpm_sticky_buffer?: number | null
   user_msg_queue_mode?: string | null  // "serialize" | "throttle" | null
 
-  // OpenAI OAuth 保号铁闸可视化元数据
+  // OpenAI OAuth 保号铁闸与双授权（OA+SIWC）可视化元数据
+  openai_auth_mode?: string | null
+  has_openai_oa_auth?: boolean | null
+  has_openai_siwc_auth?: boolean | null
   protection_global_enabled?: boolean | null
   protection_plan_tier?: string | null
   recommended_concurrency?: number | null

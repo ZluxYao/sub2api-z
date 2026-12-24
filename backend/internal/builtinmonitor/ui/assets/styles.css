@@ -2516,6 +2516,19 @@ dialog.sp-dialog.sp-fee-dialog {width:min(640px,calc(100vw - 32px))}
 .badge.fp-off-tag { background: #f1f5f9; color: #64748b; border: 1px solid #e2e8f0; }
 .plan-tag[data-tone="api"] { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
 .account-type-key { color: #1d4ed8; font-weight: 500; }
+.siwc-tag { background: #ecfeff; color: #0e7490; box-shadow: inset 0 0 0 1px rgba(6, 182, 212, .35); margin-left: 4px; font-weight: 600; }
+.oa-quota-tag { background: #f0fdf4; color: #15803d; box-shadow: inset 0 0 0 1px rgba(34, 197, 94, .28); margin-left: 4px; font-weight: 500; }
+.siwc-standby-tag { background: #f8fafc; color: #64748b; box-shadow: inset 0 0 0 1px rgba(148, 163, 184, .35); margin-left: 4px; font-weight: 500; }
+.dual-auth-card { margin: 10px 0 6px; padding: 10px 12px; border-radius: 10px; background: #f8fafc; border: 1px solid #e2e8f0; display: flex; flex-direction: column; gap: 8px; }
+.dual-auth-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.dual-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 500; background: #f1f5f9; color: #64748b; }
+.dual-pill[data-state=oa] { background: #ecfdf5; color: #047857; }
+.dual-pill[data-state=siwc-active] { background: #ecfeff; color: #0e7490; box-shadow: inset 0 0 0 1px rgba(6, 182, 212, .35); }
+.dual-pill[data-state=siwc-standby] { background: #eef2ff; color: #4338ca; }
+.dual-auth-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 6px; border-top: 1px solid #e2e8f0; }
+.dual-auth-switch-row strong { display: block; font-size: 12px; color: #111827; margin-bottom: 2px; }
+.dual-auth-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.dual-auth-actions button { min-height: 28px; padding: 3px 10px; font-size: 12px; }
 @media(max-width:720px) {
  .fp-account-controls { grid-template-columns: 1fr; }
  .fp-capture-form { grid-template-columns: 1fr; }

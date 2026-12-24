@@ -296,7 +296,7 @@ export default {
         burstBadge: '速刷·不限',
         burstTooltip: '速刷放开模式：不限制活跃会话数与本地 RPM（并发 ≥ 20 自动免限或已手动关闭），适合 30 分钟窗口全速刷完',
         globalDisabledBadge: '护栏·全局关',
-        globalDisabledTooltip: '全局保号护栏已关闭：当前所有 OpenAI OAuth 账号暂不限制活跃会话数与本地 RPM，可在「系统设置 → 网关」或「账号检测」顶部开关随时恢复',
+        globalDisabledTooltip: '全局保号护栏已关闭：当前所有 OpenAI OAuth 账号暂不限制活跃会话数与本地 RPM，可在「系统设置 → 网关」或「账号管理」面板顶部开关随时恢复',
         quota: {
           exceeded: '配额已用完，账号暂停调度',
           normal: '配额正常'

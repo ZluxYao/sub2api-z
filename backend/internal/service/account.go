@@ -1915,12 +1915,19 @@ func (a *Account) GetOpenAIAccessToken() string {
 	if !a.IsOpenAI() {
 		return ""
 	}
+	// sub2api-z: SIWC 启用时严格返回 SIWC 令牌，绝不使用 OA 令牌打推理请求
+	if a.IsOpenAISIWC() {
+		return a.GetSIWCAccessToken()
+	}
 	return a.GetCredential("access_token")
 }
 
 func (a *Account) GetOpenAIRefreshToken() string {
 	if !a.IsOpenAIOAuth() {
 		return ""
+	}
+	if a.IsOpenAISIWC() {
+		return a.GetSIWCRefreshToken()
 	}
 	return a.GetCredential("refresh_token")
 }

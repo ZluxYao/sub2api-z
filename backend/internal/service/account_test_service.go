@@ -2312,6 +2312,9 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 
 	switch {
 	case credentialAccount.IsOAuth():
+		if credentialAccount.IsOpenAISIWC() {
+			return s.sendErrorAndEnd(c, "SIWC accounts do not support Codex remote compaction probe")
+		}
 		isOAuth = true
 		if !credentialAccount.IsOpenAIAgentIdentity() {
 			authToken = credentialAccount.GetOpenAIAccessToken()

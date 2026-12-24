@@ -349,6 +349,17 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 		}
 	}
 
+	// sub2api-z: OpenAI OAuth 双授权（OA + SIWC）状态透出
+	if a.IsOpenAIOAuth() {
+		if a.IsOpenAISIWC() {
+			out.OpenAIAuthMode = service.OpenAIAuthModeSIWC
+		}
+		hasOA := a.HasOpenAIOACredentials()
+		hasSIWC := a.HasOpenAISIWCCredentials()
+		out.HasOpenAIOAAuth = &hasOA
+		out.HasOpenAISIWCAuth = &hasSIWC
+	}
+
 	// sub2api-z: OpenAI OAuth / SetupToken 保号铁闸生效阈值与来源透出（默认按套餐预设，支持全局开关与手动覆盖）
 	if a.IsOpenAIOAuthProtectionEligible() {
 		prot := service.ResolveOpenAIOAuthProtection(a)
@@ -512,6 +523,8 @@ func AccountListItemFromAccount(a *Account) *AccountListItem {
 		WindowCostLimit: a.WindowCostLimit, WindowCostStickyReserve: a.WindowCostStickyReserve,
 		MaxSessions: a.MaxSessions, SessionIdleTimeoutMin: a.SessionIdleTimeoutMin, BaseRPM: a.BaseRPM,
 		RPMStrategy: a.RPMStrategy, RPMStickyBuffer: a.RPMStickyBuffer,
+		OpenAIAuthMode: a.OpenAIAuthMode, HasOpenAIOAAuth: a.HasOpenAIOAAuth, HasOpenAISIWCAuth: a.HasOpenAISIWCAuth,
+		ProtectionGlobalEnabled: a.ProtectionGlobalEnabled,
 		ProtectionPlanTier: a.ProtectionPlanTier, RecommendedConcurrency: a.RecommendedConcurrency,
 		MaxSessionsSource: a.MaxSessionsSource, BaseRPMSource: a.BaseRPMSource, RPMSoftLimit: a.RPMSoftLimit,
 		UserMsgQueueMode: a.UserMsgQueueMode,

@@ -35,7 +35,7 @@
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
     document.querySelector("main").hidden = true;
     const panel = element("section", undefined, "web-login");
-    panel.append(element("div", "账号检测", "web-login-brand"), element("h1", "需要管理员登录"), element("p", message));
+    panel.append(element("div", "账号管理", "web-login-brand"), element("h1", "需要管理员登录"), element("p", message));
     const actions = element("div", undefined, "web-login-actions");
     const login = element("a", "前往登录", "web-button primary");
     login.href = "/login"; login.target = "_top";
@@ -172,10 +172,17 @@
     if (!Array.isArray(value) || value.length > 1000 || value.some(id => !Number.isSafeInteger(id) || id <= 0)) throw new Error("账号分组 ID 无效");
     return [...new Set(value)].sort((a,b)=>a-b);
   }
+  const authModeOf = row => (String(row?.openai_auth_mode || row?.credentials?.auth_mode || "").trim().toLowerCase() === "siwc") ? "siwc" : "";
+  const dualAuthOf = row => {
+    const auth_mode = authModeOf(row);
+    const has_siwc_auth = typeof row?.has_openai_siwc_auth === "boolean" ? row.has_openai_siwc_auth : auth_mode === "siwc";
+    const has_oa_auth = typeof row?.has_openai_oa_auth === "boolean" ? row.has_openai_oa_auth : (row?.type === "oauth" && auth_mode !== "siwc");
+    return {auth_mode, has_oa_auth, has_siwc_auth};
+  };
   // apikey: standalone OpenAI API key accounts and supplier channel accounts.
   function accountView(account, id, apikey = false) {
     if (account?.id !== id || account.platform !== "openai" || !(account.type === "oauth" || apikey && account.type === "apikey") || typeof account.schedulable !== "boolean") throw new Error("账号数据不匹配，请刷新后重试。");
-    return {id, account_type:account.type, name:account.name, schedule_enabled:account.schedulable, status:account.status, group_ids:groupIDs(account.group_ids ?? []), proxy_id:Number.isSafeInteger(account.proxy_id) && account.proxy_id > 0 ? account.proxy_id : 0,
+    return {id, account_type:account.type, ...dualAuthOf(account), name:account.name, schedule_enabled:account.schedulable, status:account.status, group_ids:groupIDs(account.group_ids ?? []), proxy_id:Number.isSafeInteger(account.proxy_id) && account.proxy_id > 0 ? account.proxy_id : 0,
       concurrency:Number.isSafeInteger(account.concurrency) ? account.concurrency : 0, load_factor:Number.isSafeInteger(account.load_factor) && account.load_factor > 0 ? account.load_factor : 0,
       priority:Number.isSafeInteger(account.priority) ? account.priority : 0, rate_multiplier:Number.isFinite(account.rate_multiplier) ? account.rate_multiplier : 1};
   }
@@ -251,6 +258,7 @@
     if (!seen.has(id)) throw Error("账号已不在原版列表，请刷新。");
     return {account:describe(row), children};
   }
+  const tokenKeys = ["refresh_token","id_token","email","chatgpt_account_id","chatgpt_user_id","organization_id","plan_type","subscription_expires_at","client_id","auth_mode","scope","device_id","siwc_subject","earliest_refresh_at"];
   async function accountRequest(type, values) {
     const id = values.account_id;
     if (!Number.isSafeInteger(id) || id <= 0) throw new Error("账号 ID 无效");
@@ -284,9 +292,11 @@
         warning:data?.warning === "missing_project_id_temporary" ? "令牌已刷新，但暂未取到 project_id，后台会自动重试。" : ""};
     }
     if (type === "account.reauth-url") {
-      // Native sub2api-z PKCE OAuth2 using this account's saved proxy and Linux Codex CLI transport.
+      // Native sub2api-z PKCE OAuth2 (Codex or SIWC) using this account's saved proxy.
       const row = accountView(await api(path), id);
-      const data = await api("/admin/openai/generate-auth-url", {method:"POST", body:{...(row.proxy_id ? {proxy_id:row.proxy_id} : {})}});
+      const flow = values.flow === "siwc" ? "siwc" : "";
+      const body = {...(row.proxy_id ? {proxy_id:row.proxy_id} : {}), ...(flow ? {flow, account_id:id} : {})};
+      const data = await api("/admin/openai/generate-auth-url", {method:"POST", body});
       if (typeof data?.auth_url !== "string" || typeof data?.session_id !== "string") throw Error("授权链接生成失败");
       let state = String(data.state || "");
       if (!state) { try { state = new URL(data.auth_url).searchParams.get("state") || ""; } catch {} }
@@ -295,26 +305,62 @@
         session_id: data.session_id,
         state,
         redirect_uri: data.redirect_uri || "",
+        flow: flow || "codex",
         native_oauth: true,
       };
     }
     if (type === "account.reauth") {
-      // Accepts the full callback URL or a bare code; exchanges via native sub2api-z OpenAI OAuth2 endpoint.
-      let code = String(values.code || "").trim(), state = String(values.state || "");
-      try { const u = new URL(code); code = u.searchParams.get("code") || ""; state = u.searchParams.get("state") || state; } catch {}
-      if (!code || !values.session_id || !state) throw Error("请粘贴授权后浏览器地址栏中的完整回调地址（含 code 和 state）");
+      // Accepts the full callback URL (required for SIWC so code/state/client_id stay intact) or bare code for Codex OAuth.
+      const flow = values.flow === "siwc" ? "siwc" : "codex";
+      const raw = String(values.code || "").trim();
+      let code = raw, state = String(values.state || ""), clientId = "";
+      try {
+        const u = new URL(raw);
+        code = u.searchParams.get("code") || "";
+        state = u.searchParams.get("state") || state;
+        clientId = u.searchParams.get("client_id") || "";
+      } catch {}
+      if (flow === "siwc") {
+        if (!code || !values.session_id || !state) throw Error("SIWC 重新授权请粘贴浏览器地址栏中的完整回调地址（需包含 code、state 和 client_id）");
+      } else if (!code || !values.session_id || !state) {
+        throw Error("请粘贴授权后浏览器地址栏中的完整回调地址（含 code 和 state）");
+      }
       const row = accountView(await api(path), id);
+      const exchangeBody = {
+        session_id: values.session_id,
+        code: flow === "siwc" && raw.includes("://") ? raw : code,
+        state,
+        ...(clientId ? {client_id: clientId} : {}),
+        ...(row.proxy_id ? {proxy_id: row.proxy_id} : {}),
+      };
       const updated = await sensitive(async token => {
-        const t = await api("/admin/openai/exchange-code", {method:"POST", token, body:{session_id:values.session_id, code, state, ...(row.proxy_id ? {proxy_id:row.proxy_id} : {})}});
+        const t = await api("/admin/openai/exchange-code", {method:"POST", token, body:exchangeBody});
         if (!t?.access_token) throw Error("授权码换取令牌失败");
         const credentials = {access_token:t.access_token, expires_at:t.expires_at};
-        for (const k of ["refresh_token","id_token","email","chatgpt_account_id","chatgpt_user_id","organization_id","plan_type","subscription_expires_at","client_id"]) if (t[k]) credentials[k] = t[k];
+        for (const k of tokenKeys) {
+          const val = t[k];
+          if (val !== undefined && val !== null && val !== "" && val !== 0) credentials[k] = val;
+        }
         const extra = {};
         for (const k of ["email","name","privacy_mode"]) if (t[k]) extra[k] = t[k];
+        // Dual-auth preservation: binding SIWC preserves OA (for quota) and activates SIWC for all requests;
+        // binding OA on a SIWC account preserves SIWC and keeps SIWC active (OA only for quota).
+        if (flow === "siwc") {
+          return api(path + "/siwc-binding", {method:"POST", token, body:{action:"bind_siwc", activate:true, credentials, ...(Object.keys(extra).length ? {extra} : {})}});
+        }
+        if (row.has_siwc_auth) {
+          return api(path + "/siwc-binding", {method:"POST", token, body:{action:"bind_oa", credentials, ...(Object.keys(extra).length ? {extra} : {})}});
+        }
         return api(path + "/apply-oauth-credentials", {method:"POST", token, body:{type:"oauth", credentials, ...(Object.keys(extra).length ? {extra} : {})}});
       });
       const fresh = updated && typeof updated === "object" && updated.id === id ? updated : await api(path);
       return {account:accountView(fresh, id), subscription:subscriptionOf(fresh), naming:namingMetadata(fresh)};
+    }
+    if (type === "account.siwc-mode") {
+      const mode = values.mode === "siwc" ? "siwc" : "codex";
+      const updated = await sensitive(token => api(path + "/siwc-binding", {method:"POST", token, body:{action:"set_mode", mode}}));
+      const fresh = updated && typeof updated === "object" && updated.id === id ? updated : await api(path);
+      return {account:accountView(fresh, id), subscription:subscriptionOf(fresh)};
     }
     if (type === "account.group-options") {
       const directory = await groupDirectory(true);
@@ -550,7 +596,7 @@
     for await (const items of oauthPages(currentToken())) {
       for (const row of items) {
         if (!wanted.delete(row.id)) continue;
-        plans[row.id] = {name:row.name, ...subscriptionOf(row), ...namingMetadata(row)};
+        plans[row.id] = {name:row.name, ...dualAuthOf(row), ...subscriptionOf(row), ...namingMetadata(row)};
       }
       if (!wanted.size) break;
     }
@@ -617,7 +663,8 @@
         const protection = protectionOf(row);
         const activeSessions = Number.isSafeInteger(row.active_sessions) && row.active_sessions >= 0 ? row.active_sessions : 0;
         const currentRpm = Number.isSafeInteger(row.current_rpm) && row.current_rpm >= 0 ? row.current_rpm : 0;
-        out[row.id] = {current, max, available, active_sessions:activeSessions, current_rpm:currentRpm, group_ids:groupIDs(row.group_ids ?? []), ...(Number.isSafeInteger(row.priority) ? {priority:row.priority} : {}), ...(models.length ? {models} : {}), ...(protection ? {protection} : {})};
+        const dual = dualAuthOf(row);
+        out[row.id] = {current, max, available, active_sessions:activeSessions, current_rpm:currentRpm, ...dual, group_ids:groupIDs(row.group_ids ?? []), ...(Number.isSafeInteger(row.priority) ? {priority:row.priority} : {}), ...(models.length ? {models} : {}), ...(protection ? {protection} : {})};
         rows.set(row.id, row);
       }
     }
@@ -927,14 +974,13 @@
     });
     return {entries, pages:data.pages, total:data.total};
   }
-  // 「添加账号」: plugin-owned PKCE OAuth2 (pre-selected fingerprint → auth-url →
-  // plugin token exchange → POST /admin/accounts → bind pre-generated device profile).
-  const tokenKeys = ["refresh_token","id_token","email","chatgpt_account_id","chatgpt_user_id","organization_id","plan_type","subscription_expires_at","client_id"];
+  // 「添加账号」: native sub2api-z PKCE OAuth2 (Codex or SIWC) → POST /admin/accounts.
   const proxyBody = id => Number.isSafeInteger(id) && id > 0 ? {proxy_id:id} : {};
   const fpBody = fp => fp && typeof fp === "object" ? {fingerprint:{mode:String(fp.mode || "inherit"), platform:String(fp.platform || ""), template_id:String(fp.template_id || "")}} : {};
   async function addAccount(type, values) {
     if (type === "account.add-url") {
-      const data = await api("/admin/openai/generate-auth-url", {method:"POST", body:{...proxyBody(values.proxy_id)}});
+      const flow = values.flow === "siwc" ? "siwc" : "";
+      const data = await api("/admin/openai/generate-auth-url", {method:"POST", body:{...proxyBody(values.proxy_id), ...(flow ? {flow} : {})}});
       if (typeof data?.auth_url !== "string" || typeof data?.session_id !== "string") throw Error("授权链接生成失败");
       let state = String(data.state || "");
       if (!state) { try { state = new URL(data.auth_url).searchParams.get("state") || ""; } catch {} }
@@ -943,22 +989,47 @@
         session_id: data.session_id,
         state,
         redirect_uri: data.redirect_uri || "",
+        flow: flow || "codex",
         native_oauth: true,
       };
     }
     if (type === "account.add-exchange") {
-      let code = String(values.code || "").trim(), state = String(values.state || "");
-      try { const u = new URL(code); code = u.searchParams.get("code") || ""; state = u.searchParams.get("state") || state; } catch {}
-      if (!code || !values.session_id || !state) throw Error("请粘贴授权后浏览器地址栏中的完整回调地址（含 code 和 state）");
-      const t = await sensitive(token => api("/admin/openai/exchange-code", {method:"POST", token, body:{session_id:values.session_id, code, state, ...proxyBody(values.proxy_id)}}));
+      const flow = values.flow === "siwc" ? "siwc" : "codex";
+      const raw = String(values.code || "").trim();
+      let code = raw, state = String(values.state || ""), clientId = "";
+      try {
+        const u = new URL(raw);
+        code = u.searchParams.get("code") || "";
+        state = u.searchParams.get("state") || state;
+        clientId = u.searchParams.get("client_id") || "";
+      } catch {}
+      if (flow === "siwc") {
+        if (!code || !values.session_id || !state || !clientId) {
+          throw Error("SIWC 授权请粘贴浏览器地址栏中的完整回调地址（必须同时包含 code、state 和 client_id）");
+        }
+      } else if (!code || !values.session_id || !state) {
+        throw Error("请粘贴授权后浏览器地址栏中的完整回调地址（含 code 和 state）");
+      }
+      const exchangeBody = {
+        session_id: values.session_id,
+        code: flow === "siwc" && raw.includes("://") ? raw : code,
+        state,
+        ...(clientId ? {client_id: clientId} : {}),
+        ...proxyBody(values.proxy_id),
+      };
+      const t = await sensitive(token => api("/admin/openai/exchange-code", {method:"POST", token, body:exchangeBody}));
       if (!t?.access_token) throw Error("授权码换取令牌失败");
       const credentials = {access_token:t.access_token, expires_at:t.expires_at};
-      for (const k of tokenKeys) if (t[k]) credentials[k] = t[k];
+      for (const k of tokenKeys) {
+        const val = t[k];
+        if (val !== undefined && val !== null && val !== "" && val !== 0) credentials[k] = val;
+      }
       const extra = {};
       for (const k of ["email","name","privacy_mode"]) if (t[k]) extra[k] = t[k];
       return {
         credentials,
         extra,
+        auth_mode: String(t.auth_mode || (flow === "siwc" ? "siwc" : "")),
         email: String(t.email || ""),
         plan: String(t.plan_type || ""),
         subscription: subscriptionOf({credentials}),
@@ -1155,7 +1226,7 @@
       }
       return {usage, errors};
     }
-    if (["account.load","account.refresh","account.schedule","account.rename","account.models","account.group-options","account.groups","account.update","account.priority","account.pause","account.protection","account.model-mapping","account.reauth-url","account.reauth","account.delete-preview","account.delete"].includes(type)) return accountRequest(type, values);
+    if (["account.load","account.refresh","account.schedule","account.rename","account.models","account.group-options","account.groups","account.update","account.priority","account.pause","account.protection","account.model-mapping","account.reauth-url","account.reauth","account.siwc-mode","account.delete-preview","account.delete"].includes(type)) return accountRequest(type, values);
     if (type === "history.load") {
       if(!Number.isSafeInteger(values.account_id) || values.account_id===0 || !/^[a-f0-9]{16}$/.test(values.suite))throw Error("历史记录参数无效");
       return api(`/history/${values.account_id}/${values.suite}`,{raw:true,local:true});

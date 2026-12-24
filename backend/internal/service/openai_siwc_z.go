@@ -44,11 +44,14 @@ func (a *Account) SIWCEarliestRefreshAt() int64 {
 	if a == nil || a.Credentials == nil {
 		return 0
 	}
+	if ts := openai.ParseSIWCEarliestRefreshAt(a.Credentials[siwcEarliestRefreshDualKey]); ts > 0 {
+		return ts
+	}
 	return openai.ParseSIWCEarliestRefreshAt(a.Credentials[siwcEarliestRefreshCredKey])
 }
 
 // siwcShouldDeferRefresh returns true when OpenAI specified earliest_refresh_at in the future
-// and the current access_token is still unexpired (matches open-webui-chatgpt-siwc).
+// and the current SIWC access_token is still unexpired (matches open-webui-chatgpt-siwc).
 func siwcShouldDeferRefresh(account *Account, now time.Time) bool {
 	if !account.IsOpenAISIWC() {
 		return false
@@ -57,7 +60,7 @@ func siwcShouldDeferRefresh(account *Account, now time.Time) bool {
 	if earliest <= 0 || now.Unix() >= earliest {
 		return false
 	}
-	if expiresAt := account.GetCredentialAsTime("expires_at"); expiresAt != nil && expiresAt.After(now) {
+	if expiresAt := account.GetSIWCExpiresAt(); expiresAt != nil && expiresAt.After(now) {
 		return true
 	}
 	return false
@@ -112,14 +115,14 @@ func (s *OpenAIOAuthService) GenerateAuthURLWithFlow(
 	existingClientID := ""
 	idTokenHint := ""
 	loginHint := ""
-	if existingAccount != nil && existingAccount.IsOpenAISIWC() {
-		if savedDevice := strings.TrimSpace(existingAccount.GetCredential(siwcDeviceIDCredentialKey)); savedDevice != "" {
+	if existingAccount != nil && existingAccount.HasOpenAISIWCCredentials() {
+		if savedDevice := existingAccount.GetSIWCDeviceID(); savedDevice != "" {
 			deviceID = strings.TrimPrefix(strings.ToLower(savedDevice), "urn:uuid:")
 		}
-		if savedClient := strings.TrimSpace(existingAccount.GetCredential("client_id")); savedClient != "" && savedClient != openai.SIWCDynamicClientID {
+		if savedClient := existingAccount.GetSIWCClientID(); savedClient != "" && savedClient != openai.SIWCDynamicClientID {
 			existingClientID = savedClient
 		}
-		idTokenHint = strings.TrimSpace(existingAccount.GetCredential("id_token"))
+		idTokenHint = existingAccount.GetSIWCIDToken()
 		loginHint = strings.TrimSpace(existingAccount.GetCredential("email"))
 	} else if existingAccount != nil {
 		loginHint = strings.TrimSpace(existingAccount.GetCredential("email"))
@@ -269,8 +272,8 @@ func (s *OpenAIOAuthService) exchangeSIWCCode(ctx context.Context, input *OpenAI
 }
 
 func (s *OpenAIOAuthService) refreshSIWCAccountToken(ctx context.Context, account *Account, proxyURL string) (*OpenAITokenInfo, error) {
-	clientID := strings.TrimSpace(account.GetCredential("client_id"))
-	refreshToken := strings.TrimSpace(account.GetCredential("refresh_token"))
+	clientID := account.GetSIWCClientID()
+	refreshToken := account.GetSIWCRefreshToken()
 	if clientID == "" || clientID == openai.SIWCDynamicClientID || refreshToken == "" {
 		return nil, infraerrors.BadRequest("OPENAI_SIWC_CREDENTIALS_MISSING", "SIWC requires its issued client_id and refresh_token; reauthorize ChatGPT")
 	}
@@ -278,18 +281,18 @@ func (s *OpenAIOAuthService) refreshSIWCAccountToken(ctx context.Context, accoun
 	// Honor earliest_refresh_at when access_token is still valid.
 	if siwcShouldDeferRefresh(account, time.Now()) {
 		info := &OpenAITokenInfo{
-			AccessToken:       account.GetCredential("access_token"),
+			AccessToken:       account.GetSIWCAccessToken(),
 			RefreshToken:      refreshToken,
-			IDToken:           account.GetCredential("id_token"),
+			IDToken:           account.GetSIWCIDToken(),
 			ClientID:          clientID,
 			AuthMode:          OpenAIAuthModeSIWC,
-			Scope:             account.GetCredential(siwcScopeCredentialKey),
-			DeviceID:          account.GetCredential(siwcDeviceIDCredentialKey),
-			SIWCSubject:       account.GetCredential(siwcSubjectCredentialKey),
+			Scope:             account.GetSIWCScope(),
+			DeviceID:          account.GetSIWCDeviceID(),
+			SIWCSubject:       strings.TrimSpace(account.GetCredential(siwcSubjectCredentialKey)),
 			EarliestRefreshAt: account.SIWCEarliestRefreshAt(),
 			Email:             account.GetCredential("email"),
 		}
-		if expiresAt := account.GetCredentialAsTime("expires_at"); expiresAt != nil {
+		if expiresAt := account.GetSIWCExpiresAt(); expiresAt != nil {
 			info.ExpiresAt = expiresAt.Unix()
 			info.ExpiresIn = int64(time.Until(*expiresAt).Seconds())
 		}
@@ -315,12 +318,12 @@ func (s *OpenAIOAuthService) refreshSIWCAccountToken(ctx context.Context, accoun
 		tokenResp,
 		identity,
 		clientID,
-		strings.TrimSpace(account.GetCredential(siwcDeviceIDCredentialKey)),
+		account.GetSIWCDeviceID(),
 		savedSubject,
 	)
 	info.refreshedAt = time.Now().UTC()
 	if info.Scope == "" {
-		info.Scope = strings.TrimSpace(account.GetCredential(siwcScopeCredentialKey))
+		info.Scope = account.GetSIWCScope()
 	}
 	if info.Email == "" {
 		info.Email = strings.TrimSpace(account.GetCredential("email"))

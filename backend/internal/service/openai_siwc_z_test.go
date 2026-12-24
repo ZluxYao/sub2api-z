@@ -340,3 +340,202 @@ func TestSIWCGatewayHTTPAndWSBoundariesAndEligibility(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &bodyObj))
 	require.Equal(t, siwcNotEligibleCode, bodyObj["error"]["code"])
 }
+
+func TestOpenAIDualAuthCredentialSeparationAndMigration(t *testing.T) {
+	oaExp := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	siwcExp := time.Now().Add(6 * time.Hour).UTC().Format(time.RFC3339)
+
+	// 1) Start from standard OA account, bind SIWC (activate=true) -> dual auth with SIWC active.
+	existingOA := map[string]any{
+		"access_token":            "oa-at-1",
+		"refresh_token":           "oa-rt-1",
+		"id_token":                "oa-id-1",
+		"expires_at":              oaExp,
+		"client_id":               openai.ClientID,
+		"chatgpt_account_id":      "acct-oa-1",
+		"plan_type":               "pro",
+		"subscription_expires_at": "2027-01-01T00:00:00Z",
+	}
+	incomingSIWC := map[string]any{
+		"access_token":        "siwc-at-1",
+		"refresh_token":       "siwc-rt-1",
+		"id_token":            "siwc-id-1",
+		"expires_at":          siwcExp,
+		"client_id":           "app_siwc_1",
+		"device_id":           "dev-siwc-1",
+		"scope":               openai.SIWCScope,
+		"siwc_subject":        "user-sub-1",
+		"earliest_refresh_at": strconv.FormatInt(time.Now().Add(4*time.Hour).Unix(), 10),
+		"auth_mode":           OpenAIAuthModeSIWC,
+		"plan_type":           "plus", // should NOT overwrite existing OA plan_type
+	}
+
+	merged := BuildSIWCDualCredentials(existingOA, incomingSIWC, true)
+	acc := &Account{
+		ID:          77,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Credentials: merged,
+	}
+
+	require.True(t, acc.IsOpenAISIWC())
+	require.True(t, acc.HasOpenAIOACredentials())
+	require.True(t, acc.HasOpenAISIWCCredentials())
+	require.True(t, acc.IsOpenAIDualAuth())
+	require.False(t, acc.UsesOpenAICodexProtocol())
+
+	// Strict token separation: active inference token is SIWC, OA token is isolated for quota only.
+	require.Equal(t, "siwc-at-1", acc.GetOpenAIAccessToken())
+	require.Equal(t, "siwc-rt-1", acc.GetOpenAIRefreshToken())
+	require.Equal(t, "siwc-at-1", acc.GetSIWCAccessToken())
+	require.Equal(t, "app_siwc_1", acc.GetSIWCClientID())
+	require.Equal(t, "oa-at-1", acc.GetOpenAIOAAccessToken())
+	require.Equal(t, "oa-rt-1", acc.GetOpenAIOARefreshToken())
+	require.Equal(t, "pro", acc.GetCredential("plan_type"))
+	require.Equal(t, "2027-01-01T00:00:00Z", acc.GetCredential("subscription_expires_at"))
+
+	// Cache keys are completely isolated between SIWC inference, OA inference, and OA quota.
+	siwcKey := OpenAITokenCacheKey(acc)
+	oaQuotaKey := OpenAIOAQuotaTokenCacheKey(acc)
+	require.Equal(t, "openai:account:77:siwc", siwcKey)
+	require.Equal(t, "openai:account:oa:77", oaQuotaKey)
+	require.NotEqual(t, siwcKey, oaQuotaKey)
+
+	// Switching auth_mode off falls back to OA while keeping SIWC credentials intact.
+	delete(acc.Credentials, openAIAuthModeCredentialKey)
+	require.False(t, acc.IsOpenAISIWC())
+	require.True(t, acc.IsOpenAIDualAuth())
+	require.Equal(t, "oa-at-1", acc.GetOpenAIAccessToken())
+	require.Equal(t, "siwc-at-1", acc.GetSIWCAccessToken())
+	require.Equal(t, "openai:account:77", OpenAITokenCacheKey(acc))
+
+	// 2) Legacy pure-SIWC account (top-level tokens) binds OA -> auto-migrates SIWC to siwc_* and stays on SIWC!
+	legacyPureSIWC := map[string]any{
+		"access_token":  "legacy-siwc-at",
+		"refresh_token": "legacy-siwc-rt",
+		"expires_at":    siwcExp,
+		"client_id":     "app_legacy_siwc",
+		"auth_mode":     OpenAIAuthModeSIWC,
+	}
+	legacyAcc := &Account{ID: 78, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: legacyPureSIWC}
+	require.True(t, legacyAcc.IsOpenAISIWC())
+	require.True(t, legacyAcc.HasOpenAISIWCCredentials())
+	require.False(t, legacyAcc.HasOpenAIOACredentials())
+
+	migrated := BuildOADualCredentials(legacyPureSIWC, map[string]any{
+		"access_token":       "new-oa-at",
+		"refresh_token":      "new-oa-rt",
+		"expires_at":         oaExp,
+		"chatgpt_account_id": "acct-oa-78",
+		"plan_type":          "team",
+	}, true)
+	migratedAcc := &Account{ID: 78, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: migrated}
+	require.True(t, migratedAcc.IsOpenAISIWC())
+	require.True(t, migratedAcc.IsOpenAIDualAuth())
+	require.Equal(t, "legacy-siwc-at", migratedAcc.GetOpenAIAccessToken())
+	require.Equal(t, "legacy-siwc-rt", migratedAcc.GetSIWCRefreshToken())
+	require.Equal(t, "app_legacy_siwc", migratedAcc.GetSIWCClientID())
+	require.Equal(t, "new-oa-at", migratedAcc.GetOpenAIOAAccessToken())
+	require.Equal(t, "team", migratedAcc.GetCredential("plan_type"))
+}
+
+func TestOpenAIDualAuthQuotaTokenProviderAndZeroCodexProbe(t *testing.T) {
+	// Pure SIWC account cannot query OA quota and must return a clear structured error.
+	provider := NewOpenAITokenProvider(nil, nil, nil)
+	pureSIWC := newTestSIWCAccount()
+	_, err := provider.GetOAAccessTokenForQuota(context.Background(), pureSIWC)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "SIWC")
+
+	// Dual-auth account (SIWC active) returns OA access token strictly for quota queries.
+	oaExp := time.Now().Add(3 * time.Hour).UTC().Format(time.RFC3339)
+	dualAcc := &Account{
+		ID:       90,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+		Credentials: BuildSIWCDualCredentials(
+			map[string]any{
+				"access_token":  "oa-quota-only-at",
+				"refresh_token": "oa-quota-only-rt",
+				"expires_at":    oaExp,
+			},
+			map[string]any{
+				"access_token":  "siwc-inference-at",
+				"refresh_token": "siwc-inference-rt",
+				"expires_at":    oaExp,
+				"client_id":     "app_siwc_90",
+				"auth_mode":     OpenAIAuthModeSIWC,
+			},
+			true,
+		),
+	}
+	quotaTok, err := provider.GetOAAccessTokenForQuota(context.Background(), dualAcc)
+	require.NoError(t, err)
+	require.Equal(t, "oa-quota-only-at", quotaTok)
+	require.Equal(t, "siwc-inference-at", dualAcc.GetOpenAIAccessToken())
+
+	// probeOpenAICodexSnapshot must short-circuit with nil, nil for SIWC accounts (zero OA inference probes).
+	usageSvc := &AccountUsageService{}
+	snap, err := usageSvc.probeOpenAICodexSnapshot(context.Background(), dualAcc)
+	require.NoError(t, err)
+	require.Nil(t, snap)
+}
+
+func TestOpenAIDualAuthRefresherAndSensitiveRedaction(t *testing.T) {
+	oaExp := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	client := &stubSIWCOAuthClient{
+		refreshToken: &openai.TokenResponse{
+			AccessToken:  "siwc-at-refreshed",
+			RefreshToken: "siwc-rt-refreshed",
+			IDToken:      "siwc-id-refreshed",
+			ExpiresIn:    3600,
+			Scope:        openai.SIWCScope,
+		},
+		refreshID: &openai.SIWCIdentity{Subject: "sub-refreshed"},
+	}
+	oauthSvc := NewOpenAIOAuthService(nil, client)
+	refresher := NewOpenAITokenRefresher(oauthSvc, nil)
+
+	dualAcc := &Account{
+		ID:       91,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+		Credentials: BuildSIWCDualCredentials(
+			map[string]any{
+				"access_token":  "oa-at-untouched",
+				"refresh_token": "oa-rt-untouched",
+				"expires_at":    oaExp,
+				"plan_type":     "pro",
+			},
+			map[string]any{
+				"access_token":  "siwc-at-old",
+				"refresh_token": "siwc-rt-old",
+				"expires_at":    time.Now().Add(-10 * time.Minute).UTC().Format(time.RFC3339),
+				"client_id":     "app_siwc_91",
+				"auth_mode":     OpenAIAuthModeSIWC,
+			},
+			true,
+		),
+	}
+
+	updatedCreds, err := refresher.Refresh(context.Background(), dualAcc)
+	require.NoError(t, err)
+	require.Equal(t, 1, client.refreshCalls)
+	require.Equal(t, "siwc-at-refreshed", updatedCreds["siwc_access_token"])
+	require.Equal(t, "siwc-rt-refreshed", updatedCreds["siwc_refresh_token"])
+	require.Equal(t, "oa-at-untouched", updatedCreds["access_token"])
+	require.Equal(t, "oa-rt-untouched", updatedCreds["refresh_token"])
+	require.Equal(t, "pro", updatedCreds["plan_type"])
+	require.Equal(t, OpenAIAuthModeSIWC, updatedCreds["auth_mode"])
+
+	// Sensitive credential keys cover dedicated SIWC secrets so frontend/audit logs never leak them.
+	require.True(t, IsSensitiveCredentialKey("siwc_access_token"))
+	require.True(t, IsSensitiveCredentialKey("siwc_refresh_token"))
+	require.True(t, IsSensitiveCredentialKey("siwc_id_token"))
+	preserved := MergePreservingSensitiveCreds(updatedCreds, map[string]any{
+		"plan_type": "pro",
+	})
+	require.Equal(t, "siwc-at-refreshed", preserved["siwc_access_token"])
+	require.Equal(t, "siwc-rt-refreshed", preserved["siwc_refresh_token"])
+	require.Equal(t, "oa-at-untouched", preserved["access_token"])
+}

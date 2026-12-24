@@ -239,7 +239,7 @@
       const cell=cells.intelligence(account), box=wrap("sp-iq-detail");
       box.append(...cell.childNodes);iq.append(box);
     }else iq.append(hint("保存通道并建号后开始检测。"));
-    iq.append(hint("和账号检测共用题库、策略与历史。定时检测判为降智会立即复测 2 次；悬停色条查看每次的回答。"));
+    iq.append(hint("和账号管理共用题库、策略与历史。定时检测判为降智会立即复测 2 次；悬停色条查看每次的回答。"));
     const errors=row.errors,err=errorView(p,errors);
     const quality=wrap("sp-section",e("h3","缓存、延迟与上游报错"));
     const cache=cacheView(p,ch,row,ctx.day);
@@ -496,7 +496,7 @@
     const showNotice=(msg,success=false)=>{
       notice.className=success?"sp-ok":"sp-warning";notice.textContent=msg;notice.hidden=!msg;lastNotice=Date.now();
     };
-    const back=button("‹ 账号检测",()=>{clearTimeout(timer);traffic.cancel();page.hidden=true;main.classList.remove("sp-active");open.focus();});
+    const back=button("‹ 账号管理",()=>{clearTimeout(timer);traffic.cancel();page.hidden=true;main.classList.remove("sp-active");open.focus();});
     const editor=(p,extra={})=>window.monitorSupplierEditor.open({...ctx,save,accounts,groups,native,...extra},p);
     const reload=button("刷新",()=>load(true));
     const traffic=trafficWindow(bridge,()=>{if(!page.hidden){site.paint();pool.paint();}});

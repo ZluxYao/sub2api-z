@@ -569,7 +569,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true,
       requiresAdmin: true,
-      title: 'Degradation Monitor',
+      title: 'Account Manager',
       titleKey: 'admin.accountMonitor.title',
       descriptionKey: 'admin.accountMonitor.description'
     }

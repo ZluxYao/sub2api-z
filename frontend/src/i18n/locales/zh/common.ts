@@ -183,7 +183,7 @@ export default {
     subscriptions: '订阅管理',
     accounts: '账号管理',
     accountLifecycle: '账号生命周期',
-    accountMonitor: '账号检测',
+    accountMonitor: '账号管理',
     costYield: '成本与产出',
     plugins: '插件管理',
     proxies: 'IP管理',

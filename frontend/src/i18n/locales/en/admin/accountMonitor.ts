@@ -1,7 +1,7 @@
 export default {
   accountMonitor: {
-    title: 'Degradation Monitor',
-    description: 'Native intelligence probing and 3-rule healthy-group auto dispatch (zero modification to official Accounts view)',
+    title: 'Account Manager',
+    description: 'Built-in custom account management panel with OAuth/SIWC auth, protection guardrails, IQ probing, quota stats, auto dispatch, and 503 stats',
     dispatchModes: {
       off: 'Off (Manual Only)',
       shadow: 'Shadow Mode (Probe & Dry-Run Only)',

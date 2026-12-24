@@ -324,6 +324,23 @@ export async function refreshCredentials(id: number): Promise<RefreshCredentials
   return 'account' in data ? data : { account: data }
 }
 
+export async function manageSIWCBinding(
+  id: number,
+  payload: {
+    action: 'bind_siwc' | 'bind_oa' | 'set_mode' | 'unbind_siwc'
+    mode?: 'siwc' | 'codex'
+    activate?: boolean
+    credentials?: Record<string, unknown>
+    extra?: Record<string, unknown>
+  }
+): Promise<Account> {
+  const { data } = await apiClient.post<Account>(
+    `/admin/accounts/${id}/siwc-binding`,
+    payload
+  )
+  return data
+}
+
 /**
  * Apply OAuth credentials after re-authorization.
  *
@@ -1173,6 +1190,7 @@ export const accountsAPI = {
   testAccount,
   refreshCredentials,
   applyOAuthCredentials,
+  manageSIWCBinding,
   getStats,
   clearError,
   getUsage,

@@ -47,7 +47,12 @@ func (c *CompositeTokenCacheInvalidator) InvalidateToken(ctx context.Context, ac
 		}
 		keysToDelete = append(keysToDelete, AntigravityTokenCacheKey(account))
 	case PlatformOpenAI:
-		keysToDelete = append(keysToDelete, OpenAITokenCacheKey(account))
+		keysToDelete = append(keysToDelete,
+			OpenAITokenCacheKey(account),
+			"openai:"+accountIDKey,
+			"openai:"+accountIDKey+":siwc",
+			OpenAIOAQuotaTokenCacheKey(account),
+		)
 	case PlatformGrok:
 		keysToDelete = append(keysToDelete, GrokTokenCacheKey(account))
 		keysToDelete = append(keysToDelete, "grok:"+accountIDKey)

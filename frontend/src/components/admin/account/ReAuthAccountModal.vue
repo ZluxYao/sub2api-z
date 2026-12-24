@@ -433,11 +433,35 @@ const handleExchangeCode = async () => {
     const extra = oauthClient.buildExtraInfo(tokenInfo)
 
     try {
-      const updatedAccount = await adminAPI.accounts.applyOAuthCredentials(props.account.id, {
-        type: 'oauth',
-        credentials,
-        extra
-      })
+      const isSIWCFlow = oauthFlowRef.value?.inputMethod === 'siwc' || tokenInfo.auth_mode === 'siwc'
+      const hasSIWCOnAccount =
+        props.account.has_openai_siwc_auth === true ||
+        props.account.openai_auth_mode === 'siwc' ||
+        (props.account.credentials as Record<string, unknown> | undefined)?.auth_mode === 'siwc'
+
+      // sub2api-z: 双授权保留——绑定 SIWC 时保留 OA（仅查额度）并自动开启 SIWC 打请求；
+      // 对已有 SIWC 的账号绑定 OA 时保留 SIWC 推理通道不变，避免互相覆盖。
+      let updatedAccount: Account
+      if (isSIWCFlow) {
+        updatedAccount = await adminAPI.accounts.manageSIWCBinding(props.account.id, {
+          action: 'bind_siwc',
+          activate: true,
+          credentials,
+          extra
+        })
+      } else if (hasSIWCOnAccount) {
+        updatedAccount = await adminAPI.accounts.manageSIWCBinding(props.account.id, {
+          action: 'bind_oa',
+          credentials,
+          extra
+        })
+      } else {
+        updatedAccount = await adminAPI.accounts.applyOAuthCredentials(props.account.id, {
+          type: 'oauth',
+          credentials,
+          extra
+        })
+      }
 
       appStore.showSuccess(t('admin.accounts.reAuthorizedSuccess'))
       emit('reauthorized', updatedAccount)

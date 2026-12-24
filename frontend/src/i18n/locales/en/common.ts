@@ -183,7 +183,7 @@ export default {
     subscriptions: 'Subscriptions',
     accounts: 'Accounts',
     accountLifecycle: 'Account Lifecycle',
-    accountMonitor: 'Degradation Monitor',
+    accountMonitor: 'Account Manager',
     costYield: 'Cost & Yield',
     plugins: 'Plugins',
     proxies: 'Proxies',

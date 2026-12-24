@@ -1435,13 +1435,28 @@ func (h *AccountHandler) refreshSingleAccount(ctx context.Context, account *serv
 			return nil, "", err
 		}
 
-		newCredentials = h.openaiOAuthService.BuildAccountCredentials(tokenInfo)
-		for k, v := range account.Credentials {
-			if _, exists := newCredentials[k]; !exists {
-				newCredentials[k] = v
+		if account.IsOpenAISIWC() && account.HasOpenAIOACredentials() {
+			// sub2api-z: 双授权 SIWC 账号刷新 SIWC 时写入独立 siwc_* 键，并顺带 best-effort 刷新 OA 额度/套餐元数据
+			newCredentials = service.BuildSIWCDualCredentialsFromTokenInfo(account.Credentials, tokenInfo)
+			if oaMerged, _, oaErr := h.openaiOAuthService.RefreshOACredentialsForDualAccount(ctx, &service.Account{
+				ID:          account.ID,
+				Platform:    account.Platform,
+				Type:        account.Type,
+				ProxyID:     account.ProxyID,
+				Credentials: newCredentials,
+				Extra:       account.Extra,
+			}); oaErr == nil && oaMerged != nil {
+				newCredentials = oaMerged
 			}
+		} else {
+			newCredentials = h.openaiOAuthService.BuildAccountCredentials(tokenInfo)
+			for k, v := range account.Credentials {
+				if _, exists := newCredentials[k]; !exists {
+					newCredentials[k] = v
+				}
+			}
+			newCredentials = service.NormalizeOpenAIPersonalAccessTokenCredentials(account, tokenInfo, newCredentials)
 		}
-		newCredentials = service.NormalizeOpenAIPersonalAccessTokenCredentials(account, tokenInfo, newCredentials)
 	} else if account.Platform == service.PlatformGemini {
 		tokenInfo, err := h.geminiOAuthService.RefreshAccountToken(ctx, account)
 		if err != nil {
@@ -1550,8 +1565,10 @@ func (h *AccountHandler) refreshSingleAccount(ctx context.Context, account *serv
 			}
 		}
 
-		// OpenAI OAuth: 刷新成功后检查并设置 privacy_mode
-		h.adminService.EnsureOpenAIPrivacy(ctx, updatedAccount)
+		// OpenAI OAuth: 刷新成功后检查并设置 privacy_mode（SIWC 启用时跳过 OA 隐私请求）
+		if !updatedAccount.IsOpenAISIWC() {
+			h.adminService.EnsureOpenAIPrivacy(ctx, updatedAccount)
+		}
 		// Antigravity OAuth: 刷新成功后检查并设置 privacy_mode
 		h.adminService.EnsureAntigravityPrivacy(ctx, updatedAccount)
 	})

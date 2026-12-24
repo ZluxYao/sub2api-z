@@ -115,7 +115,7 @@ func (r *OpenAITokenRefresher) NeedsRefresh(account *Account, refreshWindow time
 	if strings.TrimSpace(account.GetOpenAIRefreshToken()) == "" {
 		return false
 	}
-	expiresAt := account.GetCredentialAsTime("expires_at")
+	expiresAt := account.GetOpenAIActiveExpiresAt()
 	if expiresAt == nil {
 		return account.IsRateLimited()
 	}
@@ -133,6 +133,11 @@ func (r *OpenAITokenRefresher) Refresh(ctx context.Context, account *Account) (m
 	tokenInfo, err := r.openaiOAuthService.RefreshAccountToken(ctx, account)
 	if err != nil {
 		return nil, err
+	}
+
+	// sub2api-z: 双授权 SIWC 账号仅将刷新结果写入独立 siwc_* 键，绝不覆盖 OA 的 access_token/refresh_token/套餐信息
+	if account.IsOpenAISIWC() && account.HasOpenAIOACredentials() {
+		return BuildSIWCDualCredentialsFromTokenInfo(account.Credentials, tokenInfo), nil
 	}
 
 	// 使用服务提供的方法构建新凭证，并保留原有字段

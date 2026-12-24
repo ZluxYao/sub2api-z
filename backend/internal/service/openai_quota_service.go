@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -263,10 +264,14 @@ type openAIQuotaAuthErrorRepository interface {
 func (s *OpenAIQuotaService) quotaTokenRevokedError(ctx context.Context, owner *Account, accessToken string) error {
 	const message = "Token revoked (401): OpenAI OAuth authorization is invalid. Please reauthorize this account."
 	upstreamErr := infraerrors.New(http.StatusUnauthorized, "OPENAI_QUOTA_UPSTREAM_ERROR", message)
+	// sub2api-z: 双授权账号开启 SIWC 后，OA 仅查额度不打推理；OA 额度令牌 401 绝不能停掉正在正常服务的 SIWC 账号
+	if owner != nil && owner.IsOpenAISIWC() {
+		return infraerrors.New(http.StatusUnauthorized, "OPENAI_QUOTA_OA_REVOKED", "OA quota authorization is invalid (401); please reauthorize OA on this account (SIWC inference remains active)")
+	}
 	// The token cache may already be stale. Also check the credential snapshot
 	// atomically on write, in case the account changed during the network call.
 	if owner == nil || !owner.IsOpenAIOAuth() || owner.Status != StatusActive ||
-		accessToken == "" || owner.GetOpenAIAccessToken() != accessToken {
+		accessToken == "" || owner.GetOpenAIOAAccessToken() != accessToken {
 		return upstreamErr
 	}
 	repo, ok := s.accountRepo.(openAIQuotaAuthErrorRepository)
@@ -576,8 +581,13 @@ func (s *OpenAIQuotaService) prepareUpstreamCall(ctx context.Context, accountID 
 		if s.tokenProvider == nil {
 			return "", "", "", false, infraerrors.New(http.StatusInternalServerError, "OPENAI_QUOTA_NOT_CONFIGURED", "openai quota token provider is not configured")
 		}
-		accessToken, err = s.tokenProvider.GetAccessToken(ctx, account)
+		// sub2api-z: 双授权 SIWC 账号查额度严格走独立 OA 令牌，绝不用 SIWC 令牌撞 /wham/usage
+		accessToken, err = s.tokenProvider.GetOAAccessTokenForQuota(ctx, account)
 		if err != nil {
+			var infraErr *infraerrors.ApplicationError
+			if errors.As(err, &infraErr) {
+				return "", "", "", false, infraErr
+			}
 			return "", "", "", false, infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_TOKEN_UNAVAILABLE", "failed to acquire access token: %v", err)
 		}
 		if strings.TrimSpace(accessToken) == "" {

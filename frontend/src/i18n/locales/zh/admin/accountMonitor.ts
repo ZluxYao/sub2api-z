@@ -1,7 +1,7 @@
 export default {
   accountMonitor: {
-    title: '账号检测',
-    description: '内置完整账号检测、智商色条、额度统计、自动调度、供应商与 503 统计（独立页面，不修改原版账号管理）',
+    title: '账号管理',
+    description: '内置自有账号管理面板：包含 OAuth / SIWC 授权、保号护栏、智商检测、额度统计、自动调度、供应商与 503 统计',
     dispatchModes: {
       off: '关闭（仅手动检测）',
       shadow: '影子模式（仅检测与模拟记录，不挪组）',

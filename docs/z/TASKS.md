@@ -9,10 +9,10 @@
 
 ## 1. 当前快照
 
-- **所在分支**：`main-z`（当前版本 `v0.2.32-z.22`）
+- **所在分支**：`main-z`（当前版本 `v0.2.32-z.23`，已提交推送发版）
 - **官方基线**：`v0.2.32`（commit `998890b2d`）
 - **远端配置**：`origin` 已绑定 `https://github.com/ZluxYao/sub2api-z.git`；`upstream` 已绑定 `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推）
-- **当前阶段**：已完成并推送发版 `v0.2.32-z.22`（Z-09 增强：OpenAI OAuth 保号护栏全局总开关 + 四档可编辑全局默认预设 + `Pro 500` 独立档位 + Team 默认无上限 + 全账号含 API Key 实时并发/活跃会话/RPM 观测 + `/account-monitor/` 顶部一键开关与全局设置弹窗 + 原版后台系统设置同步）
+- **当前阶段**：已发版 `v0.2.32-z.23`（自有「账号管理」面板 `/account-monitor/` 补齐 SIWC 授权登录/重授权/徽章 + 更名为「账号管理」+ 同账号双授权：**OA 仅用于查 5h/7d 额度与套餐元数据，开启 SIWC 后停止 OA 打任何推理/探针/Privacy 请求，全部请求专走 SIWC**），等待线上升级实机验收
 
 ---
 
@@ -46,9 +46,13 @@
 
 - [x] **2026-12-24 · `v0.2.32-z.22`（Z-09 增强：OpenAI OAuth 保号护栏全局总开关、四档全局预设、`Pro 500` 独立档位、Team 默认无上限与全账号含 API 实时观测）**：① 后端新增 `openai_oauth_protection_global_z.go` 与 `/api/v1/admin/settings/openai-oauth-protection`（复用 `settings` 表持久化、进程内原子指针无锁热读取、启动自动加载）；② 独立拆分 `pro500`（识别 `promax`/`pro500`/`Pro 500`），四档支持显式填 `0` = 无上限（Plus `1/2/20`、Team/Business 默认 `0/0/0` 无上限、Pro `4/5/40`、Pro 500 `6/8/60`），新增全局总开关（关掉立即全局放开防不够用且保留原配置）；③ **全账号实时观测**：所有 OAuth 无上限/全局关闭账号以及全部 API Key 账号均在请求链轻量化记录活跃会话与当前分钟 RPM（仅观测不拦截），列表/详情接口全量批查并返回；④ `/account-monitor/` 顶部状态栏新增一键全局开关 + 全局设置弹窗，且每条账号（含 API Key 与无上限账号）实时展示 `并发`、`会话`、`RPM`；⑤ 原版 Vue 后台「系统设置 → 网关」同步全局配置卡、账号表容量列全账号展示 `n/∞` 实时会话与 RPM 观测徽章；前后端单测、`check:i18n`、`pnpm run build`、`go vet` 与 `-tags embed` 编译全过，已提交推送发版。
 
+- [x] **2026-12-24 · `v0.2.32-z.23`（同账号双授权「OA 仅查额度 + SIWC 专职打请求」+ 自有「账号管理」面板补齐 SIWC + 统一更名为「账号管理」）**：① 零 SQL 迁移在单 OpenAI OAuth 账号同时存储 OA（顶层键）与 SIWC（独立 `siwc_*` 键，历史纯 SIWC 自动兼容并无损迁移），新增 `POST /api/v1/admin/accounts/:id/siwc-binding`（`bind_siwc`/`bind_oa`/`set_mode`/`unbind_siwc`）与三路隔离 Token 缓存键；② 开启 SIWC 后，**全部推理、WS、连接测试、智商探针 100% 走 SIWC**，显式禁用 OA 的 Codex Compact 探针、Codex 额度推理探针（`probeOpenAICodexSnapshot`）、Codex 模型清单拉取与 OA Privacy 调用；仅只读 `/wham/usage`（5h/7d 额度、套餐、重置券）通过专用 `GetOAAccessTokenForQuota` 走 OA，且 OA 401 绝不禁用正在服务的 SIWC 账号；③ `SensitiveCredentialKeys` 补齐 `siwc_access_token`/`siwc_refresh_token`/`siwc_id_token` 防脱敏泄露；④ `/account-monitor/` 新增双授权状态卡（一键开/关 SIWC、独立绑定/重授权 SIWC 与 OA）、`SIWC`+`OA额度`/`SIWC备用` 徽章与 SIWC 新建/重授权，Vue `ReAuthAccountModal` 同步保留双授权且 `AccountsView` 兼容 `lite=1` 展示 `SIWC`；⑤ 将「账号检测」统一更名为「账号管理」（保留 `/account-monitor/` URL 与路由不变）。
+
 ---
 
 ## 3. 进行中 / 下一步待办
+
+- [ ] **部署后实机验收 `v0.2.32-z.23`**：推送发版并升级线上后，在真实浏览器核验 `/account-monitor/` 双授权状态卡、一键开关 SIWC、绑定/重授权 OA 与 SIWC 互不覆盖、开启 SIWC 后只走 `/wham/usage` 查 5h/7d 额度且零 OA 推理请求。
 
 - [ ] **部署后实机验收 `v0.2.32-z.22`**：线上升级后在 `/account-monitor/` 与原版「系统设置 → 网关」实测桌面/窄屏排版、一键开关、修改全局阈值后保存重开、重启持久化恢复，以及 Team 无上限与 API Key 账号实时活跃会话 / RPM 观测曲线。
 
