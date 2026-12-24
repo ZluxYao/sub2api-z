@@ -1082,12 +1082,30 @@
           platform.append(sb);
         } else if (siwcElig === "verified") {
           const sb = badge("SIWC 已验证", "siwc-verified-tag");
-          sb.title = "SIWC 已手动验证可用（当前仍走 OA 通道，可在账号设置中一键开启 SIWC）";
+          sb.title = "SIWC 已手动验证可用（当前仍走 OA 通道，可点击右侧「启用」一键开启 SIWC）";
           platform.append(sb);
         } else {
           const sb = badge("SIWC 待验证", "siwc-unverified-tag");
-          sb.title = "已绑定 SIWC 授权（尚未验证；当前仍走 OA 通道，请进账号设置点击「验证 SIWC」通过后再开启）";
+          sb.title = "已绑定 SIWC 授权（尚未验证；当前仍走 OA 通道，点击右侧「验证」立即检测非 403）";
           platform.append(sb);
+        }
+      }
+      if (hasSIWC && bridge.accounts) {
+        const inlineBusy = siwcInlineBusy.has(account.id);
+        if (siwcElig !== "verified") {
+          const vb = node("button", inlineBusy ? "验证中…" : (siwcElig === "ineligible" ? "重验" : "验证SIWC"), "siwc-inline-btn");
+          vb.type = "button";
+          vb.disabled = inlineBusy || state.busy;
+          vb.title = "直接向官方 /v1/responses 验证该账号 SIWC 资格（不切流量、不碰 OA）";
+          vb.addEventListener("click", () => verifyAccountSIWCInline(account));
+          platform.append(vb);
+        } else if (!isSIWC && hasOA) {
+          const eb = node("button", inlineBusy ? "开启中…" : "启用SIWC", "siwc-inline-btn siwc-inline-enable");
+          eb.type = "button";
+          eb.disabled = inlineBusy || state.busy;
+          eb.title = "已验证通过：一键开启 SIWC 打全部请求，停止 OA 推理（OA 仅查额度）";
+          eb.addEventListener("click", () => enableAccountSIWCInline(account));
+          platform.append(eb);
         }
       }
       platform.append(node("div", isAPIKey ? "Key" : isSIWC ? (hasOA ? "SIWC · OA查额" : "OAuth · SIWC") : "OAuth", isAPIKey ? "meta account-type-key" : "meta"));
@@ -2151,6 +2169,57 @@
       if (Math.abs(share - panel.pause[w].own) > 0.0005) out[w] = share;
     }
     return out;
+  }
+  const siwcInlineBusy = new Set();
+  async function verifyAccountSIWCInline(account) {
+    if (!account?.id || siwcInlineBusy.has(account.id) || state.busy) return;
+    siwcInlineBusy.add(account.id);
+    renderTable();
+    try {
+      const r = await bridge.request("account.siwc-verify", {account_id:account.id});
+      if (!state.alive) return;
+      if (r.account) {
+        syncDualAuthCache(account.id, r.account);
+        if (state.accountPanel?.id === account.id) {
+          state.accountPanel.account = {...state.accountPanel.account, ...r.account};
+          renderAccountToken(r.subscription);
+        }
+      }
+      if (r.verified) {
+        notify(`#${account.id} ${account.name}：SIWC 验证通过（HTTP 200），现可一键启用 SIWC。`, true);
+      } else if (r.eligibility === "ineligible") {
+        notify(`#${account.id} ${account.name}：SIWC 403 无资格（${r.error || "subscription_sharing_user_not_eligible"}）。`);
+      } else {
+        notify(`#${account.id} ${account.name}：SIWC 验证未通过（${r.error || ("HTTP " + r.status_code)}）。`);
+      }
+    } catch (error) {
+      if (state.alive) notify(`#${account.id} 验证 SIWC 失败：${error.message}`);
+    } finally {
+      siwcInlineBusy.delete(account.id);
+      if (state.alive) renderTable();
+    }
+  }
+  async function enableAccountSIWCInline(account) {
+    if (!account?.id || siwcInlineBusy.has(account.id) || state.busy) return;
+    siwcInlineBusy.add(account.id);
+    renderTable();
+    try {
+      const r = await bridge.request("account.siwc-mode", {account_id:account.id, mode:"siwc"});
+      if (!state.alive) return;
+      if (r.account) {
+        syncDualAuthCache(account.id, r.account);
+        if (state.accountPanel?.id === account.id) {
+          state.accountPanel.account = {...state.accountPanel.account, ...r.account};
+          renderAccountToken(r.subscription);
+        }
+      }
+      notify(`#${account.id} ${account.name}：已开启 SIWC 打请求，已停止 OA 推理（OA 仅查额度）。`, true);
+    } catch (error) {
+      if (state.alive) notify(`#${account.id} 开启 SIWC 失败：${error.message}`);
+    } finally {
+      siwcInlineBusy.delete(account.id);
+      if (state.alive) renderTable();
+    }
   }
   function syncDualAuthCache(id, acc) {
     if (!acc) return;

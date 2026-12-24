@@ -9,10 +9,10 @@
 
 ## 1. 当前快照
 
-- **所在分支**：`main-z`（当前版本 `v0.2.32-z.24`，已提交推送发版）
+- **所在分支**：`main-z`（当前版本 `v0.2.32-z.25`，已提交推送发版）
 - **官方基线**：`v0.2.32`（commit `998890b2d`）
 - **远端配置**：`origin` 已绑定 `https://github.com/ZluxYao/sub2api-z.git`；`upstream` 已绑定 `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推）
-- **当前阶段**：已发版 `v0.2.32-z.24`（SIWC 默认应用名改为 `OpenClaw`、授权后默认「待验证」不自动启用、新增手动「验证 SIWC」接口与按钮、403 无资格持久红标 `SIWC 403无资格` 及运行期自动打标），等待线上升级实机验收
+- **当前阶段**：已发版 `v0.2.32-z.25`（补齐 `standalone.js` 的 `"account.siwc-verify"` 路由白名单，并在主表行内新增一键「验证SIWC / 重验 / 启用SIWC」按钮，支持多账号独立验证不锁整页）
 
 ---
 
@@ -48,6 +48,8 @@
 
 - [x] **2026-12-24 · `v0.2.32-z.23`（同账号双授权「OA 仅查额度 + SIWC 专职打请求」+ 自有「账号管理」面板补齐 SIWC + 统一更名为「账号管理」）**：① 零 SQL 迁移在单 OpenAI OAuth 账号同时存储 OA（顶层键）与 SIWC（独立 `siwc_*` 键，历史纯 SIWC 自动兼容并无损迁移），新增 `POST /api/v1/admin/accounts/:id/siwc-binding`（`bind_siwc`/`bind_oa`/`set_mode`/`unbind_siwc`）与三路隔离 Token 缓存键；② 开启 SIWC 后，**全部推理、WS、连接测试、智商探针 100% 走 SIWC**，显式禁用 OA 的 Codex Compact 探针、Codex 额度推理探针（`probeOpenAICodexSnapshot`）、Codex 模型清单拉取与 OA Privacy 调用；仅只读 `/wham/usage`（5h/7d 额度、套餐、重置券）通过专用 `GetOAAccessTokenForQuota` 走 OA，且 OA 401 绝不禁用正在服务的 SIWC 账号；③ `SensitiveCredentialKeys` 补齐 `siwc_access_token`/`siwc_refresh_token`/`siwc_id_token` 防脱敏泄露；④ `/account-monitor/` 新增双授权状态卡（一键开/关 SIWC、独立绑定/重授权 SIWC 与 OA）、`SIWC`+`OA额度`/`SIWC备用` 徽章与 SIWC 新建/重授权，Vue `ReAuthAccountModal` 同步保留双授权且 `AccountsView` 兼容 `lite=1` 展示 `SIWC`；⑤ 将「账号检测」统一更名为「账号管理」（保留 `/account-monitor/` URL 与路由不变）。已提交推送发版。
 - [x] **2026-12-24 · `v0.2.32-z.24`（SIWC 默认应用名改 `OpenClaw` + 授权后先手动验证再启用 + 403 无资格醒目标识）**：① `SIWCAgentNameHint` 默认由 `Sub2API` 改为 `OpenClaw`（单账号记住 `siwc_agent_name` 保持授权名与出站 `User-Agent` 一致）；② 已有 OA 账号绑定 SIWC 时默认 `activate=false`（保存为「待验证」备用态，不自动切流量）；③ 新增 `POST /api/v1/admin/accounts/:id/siwc-verify` 与「账号管理」双授权卡片「验证 SIWC」按钮（拿 `siwc_access_token` 独立向 `/v1/responses` 发轻量探测，200 落库 `verified` 后才解锁开启开关；403 落库 `ineligible` 并展示醒目红标 `SIWC 403无资格` 且禁止启用）；④ 运行期网关 4 个入口命中 403 `subscription_sharing_user_not_eligible` 时亦异步打上 `SIWC 403无资格` 标识。
+
+- [x] **2026-12-24 · `v0.2.32-z.25`（热修「验证 SIWC」路由 + 主页行内一键「验证SIWC / 启用SIWC」）**：① 在 `backend/internal/builtinmonitor/ui/assets/standalone.js` 顶层分发白名单补齐 `"account.siwc-verify"`；② 在主表「平台 / 类型」列为已绑定 SIWC 账号直接提供行内 **`验证SIWC`** / **`重验`** / **`启用SIWC`** 按钮（按账号独立并发执行、不锁整页）。
 
 ---
 

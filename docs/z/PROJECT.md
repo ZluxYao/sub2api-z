@@ -13,7 +13,7 @@
 | **上游仓库 (`upstream`)** | `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推） |
 | **远端仓库 (`origin`)** | `https://github.com/ZluxYao/sub2api-z.git`（当前 Public，未来可随时一键切 Private 转内部） |
 | **当前上游基线版本** | **`v0.2.32`**（commit `998890b2d`，含 Claude 5.6、组合分组自定义选号错误、国产模型目录/定价与 Codex/OAuth 修复） |
-| **当前二开版本** | **`v0.2.32-z.24`**（遵循 `v<官方版>-z.<累计序号>` 标准 SemVer，同步官方时 `-z.` 序号保持不变，0 改动兼容官方 Release Actions） |
+| **当前二开版本** | **`v0.2.32-z.25`**（遵循 `v<官方版>-z.<累计序号>` 标准 SemVer，同步官方时 `-z.` 序号保持不变，0 改动兼容官方 Release Actions） |
 | **官方镜像分支** | `main`（严格只快进同步 `upstream/main`，禁止直接提交二开） |
 | **二开主分支** | `main-z`（当前开发分支，已合并官方 `v0.2.32`） |
 | **参考仓库（只读）** | `../sub2api-zuchengchen`（`zuchengchen/sub2api`，仅按需参考不直接合并） |
@@ -91,7 +91,7 @@ cd backend && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags embed -trimpa
 
 ### 标准原地升级命令（`linux/amd64` + `systemd`，带备份与校验）
 ```bash
-VER="0.2.32-z.24"
+VER="0.2.32-z.25"
 cd /tmp && rm -rf /tmp/sub2api-upgrade && mkdir -p /tmp/sub2api-upgrade && cd /tmp/sub2api-upgrade
 curl -fLO "https://github.com/ZluxYao/sub2api-z/releases/download/v${VER}/sub2api_${VER}_linux_amd64.tar.gz"
 curl -fLO "https://github.com/ZluxYao/sub2api-z/releases/download/v${VER}/checksums.txt"

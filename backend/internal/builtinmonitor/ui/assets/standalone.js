@@ -1242,7 +1242,7 @@
       }
       return {usage, errors};
     }
-    if (["account.load","account.refresh","account.schedule","account.rename","account.models","account.group-options","account.groups","account.update","account.priority","account.pause","account.protection","account.model-mapping","account.reauth-url","account.reauth","account.siwc-mode","account.delete-preview","account.delete"].includes(type)) return accountRequest(type, values);
+    if (["account.load","account.refresh","account.schedule","account.rename","account.models","account.group-options","account.groups","account.update","account.priority","account.pause","account.protection","account.model-mapping","account.reauth-url","account.reauth","account.siwc-mode","account.siwc-verify","account.delete-preview","account.delete"].includes(type)) return accountRequest(type, values);
     if (type === "history.load") {
       if(!Number.isSafeInteger(values.account_id) || values.account_id===0 || !/^[a-f0-9]{16}$/.test(values.suite))throw Error("历史记录参数无效");
       return api(`/history/${values.account_id}/${values.suite}`,{raw:true,local:true});

@@ -4,6 +4,23 @@
 
 ---
 
+## 2026-12-24 · `v0.2.32-z.25`（热修「验证 SIWC」路由 + 主页表格行内一键「验证SIWC / 启用SIWC」按钮）
+
+- **问题与需求**：
+  1. 用户升级 `v0.2.32-z.24` 后在「账号管理」详情页点击「验证 SIWC」，底部提示「验证 SIWC 失败：不支持的网页操作。」；
+  2. 用户希望在主表页面就能直接看到按钮一键验证 SIWC（无需逐个点进账号设置弹窗）。
+- **根因与具体改动**：
+  1. [standalone.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/standalone.js#L1245)：`accountRequest` 顶层分发白名单数组补齐 `"account.siwc-verify"`，修复「不支持的网页操作」；
+  2. [app.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/app.js) 与 [styles.css](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/styles.css)：主表「平台 / 类型」列在已绑定 SIWC 账号上按状态直接提供行内按钮——待验证/403 显示 **`验证SIWC`** / **`重验`**，验证通过且未启用时显示 **`启用SIWC`**，支持按账号独立并发验证（不锁整页）并实时刷新徽章与顶部提示；
+  3. 更新 [VERSION](file:///Users/zlux/subPlugin/sub2api-z/backend/cmd/server/VERSION) 为 `0.2.32-z.25`。
+- **验证方法与结果**：
+  - `node --check`（`standalone.js`、`app.js`）：**全部通过**；
+  - `go test -tags=unit ./internal/builtinmonitor/...` 与 `go build -tags embed -o /dev/null ./cmd/server`：**全部通过**；
+  - **未验证项**：待发版升级后在线上主表与详情页实测点击「验证SIWC」与「启用SIWC」及宽窄屏排版。
+- **交付状态**：`main-z` 已提交 `0.2.32-z.25` 并打 annotated tag `v0.2.32-z.25` 推送至 `origin` 触发 GitHub Actions 发版。
+
+---
+
 ## 2026-12-24 · `v0.2.32-z.24`（SIWC 应用名默认改 `OpenClaw` + 授权后先手动验证再启用 + 403 无资格红标）
 
 - **需求**：用户反馈三点：① 授权页应用名显示 `Sub2API` 太显眼，询问主流 SIWC 应用名；② 403 无资格账号必须有清晰醒目的标识；③ 授权完 SIWC 不要立刻接管线上流量，应先手动验证通过后再手动启用。
