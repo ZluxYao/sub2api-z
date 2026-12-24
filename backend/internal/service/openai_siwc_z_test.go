@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -586,4 +587,93 @@ func TestOpenAISIWCEligibilityLifecycleAndStandbyBind(t *testing.T) {
 	require.Equal(t, SIWCEligibilityVerified, refreshedAcc.GetSIWCEligibility())
 	require.Equal(t, "OpenClaw", refreshedAcc.GetSIWCAgentName())
 	require.False(t, refreshedAcc.IsOpenAISIWC())
+}
+
+type stubDirectHTTPUpstream struct {
+	handler func(*http.Request) (*http.Response, error)
+}
+
+func (u *stubDirectHTTPUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	return u.handler(req)
+}
+
+func (u *stubDirectHTTPUpstream) DoWithTLS(req *http.Request, _ string, _ int64, _ int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return u.handler(req)
+}
+
+func TestVerifyOpenAISIWC_ModelDiscoveryFallbackAnd403(t *testing.T) {
+	var seenModels []string
+	var lastAuth string
+	var lastUA string
+	mode := "fallback_to_second"
+
+	upstream := &stubDirectHTTPUpstream{
+		handler: func(r *http.Request) (*http.Response, error) {
+			lastAuth = r.Header.Get("Authorization")
+			lastUA = r.Header.Get("User-Agent")
+			rec := httptest.NewRecorder()
+			if r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
+				rec.Header().Set("Content-Type", "application/json")
+				rec.WriteHeader(http.StatusOK)
+				_, _ = rec.WriteString(`{"data":[{"id":"gpt-image-1"},{"id":"gpt-6.2-sol"},{"id":"gpt-6.3-astra"}]}`)
+				return rec.Result(), nil
+			}
+			if r.Method == http.MethodPost && r.URL.Path == "/v1/responses" {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				m, _ := body["model"].(string)
+				seenModels = append(seenModels, m)
+				if mode == "403" {
+					rec.Header().Set("Content-Type", "application/json")
+					rec.WriteHeader(http.StatusForbidden)
+					_, _ = rec.WriteString(`{"error":{"code":"subscription_sharing_user_not_eligible","message":"User is not eligible for subscription sharing."}}`)
+					return rec.Result(), nil
+				}
+				if m == "gpt-6.2-sol" {
+					rec.Header().Set("Content-Type", "application/json")
+					rec.WriteHeader(http.StatusBadRequest)
+					_, _ = rec.WriteString(`{"error":{"code":"model_not_found","message":"The 'gpt-6.2-sol' model is not supported."}}`)
+					return rec.Result(), nil
+				}
+				rec.Header().Set("Content-Type", "text/event-stream")
+				rec.WriteHeader(http.StatusOK)
+				_, _ = rec.WriteString("event: response.completed\ndata: {}\n\n")
+				return rec.Result(), nil
+			}
+			rec.WriteHeader(http.StatusNotFound)
+			return rec.Result(), nil
+		},
+	}
+
+	svc := &AccountTestService{httpUpstream: upstream}
+	standbyAcc := &Account{
+		ID:       208,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+		Credentials: BuildSIWCDualCredentials(
+			map[string]any{"access_token": "oa-secret-never-used", "refresh_token": "oa-rt"},
+			map[string]any{"access_token": "siwc-verify-at", "refresh_token": "siwc-rt", "client_id": "app_208"},
+			false,
+		),
+	}
+
+	// 1) Discovers models from /v1/models, skips gpt-image-1, retries past 400 model_not_found to gpt-6.3-astra, and strictly uses SIWC token + OpenClaw UA!
+	res, _, err := svc.VerifyOpenAISIWC(context.Background(), standbyAcc)
+	require.NoError(t, err)
+	require.True(t, res.Verified, "expected verified, got err=%s status=%d", res.Error, res.StatusCode)
+	require.Equal(t, SIWCEligibilityVerified, res.Eligibility)
+	require.Equal(t, "gpt-6.3-astra", res.Model)
+	require.Equal(t, []string{"gpt-6.2-sol", "gpt-6.3-astra"}, seenModels)
+	require.Equal(t, "Bearer siwc-verify-at", lastAuth)
+	require.Contains(t, lastUA, "OpenClaw (")
+
+	// 2) 403 subscription_sharing_user_not_eligible stops immediately and marks ineligible!
+	mode = "403"
+	seenModels = nil
+	res403, _, err := svc.VerifyOpenAISIWC(context.Background(), standbyAcc)
+	require.NoError(t, err)
+	require.False(t, res403.Verified)
+	require.Equal(t, SIWCEligibilityIneligible, res403.Eligibility)
+	require.Equal(t, http.StatusForbidden, res403.StatusCode)
+	require.Len(t, seenModels, 1)
 }

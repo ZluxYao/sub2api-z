@@ -4,6 +4,24 @@
 
 ---
 
+## 2026-12-24 · `v0.2.32-z.26`（修复「验证 SIWC」硬编码 `gpt-5.4` 报 400 `model_not_found` + 改为 `GET /v1/models` 动态发现模型）
+
+- **问题**：用户在 `v0.2.32-z.25` 点击「验证 SIWC」时，后端因写死 `model: "gpt-5.4"` 被 OpenAI 拒绝并返回 `HTTP 400 (model_not_found): The 'gpt-5.4' model is not supported when using Codex with a ChatGPT account.`；同时发现备用态下调用 `doOpenAIAccountTestUpstream` 存在经过 Codex OAuth 插件拦截的隐患。
+- **具体改动与涉及文件**：
+  1. [openai_siwc_dual_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_siwc_dual_z.go)：
+     - 彻底移除写死的 `"gpt-5.4"`，新增 `discoverSIWCVerifyModels`：先拿 `siwc_access_token` 直连 `GET https://api.openai.com/v1/models` 动态发现该账号实时可用模型（过滤 image/audio/tts/whisper/embedding/moderation 等非 Responses 模型；若 `/v1/models` 直接返回 403 则立即标红 `ineligible`），并以账号 `openai_oauth_supported_models`、`model_mapping` 与 `gpt-6.3-astra`/`gpt-6.2-sol`/`gpt-6.1-sol` 作为兜底；
+     - `VerifyOpenAISIWC` 改直连 `s.httpUpstream.Do`（彻底绕过 `pluginManager` 与 Codex TLS），按候选列表最多试 3 个模型，遇 `400 model_not_found` 自动顺延下一个，遇 `403` 立即停止并落库 `ineligible`，200 返回实际验证通过的 `model`；
+  2. [account_siwc_dual_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/admin/account_siwc_dual_z.go)、[standalone.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/standalone.js)、[app.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/app.js)：返回并展示验证通过的实际模型名（如 `SIWC 验证通过（gpt-6.3-astra · HTTP 200）`）；
+  3. [openai_siwc_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_siwc_z_test.go) 与 [VERSION](file:///Users/zlux/subPlugin/sub2api-z/backend/cmd/server/VERSION)：新增 `TestVerifyOpenAISIWC_ModelDiscoveryFallbackAnd403` 覆盖 `/v1/models` 动态发现、400 回落下一模型、OpenClaw UA 与 403 即停；版本递增为 `0.2.32-z.26`。
+- **验证方法与结果**：
+  - `node --check`（`standalone.js`、`app.js`）：**通过**；
+  - `go test -v -race -tags=unit -count=1 ./internal/service -run "TestVerifyOpenAISIWC|TestOpenAISIWC|TestOpenAIDualAuth|TestSIWC"`：**9/9 通过（0 数据竞态）**；
+  - `go vet ./internal/service ./internal/handler/admin` 与 `go build -tags embed -o /dev/null ./cmd/server`：**通过**；
+  - **未验证项**：待推送升级后在真实 Plus/Pro 账号上实测点击「验证SIWC」返回实际可用模型并 200 通过。
+- **交付状态**：`main-z` 已提交 `0.2.32-z.26` 并打 annotated tag `v0.2.32-z.26` 推送至 `origin` 触发 GitHub Actions 发版。
+
+---
+
 ## 2026-12-24 · `v0.2.32-z.25`（热修「验证 SIWC」路由 + 主页表格行内一键「验证SIWC / 启用SIWC」按钮）
 
 - **问题与需求**：

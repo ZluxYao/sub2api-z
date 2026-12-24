@@ -205,6 +205,7 @@ func (h *AccountHandler) VerifySIWC(c *gin.Context) {
 		"verified":    result.Verified,
 		"eligibility": result.Eligibility,
 		"status_code": result.StatusCode,
+		"model":       result.Model,
 		"error":       result.Error,
 		"checked_at":  result.CheckedAt,
 		"account":     h.buildAccountResponseWithRuntime(ctx, updatedAccount),

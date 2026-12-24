@@ -9,10 +9,10 @@
 
 ## 1. 当前快照
 
-- **所在分支**：`main-z`（当前版本 `v0.2.32-z.25`，已提交推送发版）
+- **所在分支**：`main-z`（当前版本 `v0.2.32-z.26`，已提交推送发版）
 - **官方基线**：`v0.2.32`（commit `998890b2d`）
 - **远端配置**：`origin` 已绑定 `https://github.com/ZluxYao/sub2api-z.git`；`upstream` 已绑定 `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推）
-- **当前阶段**：已发版 `v0.2.32-z.25`（补齐 `standalone.js` 的 `"account.siwc-verify"` 路由白名单，并在主表行内新增一键「验证SIWC / 重验 / 启用SIWC」按钮，支持多账号独立验证不锁整页）
+- **当前阶段**：已发版 `v0.2.32-z.26`（彻底移除 `VerifyOpenAISIWC` 中写死的过期模型 `gpt-5.4`，改为先经 SIWC `GET /v1/models` 动态发现真实可用模型并支持 400 自动回落下一候选模型，同时直连 `httpUpstream` 绕过 Codex 插件/OA 通道）
 
 ---
 
@@ -50,6 +50,8 @@
 - [x] **2026-12-24 · `v0.2.32-z.24`（SIWC 默认应用名改 `OpenClaw` + 授权后先手动验证再启用 + 403 无资格醒目标识）**：① `SIWCAgentNameHint` 默认由 `Sub2API` 改为 `OpenClaw`（单账号记住 `siwc_agent_name` 保持授权名与出站 `User-Agent` 一致）；② 已有 OA 账号绑定 SIWC 时默认 `activate=false`（保存为「待验证」备用态，不自动切流量）；③ 新增 `POST /api/v1/admin/accounts/:id/siwc-verify` 与「账号管理」双授权卡片「验证 SIWC」按钮（拿 `siwc_access_token` 独立向 `/v1/responses` 发轻量探测，200 落库 `verified` 后才解锁开启开关；403 落库 `ineligible` 并展示醒目红标 `SIWC 403无资格` 且禁止启用）；④ 运行期网关 4 个入口命中 403 `subscription_sharing_user_not_eligible` 时亦异步打上 `SIWC 403无资格` 标识。
 
 - [x] **2026-12-24 · `v0.2.32-z.25`（热修「验证 SIWC」路由 + 主页行内一键「验证SIWC / 启用SIWC」）**：① 在 `backend/internal/builtinmonitor/ui/assets/standalone.js` 顶层分发白名单补齐 `"account.siwc-verify"`；② 在主表「平台 / 类型」列为已绑定 SIWC 账号直接提供行内 **`验证SIWC`** / **`重验`** / **`启用SIWC`** 按钮（按账号独立并发执行、不锁整页）。
+
+- [x] **2026-12-24 · `v0.2.32-z.26`（修复「验证 SIWC」硬编码 `gpt-5.4` 报 400 `model_not_found`）**：① `VerifyOpenAISIWC` 改为先拿 `siwc_access_token` 调 `GET https://api.openai.com/v1/models` 动态发现该账号当前可用模型（过滤生图/语音等非 Responses 模型，辅以账号支持模型/映射及 `gpt-6.3-astra`/`gpt-6.2-sol`/`gpt-6.1-sol` 兜底），遇到 400 `model_not_found` 自动顺延试下一候选（最多 3 个）；② 改直连 `httpUpstream.Do` 绕过 `doOpenAIAccountTestUpstream` 的 Codex OAuth 插件拦截；③ 返回并展示实际验证通过的模型名；新增内存 HTTP 桩竞态单测 `TestVerifyOpenAISIWC_ModelDiscoveryFallbackAnd403`。
 
 ---
 

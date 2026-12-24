@@ -372,6 +372,7 @@
         verified: Boolean(res?.verified),
         eligibility: String(res?.eligibility || ""),
         status_code: Number(res?.status_code || 0),
+        model: String(res?.model || ""),
         error: String(res?.error || ""),
         checked_at: String(res?.checked_at || ""),
         account: accountView(fresh, id),

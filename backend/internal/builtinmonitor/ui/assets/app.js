@@ -2186,7 +2186,7 @@
         }
       }
       if (r.verified) {
-        notify(`#${account.id} ${account.name}：SIWC 验证通过（HTTP 200），现可一键启用 SIWC。`, true);
+        notify(`#${account.id} ${account.name}：SIWC 验证通过（${r.model ? r.model + " · " : ""}HTTP 200），现可一键启用 SIWC。`, true);
       } else if (r.eligibility === "ineligible") {
         notify(`#${account.id} ${account.name}：SIWC 403 无资格（${r.error || "subscription_sharing_user_not_eligible"}）。`);
       } else {
@@ -2328,7 +2328,7 @@
       renderAccountToken(r.subscription);
       renderTable();
       if (r.verified) {
-        accountFeedback("SIWC 验证通过（HTTP 200），现在可以手动开启「开启 SIWC 打请求」开关。");
+        accountFeedback(`SIWC 验证通过（${r.model ? r.model + " · " : ""}HTTP 200），现在可以手动开启「开启 SIWC 打请求」开关。`);
       } else if (r.eligibility === "ineligible") {
         accountFeedback("SIWC 验证失败（403 无资格）：" + (r.error || "subscription_sharing_user_not_eligible") + "，已标记为 403 无资格。", true);
       } else {

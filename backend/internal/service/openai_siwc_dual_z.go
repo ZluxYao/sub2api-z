@@ -622,8 +622,135 @@ type SIWCVerifyResult struct {
 	Verified    bool   `json:"verified"`
 	Eligibility string `json:"eligibility"`
 	StatusCode  int    `json:"status_code"`
+	Model       string `json:"model,omitempty"`
 	Error       string `json:"error,omitempty"`
 	CheckedAt   string `json:"checked_at"`
+}
+
+var (
+	siwcVerifyModelsEndpoint    = openai.SIWCResource + "/models"
+	siwcVerifyResponsesEndpoint = openai.SIWCResponsesURL
+)
+
+func isSIWCResponsesCandidateModel(id string) bool {
+	m := strings.ToLower(strings.TrimSpace(id))
+	if m == "" {
+		return false
+	}
+	for _, blocked := range []string{
+		"image", "dall-e", "whisper", "tts", "audio", "realtime",
+		"embedding", "moderation", "transcribe", "sora", "babbage", "davinci",
+	} {
+		if strings.Contains(m, blocked) {
+			return false
+		}
+	}
+	return strings.HasPrefix(m, "gpt-") || strings.HasPrefix(m, "o1") || strings.HasPrefix(m, "o3") || strings.HasPrefix(m, "o4") || strings.HasPrefix(m, "codex")
+}
+
+func isSIWCModelNotFoundError(statusCode int, body []byte) bool {
+	if statusCode != http.StatusBadRequest && statusCode != http.StatusNotFound {
+		return false
+	}
+	lower := strings.ToLower(string(body))
+	return strings.Contains(lower, "model_not_found") ||
+		strings.Contains(lower, "is not supported") ||
+		strings.Contains(lower, "does not exist")
+}
+
+func appendUniqueModels(dst []string, items ...string) []string {
+	seen := make(map[string]struct{}, len(dst)+len(items))
+	for _, v := range dst {
+		seen[strings.ToLower(v)] = struct{}{}
+	}
+	for _, raw := range items {
+		m := strings.TrimSpace(raw)
+		if m == "" || !isSIWCResponsesCandidateModel(m) {
+			continue
+		}
+		key := strings.ToLower(m)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		dst = append(dst, m)
+	}
+	return dst
+}
+
+func collectAccountFallbackSIWCModels(account *Account) []string {
+	var models []string
+	if account != nil {
+		if rawList, ok := account.Extra["openai_oauth_supported_models"].([]any); ok {
+			for _, item := range rawList {
+				if s, ok := item.(string); ok {
+					models = appendUniqueModels(models, s)
+				}
+			}
+		} else if rawStrs, ok := account.Extra["openai_oauth_supported_models"].([]string); ok {
+			models = appendUniqueModels(models, rawStrs...)
+		}
+		if mapping := account.GetModelMapping(); len(mapping) > 0 {
+			for _, target := range mapping {
+				models = appendUniqueModels(models, target)
+			}
+		}
+	}
+	return appendUniqueModels(models, "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-sol", openai.DefaultTestModel)
+}
+
+// discoverSIWCVerifyModels 通过 SIWC 自身的 GET /v1/models 实时发现该账号可用模型（零硬编码过期模型）。
+// 若 /v1/models 直接返回 403，则立即返回 ineligibleResult 无需再打 /v1/responses。
+func (s *AccountTestService) discoverSIWCVerifyModels(
+	ctx context.Context,
+	account *Account,
+	siwcToken, proxyURL string,
+) (models []string, ineligibleErr string, ineligibleStatus int) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, siwcVerifyModelsEndpoint, nil)
+	if err != nil {
+		return collectAccountFallbackSIWCModels(account), "", 0
+	}
+	req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(siwcToken))
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", siwcUserAgent(account))
+
+	resp, err := s.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
+	if err != nil {
+		return collectAccountFallbackSIWCModels(account), "", 0
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if resp.StatusCode == http.StatusForbidden || isOpenAISIWCEligibilityRejectionBody(resp.StatusCode, body) {
+		return nil, extractSIWCErrorSummary(resp.StatusCode, body), resp.StatusCode
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		var payload struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(body, &payload) == nil {
+			var preferred, others []string
+			for _, item := range payload.Data {
+				id := strings.TrimSpace(item.ID)
+				if !isSIWCResponsesCandidateModel(id) {
+					continue
+				}
+				lower := strings.ToLower(id)
+				if strings.Contains(lower, "mini") || strings.Contains(lower, "nano") || strings.Contains(lower, "astra") || strings.Contains(lower, "sol") {
+					preferred = append(preferred, id)
+				} else {
+					others = append(others, id)
+				}
+			}
+			models = appendUniqueModels(models, preferred...)
+			models = appendUniqueModels(models, others...)
+		}
+	}
+	models = appendUniqueModels(models, collectAccountFallbackSIWCModels(account)...)
+	return models, "", 0
 }
 
 func extractSIWCErrorSummary(statusCode int, body []byte) string {
@@ -667,12 +794,15 @@ func extractSIWCErrorSummary(statusCode int, body []byte) string {
 	return fmt.Sprintf("HTTP %d", statusCode)
 }
 
-// VerifyOpenAISIWC 使用该账号已绑定的 SIWC 令牌向官方 https://api.openai.com/v1/responses
-// 发一次极轻量真实验证（即使当前处于 OA 通道/SIWC 尚未启用也绝不触碰 OA 凭据），
+// VerifyOpenAISIWC 使用该账号已绑定的 SIWC 令牌先经 GET /v1/models 动态发现该账号当前可用模型，
+// 再向官方 https://api.openai.com/v1/responses 发一次极轻量真实验证（直连 httpUpstream 绕过 Codex 插件与 OA 凭据），
 // 并将 verified / ineligible(403) 状态持久化回账号。
 func (s *AccountTestService) VerifyOpenAISIWC(ctx context.Context, account *Account) (*SIWCVerifyResult, *Account, error) {
 	if s == nil || account == nil {
 		return nil, account, infraerrors.BadRequest("INVALID_ACCOUNT", "account is nil")
+	}
+	if s.httpUpstream == nil {
+		return nil, account, infraerrors.New(http.StatusInternalServerError, "HTTP_UPSTREAM_UNAVAILABLE", "http upstream is unavailable")
 	}
 	if !account.IsOpenAIOAuth() || !account.HasOpenAISIWCCredentials() {
 		return nil, account, infraerrors.BadRequest("SIWC_NOT_BOUND", "该账号尚未绑定 SIWC 授权")
@@ -682,80 +812,115 @@ func (s *AccountTestService) VerifyOpenAISIWC(ctx context.Context, account *Acco
 		return nil, account, infraerrors.BadRequest("SIWC_TOKEN_MISSING", "SIWC access_token 缺失，请先重新授权 SIWC")
 	}
 
-	probePayload := map[string]any{
-		"model":  "gpt-5.4",
-		"input":  []map[string]any{{"role": "user", "content": "Reply with ok."}},
-		"stream": true,
-		"store":  false,
-	}
-	rawBody, err := json.Marshal(probePayload)
-	if err != nil {
-		return nil, account, err
-	}
-
-	probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(probeCtx, http.MethodPost, openai.SIWCResponsesURL, bytes.NewReader(rawBody))
-	if err != nil {
-		return nil, account, err
-	}
-	req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
-	if _, err := prepareOpenAISIWCHTTPRequest(req, nil, account, rawBody, siwcToken); err != nil {
-		return nil, account, err
-	}
-
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
 
+	probeCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+
 	now := time.Now().UTC()
-	resp, reqErr := s.doOpenAIAccountTestUpstream(req, proxyURL, account, false)
-	if reqErr != nil {
+	candidates, earlyIneligibleErr, earlyStatus := s.discoverSIWCVerifyModels(probeCtx, account, siwcToken, proxyURL)
+	if earlyIneligibleErr != "" {
 		res := &SIWCVerifyResult{
 			Verified:    false,
-			Eligibility: account.GetSIWCEligibility(),
-			StatusCode:  0,
-			Error:       reqErr.Error(),
+			Eligibility: SIWCEligibilityIneligible,
+			StatusCode:  earlyStatus,
+			Error:       earlyIneligibleErr,
 			CheckedAt:   now.Format(time.RFC3339),
 		}
-		updated := s.persistSIWCEligibility(ctx, account, res.Eligibility, res.Error, now)
+		updated := s.persistSIWCEligibility(ctx, account, SIWCEligibilityIneligible, earlyIneligibleErr, now)
 		return res, updated, nil
 	}
-	defer func() { _ = resp.Body.Close() }()
+	if len(candidates) > 3 {
+		candidates = candidates[:3]
+	}
 
-	// 2xx 即证明 SIWC 资格通过；无需读完整流，读少量字节确认非错误流后立即关闭释放。
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		_, _ = io.CopyN(io.Discard, resp.Body, 4096)
-		res := &SIWCVerifyResult{
-			Verified:    true,
-			Eligibility: SIWCEligibilityVerified,
-			StatusCode:  resp.StatusCode,
-			CheckedAt:   now.Format(time.RFC3339),
+	var lastStatus int
+	var lastErr string
+	var lastModel string
+	for idx, modelID := range candidates {
+		lastModel = modelID
+		probePayload := map[string]any{
+			"model":  modelID,
+			"input":  []map[string]any{{"role": "user", "content": "Reply with ok."}},
+			"stream": true,
+			"store":  false,
 		}
-		updated := s.persistSIWCEligibility(ctx, account, SIWCEligibilityVerified, "", now)
-		return res, updated, nil
+		rawBody, err := json.Marshal(probePayload)
+		if err != nil {
+			return nil, account, err
+		}
+
+		req, err := http.NewRequestWithContext(probeCtx, http.MethodPost, siwcVerifyResponsesEndpoint, bytes.NewReader(rawBody))
+		if err != nil {
+			return nil, account, err
+		}
+		req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
+		if _, err := prepareOpenAISIWCHTTPRequest(req, nil, account, rawBody, siwcToken); err != nil {
+			return nil, account, err
+		}
+
+		// 直接经 httpUpstream 出站，绝不走 OpenAI OAuth 插件/Codex TLS（即便当前 auth_mode 仍为 OA 备用态）
+		resp, reqErr := s.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
+		if reqErr != nil {
+			lastStatus = 0
+			lastErr = reqErr.Error()
+			break
+		}
+
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			_, _ = io.CopyN(io.Discard, resp.Body, 4096)
+			_ = resp.Body.Close()
+			res := &SIWCVerifyResult{
+				Verified:    true,
+				Eligibility: SIWCEligibilityVerified,
+				StatusCode:  resp.StatusCode,
+				Model:       modelID,
+				CheckedAt:   now.Format(time.RFC3339),
+			}
+			updated := s.persistSIWCEligibility(ctx, account, SIWCEligibilityVerified, "", now)
+			return res, updated, nil
+		}
+
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+		_ = resp.Body.Close()
+		lastStatus = resp.StatusCode
+		lastErr = extractSIWCErrorSummary(resp.StatusCode, respBody)
+
+		if resp.StatusCode == http.StatusForbidden || isOpenAISIWCEligibilityRejectionBody(resp.StatusCode, respBody) {
+			res := &SIWCVerifyResult{
+				Verified:    false,
+				Eligibility: SIWCEligibilityIneligible,
+				StatusCode:  resp.StatusCode,
+				Model:       modelID,
+				Error:       lastErr,
+				CheckedAt:   now.Format(time.RFC3339),
+			}
+			updated := s.persistSIWCEligibility(ctx, account, SIWCEligibilityIneligible, lastErr, now)
+			return res, updated, nil
+		}
+		// 仅在模型不支持时尝试下一个候选模型
+		if isSIWCModelNotFoundError(resp.StatusCode, respBody) && idx+1 < len(candidates) {
+			continue
+		}
+		break
 	}
 
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
-	summary := extractSIWCErrorSummary(resp.StatusCode, respBody)
 	nextEligibility := account.GetSIWCEligibility()
-	if resp.StatusCode == http.StatusForbidden || isOpenAISIWCEligibilityRejectionBody(resp.StatusCode, respBody) {
-		nextEligibility = SIWCEligibilityIneligible
-	} else if nextEligibility == SIWCEligibilityVerified {
-		// 瞬时 429/5xx 不清除已验证状态，仅记录最近一次错误
-	} else {
+	if nextEligibility != SIWCEligibilityVerified {
 		nextEligibility = SIWCEligibilityUnverified
 	}
 	res := &SIWCVerifyResult{
 		Verified:    false,
 		Eligibility: nextEligibility,
-		StatusCode:  resp.StatusCode,
-		Error:       summary,
+		StatusCode:  lastStatus,
+		Model:       lastModel,
+		Error:       lastErr,
 		CheckedAt:   now.Format(time.RFC3339),
 	}
-	updated := s.persistSIWCEligibility(ctx, account, nextEligibility, summary, now)
+	updated := s.persistSIWCEligibility(ctx, account, nextEligibility, lastErr, now)
 	return res, updated, nil
 }
 
