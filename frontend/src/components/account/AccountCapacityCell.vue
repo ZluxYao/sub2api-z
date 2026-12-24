@@ -20,7 +20,7 @@
       </svg>
     </CapacityBadge>
 
-    <!-- 会话数量限制 -->
+    <!-- 会话数量限制 / 全账号实时活跃会话观测（含 API Key 与无上限账号） -->
     <CapacityBadge
       v-if="showSessionLimit"
       :color-class="sessionLimitClass"
@@ -33,17 +33,42 @@
         <path stroke-linecap="round" stroke-linejoin="round" d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z" />
       </svg>
     </CapacityBadge>
+    <CapacityBadge
+      v-else-if="showSessionObserve"
+      :color-class="sessionObserveClass"
+      :tooltip="sessionObserveTooltip"
+      :current="activeSessions"
+      max="∞"
+    >
+      <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z" />
+      </svg>
+    </CapacityBadge>
 
-    <!-- RPM 限制 -->
+    <!-- RPM 限制 / 全账号实时 RPM 观测（含 API Key 与无上限账号） -->
     <CapacityBadge v-if="showRpmLimit" :color-class="rpmClass" :tooltip="rpmTooltip" :current="currentRPM" :max="account.base_rpm!" :suffix="rpmStrategyTag">
       <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
         <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
       </svg>
     </CapacityBadge>
+    <CapacityBadge v-else-if="showRpmObserve" :color-class="rpmObserveClass" :tooltip="rpmObserveTooltip" :current="currentRPM" max="∞">
+      <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
+      </svg>
+    </CapacityBadge>
+
+    <!-- OpenAI OAuth 全局保号护栏已关闭标识 -->
+    <span
+      v-if="showOpenAIGlobalDisabledBadge"
+      :title="t('admin.accounts.capacity.globalDisabledTooltip')"
+      class="inline-flex w-fit items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300"
+    >
+      <span>{{ t('admin.accounts.capacity.globalDisabledBadge') }}</span>
+    </span>
 
     <!-- OpenAI OAuth 速刷/免限标识（并发 >= 20 自动免限或已手动关闭会话与 RPM 限流） -->
     <span
-      v-if="showOpenAIBurstBadge"
+      v-else-if="showOpenAIBurstBadge"
       :title="t('admin.accounts.capacity.burstTooltip')"
       class="inline-flex w-fit items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
     >
@@ -88,6 +113,7 @@ const isOpenAIOAuthProtectionEligible = computed(() =>
 
 const protectionTierLabel = computed(() => {
   const tier = (props.account.protection_plan_tier || 'plus').toLowerCase()
+  if (tier === 'pro500') return 'Pro 500'
   if (tier === 'pro') return 'Pro'
   if (tier === 'team') return 'Team'
   if (tier === 'free') return 'Free'
@@ -95,14 +121,26 @@ const protectionTierLabel = computed(() => {
 })
 
 const formatProtectionSource = (source?: string | null) => {
+  if (source === 'global_disabled') return t('admin.accounts.capacity.source.globalDisabled')
   if (source === 'manual') return t('admin.accounts.capacity.source.manual')
   if (source === 'disabled') return t('admin.accounts.capacity.source.disabled')
   if (source === 'burst') return t('admin.accounts.capacity.source.burst')
   return t('admin.accounts.capacity.source.preset', { tier: protectionTierLabel.value })
 }
 
+const isOpenAIGlobalProtectionDisabled = computed(() =>
+  isOpenAIOAuthProtectionEligible.value && (
+    props.account.protection_global_enabled === false ||
+    props.account.max_sessions_source === 'global_disabled' ||
+    props.account.base_rpm_source === 'global_disabled'
+  )
+)
+
+const showOpenAIGlobalDisabledBadge = computed(() => isOpenAIGlobalProtectionDisabled.value)
+
 const isOpenAIBurstOrUnrestricted = computed(() =>
   isOpenAIOAuthProtectionEligible.value &&
+  !isOpenAIGlobalProtectionDisabled.value &&
   (props.account.max_sessions == null || props.account.max_sessions <= 0) &&
   (props.account.base_rpm == null || props.account.base_rpm <= 0) &&
   (
@@ -120,6 +158,7 @@ const currentConcurrency = computed(() => props.account.current_concurrency || 0
 
 const isConcurrencyOverRecommended = computed(() =>
   isOpenAIOAuthProtectionEligible.value &&
+  !isOpenAIGlobalProtectionDisabled.value &&
   !isOpenAIBurstOrUnrestricted.value &&
   props.account.recommended_concurrency != null &&
   props.account.recommended_concurrency > 0 &&
@@ -184,14 +223,32 @@ const windowCostTooltip = computed(() => {
   return t('admin.accounts.capacity.windowCost.normal')
 })
 
-// ====== 会话限制 ======
+// ====== 会话限制与观测 ======
 const showSessionLimit = computed(() =>
   (isAnthropicOAuthOrSetupToken.value || isOpenAIOAuthProtectionEligible.value) &&
   props.account.max_sessions != null &&
   props.account.max_sessions > 0
 )
 
+const showSessionObserve = computed(() =>
+  !showSessionLimit.value &&
+  props.account.active_sessions != null
+)
+
 const activeSessions = computed(() => props.account.active_sessions ?? 0)
+
+const sessionObserveClass = computed(() =>
+  activeSessions.value > 0
+    ? 'bg-sky-50 text-sky-700 dark:bg-sky-900/25 dark:text-sky-300'
+    : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'
+)
+
+const sessionObserveTooltip = computed(() =>
+  t('admin.accounts.capacity.sessions.observeOnly', {
+    count: activeSessions.value,
+    idle: props.account.session_idle_timeout_minutes || 5
+  })
+)
 
 const sessionSourceTag = computed(() => {
   if (!isOpenAIOAuthProtectionEligible.value) return undefined
@@ -223,14 +280,31 @@ const sessionLimitTooltip = computed(() => {
   return t('admin.accounts.capacity.sessions.normal', { idle })
 })
 
-// ====== RPM ======
+// ====== RPM 限制与观测 ======
 const showRpmLimit = computed(() =>
   (isAnthropicOAuthOrSetupToken.value || isOpenAIOAuthProtectionEligible.value) &&
   props.account.base_rpm != null &&
   props.account.base_rpm > 0
 )
 
+const showRpmObserve = computed(() =>
+  !showRpmLimit.value &&
+  props.account.current_rpm != null
+)
+
 const currentRPM = computed(() => props.account.current_rpm ?? 0)
+
+const rpmObserveClass = computed(() =>
+  currentRPM.value > 0
+    ? 'bg-sky-50 text-sky-700 dark:bg-sky-900/25 dark:text-sky-300'
+    : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'
+)
+
+const rpmObserveTooltip = computed(() =>
+  t('admin.accounts.capacity.rpm.observeOnly', {
+    count: currentRPM.value
+  })
+)
 const rpmStrategy = computed(() => props.account.rpm_strategy || 'tiered')
 const rpmStrategyTag = computed(() => {
   if (isOpenAIOAuthProtectionEligible.value) {

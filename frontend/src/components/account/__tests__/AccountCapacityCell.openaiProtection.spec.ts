@@ -119,4 +119,58 @@ describe('AccountCapacityCell OpenAI OAuth protection visibility', () => {
     expect(text).not.toContain('12/35')
     expect(text).not.toContain('[A]')
   })
+
+  it('shows global-off badge and suppresses over-recommended warning when global protection is disabled', () => {
+    const wrapper = mount(AccountCapacityCell, {
+      props: {
+        account: makeAccount({
+          concurrency: 8,
+          recommended_concurrency: 6,
+          protection_plan_tier: 'pro500',
+          protection_global_enabled: false,
+          max_sessions: null,
+          base_rpm: null,
+          max_sessions_source: 'global_disabled',
+          base_rpm_source: 'global_disabled'
+        })
+      },
+      global: { plugins: [i18n] }
+    })
+
+    const text = wrapper.text()
+    expect(text).toContain('1/8')
+    expect(text).not.toContain('>6')
+    expect(text).toContain('护栏·全局关')
+    expect(text).not.toContain('速刷·不限')
+    expect(text).toContain('1/∞')
+    expect(text).toContain('12/∞')
+  })
+
+  it('renders live active sessions and RPM observation badges for API Key accounts without caps', () => {
+    const wrapper = mount(AccountCapacityCell, {
+      props: {
+        account: makeAccount({
+          type: 'apikey',
+          concurrency: 20,
+          current_concurrency: 3,
+          max_sessions: null,
+          base_rpm: null,
+          active_sessions: 4,
+          current_rpm: 19,
+          protection_plan_tier: null,
+          recommended_concurrency: null,
+          max_sessions_source: null,
+          base_rpm_source: null
+        })
+      },
+      global: { plugins: [i18n] }
+    })
+
+    const text = wrapper.text()
+    expect(text).toContain('3/20')
+    expect(text).toContain('4/∞')
+    expect(text).toContain('19/∞')
+    expect(text).not.toContain('[A]')
+    expect(text).not.toContain('速刷·不限')
+  })
 })

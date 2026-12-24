@@ -349,12 +349,16 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 		}
 	}
 
-	// sub2api-z: OpenAI OAuth / SetupToken 保号铁闸生效阈值与来源透出（默认按套餐预设，支持手动覆盖或显式 0 关闭）
+	// sub2api-z: OpenAI OAuth / SetupToken 保号铁闸生效阈值与来源透出（默认按套餐预设，支持全局开关与手动覆盖）
 	if a.IsOpenAIOAuthProtectionEligible() {
 		prot := service.ResolveOpenAIOAuthProtection(a)
+		globalEnabled := prot.GlobalEnabled
+		out.ProtectionGlobalEnabled = &globalEnabled
 		out.ProtectionPlanTier = prot.PlanTier
-		recConc := prot.RecommendedConcurrency
-		out.RecommendedConcurrency = &recConc
+		if prot.RecommendedConcurrency > 0 {
+			recConc := prot.RecommendedConcurrency
+			out.RecommendedConcurrency = &recConc
+		}
 		out.MaxSessionsSource = prot.MaxSessionsSource
 		out.BaseRPMSource = prot.BaseRPMSource
 		if prot.MaxSessions > 0 {

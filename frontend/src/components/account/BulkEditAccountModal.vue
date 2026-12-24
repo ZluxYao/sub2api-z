@@ -1527,6 +1527,13 @@
             </button>
             <button
               type="button"
+              class="rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:border-primary-400 hover:text-primary-600 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200"
+              @click="applyBulkOpenAIProtectionPreset('pro500')"
+            >
+              {{ t('admin.accounts.openaiProtection.bulkQuickPro500') }}
+            </button>
+            <button
+              type="button"
               class="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:border-indigo-400 hover:bg-indigo-100 dark:border-indigo-700/60 dark:bg-indigo-900/30 dark:text-indigo-300"
               @click="applyBulkOpenAIProtectionPreset('burst')"
             >
@@ -1540,7 +1547,7 @@
                 v-model.number="bulkOpenAIMaxSessions"
                 type="number"
                 min="0"
-                max="50"
+                max="200"
                 step="1"
                 class="input"
               />
@@ -1562,7 +1569,7 @@
                 v-model.number="bulkOpenAIBaseRpm"
                 type="number"
                 min="0"
-                max="1000"
+                max="10000"
                 step="1"
                 class="input"
               />
@@ -2001,15 +2008,16 @@ const enableOpenAICompactMode = ref(false)
 const enableOpenAICompactModelMapping = ref(false)
 const enableRpmLimit = ref(false)
 const enableOpenAIProtection = ref(false)
-const bulkOpenAIMaxSessions = ref<number>(1)
+const bulkOpenAIMaxSessions = ref<number>(2)
 const bulkOpenAISessionIdleMinutes = ref<number>(5)
 const bulkOpenAIBaseRpm = ref<number>(20)
 
-const applyBulkOpenAIProtectionPreset = (tier: 'plus' | 'team' | 'pro' | 'burst') => {
+const applyBulkOpenAIProtectionPreset = (tier: 'plus' | 'team' | 'pro' | 'pro500' | 'burst') => {
   const presets = {
-    plus: { concurrency: 1, maxSessions: 1, baseRpm: 20 },
-    team: { concurrency: 2, maxSessions: 2, baseRpm: 25 },
-    pro: { concurrency: 3, maxSessions: 2, baseRpm: 35 },
+    plus: { concurrency: 1, maxSessions: 2, baseRpm: 20 },
+    team: { concurrency: 0, maxSessions: 0, baseRpm: 0 },
+    pro: { concurrency: 4, maxSessions: 5, baseRpm: 40 },
+    pro500: { concurrency: 6, maxSessions: 8, baseRpm: 60 },
     burst: { concurrency: 50, maxSessions: 0, baseRpm: 0 }
   }
   const p = presets[tier]
@@ -2017,8 +2025,10 @@ const applyBulkOpenAIProtectionPreset = (tier: 'plus' | 'team' | 'pro' | 'burst'
   bulkOpenAIMaxSessions.value = p.maxSessions
   bulkOpenAISessionIdleMinutes.value = 5
   bulkOpenAIBaseRpm.value = p.baseRpm
-  enableConcurrency.value = true
-  concurrency.value = p.concurrency
+  if (p.concurrency > 0) {
+    enableConcurrency.value = true
+    concurrency.value = p.concurrency
+  }
 }
 
 // State - field values

@@ -1384,10 +1384,11 @@ export interface Account {
   user_msg_queue_mode?: string | null  // "serialize" | "throttle" | null
 
   // OpenAI OAuth 保号铁闸可视化元数据
+  protection_global_enabled?: boolean | null
   protection_plan_tier?: string | null
   recommended_concurrency?: number | null
-  max_sessions_source?: 'preset' | 'manual' | 'disabled' | 'burst' | string | null
-  base_rpm_source?: 'preset' | 'manual' | 'disabled' | 'burst' | string | null
+  max_sessions_source?: 'preset' | 'manual' | 'disabled' | 'burst' | 'global_disabled' | string | null
+  base_rpm_source?: 'preset' | 'manual' | 'disabled' | 'burst' | 'global_disabled' | string | null
   rpm_soft_limit?: number | null
 
   // TLS指纹伪装（仅 Anthropic OAuth/SetupToken 账号有效）

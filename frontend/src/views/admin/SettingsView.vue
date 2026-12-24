@@ -163,6 +163,181 @@
 
         <!-- Tab: Gateway -->
         <div v-show="activeTab === 'gateway'" class="space-y-6">
+          <!-- OpenAI OAuth Account Protection Global Settings -->
+          <div class="card">
+            <div
+              class="border-b border-gray-100 px-6 py-4 dark:border-dark-700"
+            >
+              <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+                {{ t("admin.settings.openaiProtection.title") }}
+              </h2>
+              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.openaiProtection.description") }}
+              </p>
+            </div>
+            <div class="space-y-5 p-6">
+              <div
+                v-if="openaiProtectionLoading"
+                class="flex items-center gap-2 text-gray-500"
+              >
+                <div
+                  class="h-4 w-4 animate-spin rounded-full border-b-2 border-primary-600"
+                ></div>
+                {{ t("common.loading") }}
+              </div>
+
+              <template v-else>
+                <div class="flex items-center justify-between gap-4">
+                  <div>
+                    <label class="font-medium text-gray-900 dark:text-white">{{
+                      t("admin.settings.openaiProtection.enabled")
+                    }}</label>
+                    <p class="text-sm text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.openaiProtection.enabledHint") }}
+                    </p>
+                  </div>
+                  <Toggle v-model="openaiProtectionForm.enabled" />
+                </div>
+
+                <div
+                  class="space-y-4 border-t border-gray-100 pt-4 dark:border-dark-700"
+                  :class="!openaiProtectionForm.enabled && 'opacity-70'"
+                >
+                  <div>
+                    <h3 class="text-sm font-medium text-gray-900 dark:text-white">
+                      {{ t("admin.settings.openaiProtection.tierPresetsTitle") }}
+                    </h3>
+                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.openaiProtection.tierPresetsHint") }}
+                    </p>
+                  </div>
+
+                  <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-dark-700">
+                    <table class="min-w-full divide-y divide-gray-200 text-sm dark:divide-dark-700">
+                      <thead class="bg-gray-50 dark:bg-dark-800/70">
+                        <tr>
+                          <th class="px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400">
+                            {{ t("admin.settings.openaiProtection.colTier") }}
+                          </th>
+                          <th class="px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400">
+                            {{ t("admin.settings.openaiProtection.colConcurrency") }}
+                          </th>
+                          <th class="px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400">
+                            {{ t("admin.settings.openaiProtection.colMaxSessions") }}
+                          </th>
+                          <th class="px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400">
+                            {{ t("admin.settings.openaiProtection.colBaseRpm") }}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
+                        <tr
+                          v-for="tierKey in (['plus', 'team', 'pro', 'pro500'] as const)"
+                          :key="tierKey"
+                        >
+                          <td class="px-3 py-2 font-medium text-gray-900 dark:text-white">
+                            {{ t(`admin.settings.openaiProtection.tiers.${tierKey}`) }}
+                          </td>
+                          <td class="px-3 py-2">
+                            <input
+                              v-model.number="openaiProtectionForm[tierKey].recommended_concurrency"
+                              type="number"
+                              min="0"
+                              max="1000"
+                              class="input w-24"
+                            />
+                          </td>
+                          <td class="px-3 py-2">
+                            <input
+                              v-model.number="openaiProtectionForm[tierKey].max_sessions"
+                              type="number"
+                              min="0"
+                              max="200"
+                              class="input w-24"
+                            />
+                          </td>
+                          <td class="px-3 py-2">
+                            <input
+                              v-model.number="openaiProtectionForm[tierKey].base_rpm"
+                              type="number"
+                              min="0"
+                              max="10000"
+                              class="input w-24"
+                            />
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <div>
+                      <label class="mb-1.5 block text-xs font-medium text-gray-700 dark:text-gray-300">
+                        {{ t("admin.settings.openaiProtection.idleMinutes") }}
+                      </label>
+                      <input
+                        v-model.number="openaiProtectionForm.session_idle_timeout_minutes"
+                        type="number"
+                        min="1"
+                        max="120"
+                        class="input w-full"
+                      />
+                    </div>
+                    <div>
+                      <label class="mb-1.5 block text-xs font-medium text-gray-700 dark:text-gray-300">
+                        {{ t("admin.settings.openaiProtection.softRatioPercent") }}
+                      </label>
+                      <input
+                        v-model.number="openaiProtectionForm.rpm_soft_ratio_percent"
+                        type="number"
+                        min="50"
+                        max="95"
+                        class="input w-full"
+                      />
+                    </div>
+                    <div>
+                      <label class="mb-1.5 block text-xs font-medium text-gray-700 dark:text-gray-300">
+                        {{ t("admin.settings.openaiProtection.burstThreshold") }}
+                      </label>
+                      <input
+                        v-model.number="openaiProtectionForm.burst_concurrency_threshold"
+                        type="number"
+                        min="0"
+                        max="1000"
+                        class="input w-full"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  class="flex items-center justify-between border-t border-gray-100 pt-4 dark:border-dark-700"
+                >
+                  <button
+                    type="button"
+                    @click="resetOpenAIProtectionDefaults"
+                    :disabled="openaiProtectionSaving"
+                    class="btn btn-secondary btn-sm"
+                  >
+                    {{ t("admin.settings.openaiProtection.resetDefaults") }}
+                  </button>
+                  <button
+                    type="button"
+                    @click="saveOpenAIProtectionSettings"
+                    :disabled="openaiProtectionSaving"
+                    class="btn btn-primary btn-sm"
+                  >
+                    {{
+                      openaiProtectionSaving
+                        ? t("common.saving")
+                        : t("common.save")
+                    }}
+                  </button>
+                </div>
+              </template>
+            </div>
+          </div>
+
           <!-- Overload Cooldown (529) Settings -->
           <div class="card">
             <div
@@ -9178,6 +9353,20 @@ const opencodeGoUsageForm = reactive({
   debounce_minutes: 1,
 });
 
+// OpenAI OAuth 保号护栏（全局）状态
+const openaiProtectionLoading = ref(true);
+const openaiProtectionSaving = ref(false);
+const openaiProtectionForm = reactive({
+  enabled: true,
+  session_idle_timeout_minutes: 5,
+  rpm_soft_ratio_percent: 80,
+  burst_concurrency_threshold: 20,
+  plus: { recommended_concurrency: 1, max_sessions: 2, base_rpm: 20 },
+  team: { recommended_concurrency: 0, max_sessions: 0, base_rpm: 0 },
+  pro: { recommended_concurrency: 4, max_sessions: 5, base_rpm: 40 },
+  pro500: { recommended_concurrency: 6, max_sessions: 8, base_rpm: 60 },
+});
+
 // Overload Cooldown (529) 状态
 const overloadCooldownLoading = ref(true);
 const overloadCooldownSaving = ref(false);
@@ -12165,6 +12354,81 @@ async function saveOpenCodeGoUsageSettings() {
   }
 }
 
+// OpenAI OAuth 保号护栏（全局）方法
+function assignOpenAIProtectionForm(
+  cfg: Partial<typeof openaiProtectionForm>,
+) {
+  if (typeof cfg.enabled === "boolean")
+    openaiProtectionForm.enabled = cfg.enabled;
+  if (typeof cfg.session_idle_timeout_minutes === "number")
+    openaiProtectionForm.session_idle_timeout_minutes =
+      cfg.session_idle_timeout_minutes;
+  if (typeof cfg.rpm_soft_ratio_percent === "number")
+    openaiProtectionForm.rpm_soft_ratio_percent = cfg.rpm_soft_ratio_percent;
+  if (typeof cfg.burst_concurrency_threshold === "number")
+    openaiProtectionForm.burst_concurrency_threshold =
+      cfg.burst_concurrency_threshold;
+  for (const key of ["plus", "team", "pro", "pro500"] as const) {
+    if (cfg[key]) Object.assign(openaiProtectionForm[key], cfg[key]);
+  }
+}
+
+async function loadOpenAIProtectionSettings() {
+  openaiProtectionLoading.value = true;
+  try {
+    const settings =
+      await adminAPI.settings.getOpenAIOAuthProtectionSettings();
+    assignOpenAIProtectionForm(settings);
+  } catch (_error: unknown) {
+    // Silent fail - settings will use defaults
+  } finally {
+    openaiProtectionLoading.value = false;
+  }
+}
+
+function resetOpenAIProtectionDefaults() {
+  assignOpenAIProtectionForm({
+    enabled: true,
+    session_idle_timeout_minutes: 5,
+    rpm_soft_ratio_percent: 80,
+    burst_concurrency_threshold: 20,
+    plus: { recommended_concurrency: 1, max_sessions: 2, base_rpm: 20 },
+    team: { recommended_concurrency: 0, max_sessions: 0, base_rpm: 0 },
+    pro: { recommended_concurrency: 4, max_sessions: 5, base_rpm: 40 },
+    pro500: { recommended_concurrency: 6, max_sessions: 8, base_rpm: 60 },
+  });
+}
+
+async function saveOpenAIProtectionSettings() {
+  openaiProtectionSaving.value = true;
+  try {
+    const updated =
+      await adminAPI.settings.updateOpenAIOAuthProtectionSettings({
+        enabled: openaiProtectionForm.enabled,
+        session_idle_timeout_minutes:
+          openaiProtectionForm.session_idle_timeout_minutes,
+        rpm_soft_ratio_percent: openaiProtectionForm.rpm_soft_ratio_percent,
+        burst_concurrency_threshold:
+          openaiProtectionForm.burst_concurrency_threshold,
+        plus: { ...openaiProtectionForm.plus },
+        team: { ...openaiProtectionForm.team },
+        pro: { ...openaiProtectionForm.pro },
+        pro500: { ...openaiProtectionForm.pro500 },
+      });
+    assignOpenAIProtectionForm(updated);
+    appStore.showSuccess(t("admin.settings.openaiProtection.saved"));
+  } catch (error: unknown) {
+    appStore.showError(
+      extractApiErrorMessage(
+        error,
+        t("admin.settings.openaiProtection.saveFailed"),
+      ),
+    );
+  } finally {
+    openaiProtectionSaving.value = false;
+  }
+}
+
 // Overload Cooldown 方法
 async function loadOverloadCooldownSettings() {
   overloadCooldownLoading.value = true;
@@ -12916,6 +13180,7 @@ onMounted(() => {
   loadUpstreamBillingProbeSettings();
   loadOllamaCloudUsageSettings();
   loadOpenCodeGoUsageSettings();
+  loadOpenAIProtectionSettings();
   loadOverloadCooldownSettings();
   loadRateLimit429CooldownSettings();
   loadPanelRateLimitSettings();

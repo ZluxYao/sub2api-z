@@ -1095,6 +1095,30 @@ export default {
         securityWarning: 'Warning: This key provides full admin access. Keep it secure.',
         usage: 'Usage: Add to request header - x-api-key: <your-admin-api-key>'
       },
+      openaiProtection: {
+        title: 'OpenAI OAuth Account Protection (Global)',
+        description: 'Globally toggle OpenAI OAuth active-session and local RPM guardrails and customize default plan-tier thresholds with immediate effect',
+        enabled: 'Enable Account Protection Globally',
+        enabledHint: 'Turn off to immediately bypass active session and local RPM caps across all accounts during traffic spikes while preserving all saved configs',
+        tierPresetsTitle: 'Global Plan-Tier Defaults',
+        tierPresetsHint: 'Applied automatically to accounts without explicit overrides (0 = unlimited, observe-only; Team / Business defaults to unlimited; for capped tiers, max sessions >= recommended concurrency is advised)',
+        colTier: 'Plan Tier',
+        colConcurrency: 'Recommended Conc.',
+        colMaxSessions: 'Max Active Sessions',
+        colBaseRpm: 'Strict RPM Cap',
+        tiers: {
+          plus: 'Plus / Free',
+          team: 'Team / Business',
+          pro: 'Pro (100 / 200)',
+          pro500: 'Pro 500'
+        },
+        idleMinutes: 'Default Idle Window (min)',
+        softRatioPercent: 'RPM Soft Watermark (%)',
+        burstThreshold: 'Burst Bypass Concurrency Threshold (0 = Off)',
+        resetDefaults: 'Reset Defaults',
+        saved: 'Global account protection settings saved',
+        saveFailed: 'Failed to save global account protection settings'
+      },
       overloadCooldown: {
         title: '529 Overload Cooldown',
         description: 'Configure account scheduling pause strategy when upstream returns 529 (overloaded)',

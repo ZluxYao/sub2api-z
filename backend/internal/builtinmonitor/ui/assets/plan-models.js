@@ -202,24 +202,44 @@
     $("ws-apply").addEventListener("click", wsApplyAll);
     $("ws-close").addEventListener("click", () => { if (!ws?.running) { $("ws-dialog").close(); if (ws?.done) onApplied?.(); } });
     $("ws-dialog").addEventListener("cancel", e => { if (ws?.running) e.preventDefault(); });
-    const protPresetLabels = {
-      plus: "Plus 保号（1并发 / 1会话 / 20RPM）",
-      team: "Team 保号（2并发 / 2会话 / 25RPM）",
-      pro: "Pro 保号（3并发 / 2会话 / 35RPM）",
-      burst: "Team 速刷（50并发 / 不限）",
-      auto: "恢复套餐自动预设"
+    const protPresetLabel = key => {
+      const g = window.monitorProtectionGlobal?.get?.();
+      const formatTier = (k, name, fallback) => {
+        const t = g?.[k];
+        if (!t) return `${name}（${fallback}）`;
+        if (!t.max_sessions && !t.base_rpm) return `${name} 无上限（${t.recommended_concurrency > 0 ? `${t.recommended_concurrency}并发 / ` : ""}不限会话与RPM）`;
+        return `${name} 保号（${t.recommended_concurrency > 0 ? `${t.recommended_concurrency}并发` : "并发不限"} / ${t.max_sessions || "不限"}会话 / ${t.base_rpm || "不限"}RPM）`;
+      };
+      if (key === "plus") return formatTier("plus", "Plus", "1并发 / 2会话 / 20RPM");
+      if (key === "team") return formatTier("team", "Team", "不限会话与RPM");
+      if (key === "pro") return formatTier("pro", "Pro", "4并发 / 5会话 / 40RPM");
+      if (key === "pro500") return formatTier("pro500", "Pro 500", "6并发 / 8会话 / 60RPM");
+      if (key === "burst") return "Team 速刷（50并发 / 不限）";
+      return "恢复套餐自动预设";
     };
+    function syncProtTargetLabels() {
+      const sel = $("protection-target");
+      if (!sel) return;
+      for (const opt of sel.options) {
+        if (["plus", "team", "pro", "pro500"].includes(opt.value)) opt.textContent = protPresetLabel(opt.value);
+      }
+    }
     const describeProt = a => {
       const p = a.protection;
       if (!p) return `并发 ${a.concurrency || 0}`;
-      if (!p.max_sessions && !p.base_rpm && (p.max_sessions_source === "burst" || p.max_sessions_source === "disabled")) {
-        return `并发 ${a.concurrency} · 速刷免限`;
+      if (p.global_enabled === false || p.max_sessions_source === "global_disabled" || p.base_rpm_source === "global_disabled") {
+        return `并发 ${a.concurrency} · 护栏全局已关`;
+      }
+      if (!p.max_sessions && !p.base_rpm) {
+        if (p.max_sessions_source === "burst" || p.max_sessions_source === "disabled") return `并发 ${a.concurrency} · 速刷免限`;
+        return `并发 ${a.concurrency} · 预设无上限`;
       }
       const tag = p.max_sessions_source === "manual" || p.base_rpm_source === "manual" ? "手动" : "预设";
-      return `并发 ${a.concurrency} · 会话 ${p.max_sessions} · RPM ${p.base_rpm}（${tag}）`;
+      return `并发 ${a.concurrency} · 会话 ${p.max_sessions || "不限"} · RPM ${p.base_rpm || "不限"}（${tag}）`;
     };
     let protBulk = null;
     function protRender() {
+      syncProtTargetLabels();
       const target = $("protection-target").value, inScope = $("protection-range").value === "all" ? null : new Set(scopeIDs());
       const frag = document.createDocumentFragment(); let need = 0, skip = 0, shown = 0;
       for (const a of protBulk.accounts) {
@@ -232,7 +252,7 @@
         else {
           need++; check.checked = protBulk.keep ? protBulk.keep.has(a.id) : true;
           const t = node("strong");
-          t.append(node("span", describeProt(a)), node("span", "　→　"), node("span", protPresetLabels[target], "plan-add"));
+          t.append(node("span", describeProt(a)), node("span", "　→　"), node("span", protPresetLabel(target), "plan-add"));
           text.append(t);
         }
         if (a.protResult) text.append(a.protResult);
@@ -323,15 +343,17 @@
       }
       white.onclick = () => switchTab(false); map.onclick = () => switchTab(true); switchTab(false);
       const wsButton = node("button", "批量修改 WS mode…"); wsButton.type = "button"; wsButton.id = "ws-open"; wsButton.addEventListener("click", wsOpen);
+      const protGlobalButton = node("button", "全局保号护栏设置（开关 & 默认阈值）…"); protGlobalButton.type = "button"; protGlobalButton.id = "protection-global-open-from-settings"; protGlobalButton.addEventListener("click", () => window.monitorProtectionGlobal?.open?.());
       const protButton = node("button", "批量设置保号 / 速刷预设…"); protButton.type = "button"; protButton.id = "protection-open"; protButton.addEventListener("click", protOpen);
+      const protActions = node("div", undefined, "prot-inline-actions"); protActions.append(protGlobalButton, protButton);
       const open = node("button", "按套餐应用（模型 + 优先级）…"); open.type = "button"; open.id = "plan-models-open";
       open.addEventListener("click", preview);
       container.replaceChildren(
         node("h3", "套餐模型"), tabs, hint, grid, mappings, open,
         node("p", "套餐优先级在预览窗口里设置（每个套餐一个值，账号可单独设为「手动优先级」不跟随）。套餐按账号的官方套餐识别；影子账号和套餐未识别的账号不会修改。写入使用原版账号接口，需要时会要求二次验证。主页面顶部「按套餐应用」可直接打开。", "field-hint"),
         node("h3", "OpenAI OAuth 保号 / 速刷护栏", "section-gap"),
-        node("p", "一键将多个 OpenAI OAuth 账号批量设为 Plus/Team/Pro 保号预设（含并发、活跃会话上限与严格 RPM）、Team 50 并发速刷放开模式，或恢复套餐自动预设。", "field-hint"),
-        protButton,
+        node("p", "全局一键开启/关闭保号护栏并自定义 Plus / Team / Pro / Pro 500 四档默认并发、活跃会话与严格 RPM；或将多个账号批量设为指定预设、Team 50 并发速刷放开模式与恢复套餐自动预设。", "field-hint"),
+        protActions,
         node("h3", "WS mode", "section-gap"),
         node("p", "一次把多个 OpenAI OAuth 账号的 WS mode 改成关闭 / 上下文池 / 透传 / HTTP 桥接，与原版账号编辑里的同一设置。预览后提交，只改这一项，账号其他设置不变。", "field-hint"),
         wsButton);

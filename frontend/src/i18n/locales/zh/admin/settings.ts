@@ -1089,6 +1089,30 @@ export default {
         securityWarning: '警告：此密钥拥有完整的管理员权限，请妥善保管。',
         usage: '使用方法：在请求头中添加 x-api-key: <your-admin-api-key>'
       },
+      openaiProtection: {
+        title: 'OpenAI OAuth 保号护栏（全局）',
+        description: '统一控制所有 OpenAI OAuth 账号的保号护栏总开关与各套餐默认阈值，保存后立即全局生效',
+        enabled: '全局开启保号护栏',
+        enabledHint: '关闭后立即放开所有账号的活跃会话上限与本地严格 RPM 硬闸（防止高峰期并发不够用），原有单账号与套餐配置完整保留',
+        tierPresetsTitle: '各套餐全局默认阈值',
+        tierPresetsHint: '未手动配置的单账号自动套用以下预设（填 0 表示无上限，仅实时观测；Team / Business 默认无上限；启用限流的档位建议活跃会话上限 ≥ 推荐并发）',
+        colTier: '套餐档位',
+        colConcurrency: '推荐并发',
+        colMaxSessions: '活跃会话上限',
+        colBaseRpm: '严格 RPM 上限',
+        tiers: {
+          plus: 'Plus / Free',
+          team: 'Team / Business',
+          pro: 'Pro (100 / 200)',
+          pro500: 'Pro 500'
+        },
+        idleMinutes: '默认空闲窗口（分钟）',
+        softRatioPercent: 'RPM 软水线比例（%）',
+        burstThreshold: '速刷自动免限并发阈值（0 = 关闭）',
+        resetDefaults: '恢复默认',
+        saved: '全局保号护栏设置保存成功',
+        saveFailed: '保存全局保号护栏设置失败'
+      },
       overloadCooldown: {
         title: '529 过载冷却',
         description: '配置上游返回 529（过载）时的账号调度暂停策略',

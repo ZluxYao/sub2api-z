@@ -3062,6 +3062,13 @@
           </p>
         </div>
 
+        <div
+          v-if="account?.protection_global_enabled === false"
+          class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-700/60 dark:bg-amber-900/20 dark:text-amber-300"
+        >
+          {{ t('admin.accounts.openaiProtection.globalDisabledNotice') }}
+        </div>
+
         <!-- 当前生效参数总览（便于比对套餐预设与当前设置） -->
         <div class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-700 dark:border-dark-600 dark:bg-dark-800/70 dark:text-gray-300">
           {{
@@ -3100,6 +3107,13 @@
               @click="applyOpenAIProtectionPreset('pro')"
             >
               {{ t('admin.accounts.openaiProtection.presetPro') }}
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 transition hover:border-primary-400 hover:text-primary-600 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200 dark:hover:border-primary-500 dark:hover:text-primary-400"
+              @click="applyOpenAIProtectionPreset('pro500')"
+            >
+              {{ t('admin.accounts.openaiProtection.presetPro500') }}
             </button>
             <button
               type="button"
@@ -3190,7 +3204,7 @@
               v-model.number="openAIMaxSessions"
               type="number"
               min="1"
-              max="50"
+              max="200"
               step="1"
               class="input"
             />
@@ -3212,7 +3226,7 @@
               v-model.number="openAIBaseRpm"
               type="number"
               min="1"
-              max="1000"
+              max="10000"
               step="1"
               class="input"
             />
@@ -4546,6 +4560,8 @@ const openAIBaseRpm = ref<number>(20)
 
 const openAIProtectionTier = computed(() => {
   const tier = (props.account?.protection_plan_tier || editPlanType.value || 'plus').toLowerCase()
+  const compact = tier.replace(/[\s_-]+/g, '')
+  if (compact.includes('promax') || compact.includes('pro500')) return 'pro500'
   if (tier.includes('pro')) return 'pro'
   if (tier.includes('team') || tier.includes('business') || tier.includes('enterprise') || tier.includes('edu')) return 'team'
   if (tier.includes('free') || tier === 'go') return 'free'
@@ -4553,6 +4569,7 @@ const openAIProtectionTier = computed(() => {
 })
 
 const openAIProtectionTierLabel = computed(() => {
+  if (openAIProtectionTier.value === 'pro500') return 'Pro 500'
   if (openAIProtectionTier.value === 'pro') return 'Pro'
   if (openAIProtectionTier.value === 'team') return 'Team'
   if (openAIProtectionTier.value === 'free') return 'Free'
@@ -4566,13 +4583,16 @@ const calcOpenAISoftRpm = (base: number) => {
 }
 
 const openAIProtectionDefaults = computed(() => {
+  if (openAIProtectionTier.value === 'pro500') {
+    return { concurrency: 6, maxSessions: 8, baseRpm: 60, softRpm: 48 }
+  }
   if (openAIProtectionTier.value === 'pro') {
-    return { concurrency: 3, maxSessions: 2, baseRpm: 35, softRpm: 28 }
+    return { concurrency: 4, maxSessions: 5, baseRpm: 40, softRpm: 32 }
   }
   if (openAIProtectionTier.value === 'team') {
-    return { concurrency: 2, maxSessions: 2, baseRpm: 25, softRpm: 20 }
+    return { concurrency: 0, maxSessions: 0, baseRpm: 0, softRpm: 0 }
   }
-  return { concurrency: 1, maxSessions: 1, baseRpm: 20, softRpm: 16 }
+  return { concurrency: 1, maxSessions: 2, baseRpm: 20, softRpm: 16 }
 })
 
 const openAIManualSoftRpmPreview = computed(() => calcOpenAISoftRpm(openAIBaseRpm.value || 0))
@@ -4618,16 +4638,20 @@ const switchOpenAIProtectionToManual = () => {
   openAIProtectionMode.value = 'manual'
 }
 
-const applyOpenAIProtectionPreset = (tier: 'plus' | 'team' | 'pro' | 'burst') => {
+const applyOpenAIProtectionPreset = (tier: 'plus' | 'team' | 'pro' | 'pro500' | 'burst') => {
   if (tier === 'burst') {
     form.concurrency = 50
     openAIProtectionMode.value = 'disabled'
     return
   }
+  if (tier === 'team') {
+    openAIProtectionMode.value = 'disabled'
+    return
+  }
   const presets = {
-    plus: { concurrency: 1, maxSessions: 1, baseRpm: 20 },
-    team: { concurrency: 2, maxSessions: 2, baseRpm: 25 },
-    pro: { concurrency: 3, maxSessions: 2, baseRpm: 35 }
+    plus: { concurrency: 1, maxSessions: 2, baseRpm: 20 },
+    pro: { concurrency: 4, maxSessions: 5, baseRpm: 40 },
+    pro500: { concurrency: 6, maxSessions: 8, baseRpm: 60 }
   }
   const p = presets[tier]
   form.concurrency = p.concurrency
@@ -4639,10 +4663,10 @@ const applyOpenAIProtectionPreset = (tier: 'plus' | 'team' | 'pro' | 'burst') =>
 
 const resetOpenAIProtectionToAuto = () => {
   const d = openAIProtectionDefaults.value
-  form.concurrency = d.concurrency
-  openAIMaxSessions.value = d.maxSessions
+  if (d.concurrency > 0) form.concurrency = d.concurrency
+  openAIMaxSessions.value = d.maxSessions > 0 ? d.maxSessions : 3
   openAISessionIdleMinutes.value = 5
-  openAIBaseRpm.value = d.baseRpm
+  openAIBaseRpm.value = d.baseRpm > 0 ? d.baseRpm : 30
   openAIProtectionMode.value = 'preset'
 }
 const autoResetCreditEnabled = ref(false)
@@ -5328,8 +5352,8 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 		const rawSessions = typeof extra?.max_sessions === 'number' ? extra.max_sessions : null
 		const rawRpm = typeof extra?.base_rpm === 'number' ? extra.base_rpm : null
 		const defaultTier = (newAccount.protection_plan_tier || 'plus').toLowerCase()
-		const defSessions = defaultTier === 'pro' || defaultTier === 'team' ? 2 : 1
-		const defRpm = defaultTier === 'pro' ? 35 : defaultTier === 'team' ? 25 : 20
+		const defSessions = defaultTier === 'pro500' ? 8 : defaultTier === 'pro' ? 5 : defaultTier === 'team' ? 3 : 2
+		const defRpm = defaultTier === 'pro500' ? 60 : defaultTier === 'pro' ? 40 : defaultTier === 'team' ? 30 : 20
 		openAISessionIdleMinutes.value =
 			typeof extra?.session_idle_timeout_minutes === 'number' && extra.session_idle_timeout_minutes > 0
 				? extra.session_idle_timeout_minutes

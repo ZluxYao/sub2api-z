@@ -20,10 +20,11 @@ import (
 //
 // 目标：将单个 OpenAI OAuth / SetupToken 账号压在接近真人的安全流量形态内，
 // 防止高并发或高频工具循环把个人订阅号打死/降智：
-//  1. 按套餐自动兜底推荐阈值（支持手动覆盖或显式设 0 关闭，且前端透明可见来源）：
-//     - Pro (pro/pro100/pro200/pro500): 推荐并发 3、活跃会话 2 (5m)、RPM 35 (80% 软水线 28)
-//     - Team / Business / Enterprise:   推荐并发 2、活跃会话 2 (5m)、RPM 25 (80% 软水线 20)
-//     - Plus / Go / Free / 默认:        推荐并发 1、活跃会话 1 (5m)、RPM 20 (80% 软水线 16)
+//  1. 按套餐自动兜底推荐阈值（支持全局总开关、全局自定义预设，及单账号手动覆盖或显式设 0 关闭；0 = 无上限）：
+//     - Pro 500 (promax/pro500):        推荐并发 6、活跃会话 8 (5m)、RPM 60 (80% 软水线 48)
+//     - Pro (pro/prolite/pro100/pro200): 推荐并发 4、活跃会话 5 (5m)、RPM 40 (80% 软水线 32)
+//     - Team / Business / Enterprise:   默认无上限（0/0/0，不限流，仅实时观测并发、活跃会话与 RPM）
+//     - Plus / Go / Free / 默认:        推荐并发 1、活跃会话 2 (5m)、RPM 20 (80% 软水线 16)
 //  2. 活跃会话软隔离 (max_sessions)：老会话及其共享同一 session-id 的 Codex 子代理始终放行；
 //     新会话优先分流给未满活跃会话且未达 80% RPM 软水线的清爽账号；全池满员时自动按最少活跃会话/最低 RPM 平滑溢出，绝不误报 503。
 //  3. 本地严格 RPM (base_rpm)：80% 软水线优先留给粘性老会话，100% 硬停在选号与 HTTP/WS 发包前原子拦截。
@@ -31,25 +32,29 @@ import (
 //  5. 跨号加密推理净化：含 encrypted_content 时抑制质量逃逸；被迫切号时发包前主动剥离旧号密文。
 
 const (
-	OpenAIOAuthProtectionSourcePreset   = "preset"
-	OpenAIOAuthProtectionSourceManual   = "manual"
-	OpenAIOAuthProtectionSourceDisabled = "disabled"
-	OpenAIOAuthProtectionSourceBurst    = "burst"
+	OpenAIOAuthProtectionSourcePreset         = "preset"
+	OpenAIOAuthProtectionSourceManual         = "manual"
+	OpenAIOAuthProtectionSourceDisabled       = "disabled"
+	OpenAIOAuthProtectionSourceBurst          = "burst"
+	OpenAIOAuthProtectionSourceGlobalDisabled = "global_disabled"
 
-	openAIOAuthDefaultSessionIdleMinutes = 5
-	openAIOAuthRPMSoftRatio              = 0.80
+	openAIOAuthDefaultSessionIdleMinutes  = 5
+	openAIOAuthDefaultRPMSoftRatioPercent = 80
 	// openAIOAuthBurstConcurrencyThreshold 账号并发达到此阈值且未手动指定会话/RPM 时自动识别为速刷号免限。
 	openAIOAuthBurstConcurrencyThreshold = 20
 
-	openAIOAuthPresetProConcurrency  = 3
-	openAIOAuthPresetProMaxSessions  = 2
-	openAIOAuthPresetProBaseRPM      = 35
-	openAIOAuthPresetTeamConcurrency = 2
-	openAIOAuthPresetTeamMaxSessions = 2
-	openAIOAuthPresetTeamBaseRPM     = 25
-	openAIOAuthPresetPlusConcurrency = 1
-	openAIOAuthPresetPlusMaxSessions = 1
-	openAIOAuthPresetPlusBaseRPM     = 20
+	openAIOAuthPresetPro500Concurrency = 6
+	openAIOAuthPresetPro500MaxSessions = 8
+	openAIOAuthPresetPro500BaseRPM     = 60
+	openAIOAuthPresetProConcurrency    = 4
+	openAIOAuthPresetProMaxSessions    = 5
+	openAIOAuthPresetProBaseRPM        = 40
+	openAIOAuthPresetTeamConcurrency   = 0
+	openAIOAuthPresetTeamMaxSessions   = 0
+	openAIOAuthPresetTeamBaseRPM       = 0
+	openAIOAuthPresetPlusConcurrency   = 1
+	openAIOAuthPresetPlusMaxSessions   = 2
+	openAIOAuthPresetPlusBaseRPM       = 20
 )
 
 var (
@@ -62,6 +67,7 @@ var (
 // OpenAIOAuthProtection 描述 OpenAI OAuth 账号当前实际生效的保号阈值与来源。
 type OpenAIOAuthProtection struct {
 	Enabled                   bool   `json:"enabled"`
+	GlobalEnabled             bool   `json:"global_enabled"`
 	PlanTier                  string `json:"plan_tier"`
 	RecommendedConcurrency    int    `json:"recommended_concurrency"`
 	MaxSessions               int    `json:"max_sessions"`
@@ -77,7 +83,7 @@ func (a *Account) IsOpenAIOAuthProtectionEligible() bool {
 	return a != nil && a.IsOpenAIOAuthLike() && !a.IsShadow()
 }
 
-// ResolveOpenAIOAuthPlanTier 提取并规范化 OpenAI OAuth 账号的套餐等级（pro / team / plus / free）。
+// ResolveOpenAIOAuthPlanTier 提取并规范化 OpenAI OAuth 账号的套餐等级（pro500 / pro / team / plus / free）。
 func ResolveOpenAIOAuthPlanTier(account *Account) string {
 	if account == nil {
 		return "plus"
@@ -99,12 +105,19 @@ func ResolveOpenAIOAuthPlanTier(account *Account) string {
 	return "plus"
 }
 
+func isPro500Token(s string) bool {
+	compact := strings.NewReplacer(" ", "", "_", "", "-", "").Replace(s)
+	return strings.Contains(compact, "promax") || strings.Contains(compact, "pro500")
+}
+
 func normalizeOpenAIOAuthProtectionTier(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	if s == "" {
 		return ""
 	}
 	switch {
+	case isPro500Token(s):
+		return "pro500"
 	case strings.Contains(s, "pro"):
 		return "pro"
 	case strings.Contains(s, "team") || strings.Contains(s, "business") || strings.Contains(s, "enterprise") || strings.Contains(s, "edu"):
@@ -124,6 +137,8 @@ func normalizeOpenAIOAuthProtectionTierFromName(name string) string {
 		return ""
 	}
 	switch {
+	case isPro500Token(s) || (strings.Contains(s, "pro") && strings.Contains(s, "500")):
+		return "pro500"
 	case strings.Contains(s, "pro"):
 		return "pro"
 	case strings.Contains(s, "team"):
@@ -137,25 +152,17 @@ func normalizeOpenAIOAuthProtectionTierFromName(name string) string {
 	}
 }
 
-func openAIOAuthPresetForTier(tier string) (concurrency, maxSessions, baseRPM int) {
-	switch tier {
-	case "pro":
-		return openAIOAuthPresetProConcurrency, openAIOAuthPresetProMaxSessions, openAIOAuthPresetProBaseRPM
-	case "team":
-		return openAIOAuthPresetTeamConcurrency, openAIOAuthPresetTeamMaxSessions, openAIOAuthPresetTeamBaseRPM
-	default:
-		return openAIOAuthPresetPlusConcurrency, openAIOAuthPresetPlusMaxSessions, openAIOAuthPresetPlusBaseRPM
-	}
-}
-
-func calcOpenAIOAuthRPMSoftLimit(baseRPM int) int {
+func calcOpenAIOAuthRPMSoftLimit(baseRPM, softRatioPercent int) int {
 	if baseRPM <= 0 {
 		return 0
 	}
 	if baseRPM == 1 {
 		return 1
 	}
-	soft := int(math.Ceil(float64(baseRPM) * openAIOAuthRPMSoftRatio))
+	if softRatioPercent < 50 || softRatioPercent > 95 {
+		softRatioPercent = openAIOAuthDefaultRPMSoftRatioPercent
+	}
+	soft := int(math.Ceil(float64(baseRPM) * (float64(softRatioPercent) / 100.0)))
 	if soft >= baseRPM {
 		soft = baseRPM - 1
 	}
@@ -167,26 +174,44 @@ func calcOpenAIOAuthRPMSoftLimit(baseRPM int) int {
 
 // ResolveOpenAIOAuthProtection 解析 OpenAI OAuth 账号实际生效的活跃会话上限与 RPM 阈值。
 // 优先级：
+// 0. 全局保号护栏总开关关闭时，立即全局放开（MaxSessions=0, BaseRPM=0, source=global_disabled），保留原配置；
 // 1. 显式在 extra 中配置 >0 走 manual；
 // 2. 显式配置 <=0（含 0）走 disabled；
-// 3. 未配置该键且账号并发 >= 20（如 Team 50 并发速刷号）自动识别为 burst 免限，不误限速刷窗口；
-// 4. 其余未配置账号按套餐自动应用保号预设（preset）。
+// 3. 未配置该键且账号并发 >= 全局速刷阈值（默认 20，0 = 关闭）自动识别为 burst 免限，不误限速刷窗口；
+// 4. 其余未配置账号按套餐自动应用全局保号预设（preset）。
 func ResolveOpenAIOAuthProtection(account *Account) OpenAIOAuthProtection {
 	if !account.IsOpenAIOAuthProtectionEligible() {
 		return OpenAIOAuthProtection{}
 	}
+	cfg := GetOpenAIOAuthProtectionGlobalConfig()
 	tier := ResolveOpenAIOAuthPlanTier(account)
-	recConc, presetSessions, presetRPM := openAIOAuthPresetForTier(tier)
-	isBurst := account.Concurrency >= openAIOAuthBurstConcurrencyThreshold
+	preset := cfg.PresetForTier(tier)
+	if !cfg.Enabled {
+		return OpenAIOAuthProtection{
+			Enabled:                   true,
+			GlobalEnabled:             false,
+			PlanTier:                  tier,
+			RecommendedConcurrency:    preset.RecommendedConcurrency,
+			MaxSessions:               0,
+			MaxSessionsSource:         OpenAIOAuthProtectionSourceGlobalDisabled,
+			SessionIdleTimeoutMinutes: cfg.SessionIdleTimeoutMinutes,
+			BaseRPM:                   0,
+			BaseRPMSource:             OpenAIOAuthProtectionSourceGlobalDisabled,
+			RPMSoftLimit:              0,
+		}
+	}
+
+	isBurst := cfg.BurstConcurrencyThreshold > 0 && account.Concurrency >= cfg.BurstConcurrencyThreshold
 
 	out := OpenAIOAuthProtection{
 		Enabled:                   true,
+		GlobalEnabled:             true,
 		PlanTier:                  tier,
-		RecommendedConcurrency:    recConc,
-		MaxSessions:               presetSessions,
+		RecommendedConcurrency:    preset.RecommendedConcurrency,
+		MaxSessions:               preset.MaxSessions,
 		MaxSessionsSource:         OpenAIOAuthProtectionSourcePreset,
-		SessionIdleTimeoutMinutes: openAIOAuthDefaultSessionIdleMinutes,
-		BaseRPM:                   presetRPM,
+		SessionIdleTimeoutMinutes: cfg.SessionIdleTimeoutMinutes,
+		BaseRPM:                   preset.BaseRPM,
 		BaseRPMSource:             OpenAIOAuthProtectionSourcePreset,
 	}
 	if isBurst {
@@ -224,7 +249,7 @@ func ResolveOpenAIOAuthProtection(account *Account) OpenAIOAuthProtection {
 		}
 	}
 
-	out.RPMSoftLimit = calcOpenAIOAuthRPMSoftLimit(out.BaseRPM)
+	out.RPMSoftLimit = calcOpenAIOAuthRPMSoftLimit(out.BaseRPM, cfg.RPMSoftRatioPercent)
 	return out
 }
 
@@ -446,14 +471,11 @@ func (s *OpenAIGatewayService) openAIOAuthRPMUtilization(ctx context.Context, ac
 	return util
 }
 
-// TryAcquireOpenAIOAuthRPMForSend 在向 OpenAI 上游实际发包前原子扣减 1 次 RPM 额度。
-// 达到 100% 硬上限时返回 ErrOpenAIOAuthRPMExhausted，绝不超发伤号。
+// TryAcquireOpenAIOAuthRPMForSend 在向 OpenAI 上游实际发包前记录/扣减 1 次 RPM。
+// - 当账号启用了严格 BaseRPM (>0) 时：原子检查并扣减，达到 100% 硬上限返回 ErrOpenAIOAuthRPMExhausted，绝不超发伤号；
+// - 当账号为无上限（如 Team 默认不限、速刷免限、全局关闭、手动设 0 或 OpenAI API Key）时：仅原子递增 RPM 计数供面板实时观测，永不拦截。
 func (s *OpenAIGatewayService) TryAcquireOpenAIOAuthRPMForSend(ctx context.Context, account *Account) error {
 	if s == nil || s.rpmCache == nil || account == nil {
-		return nil
-	}
-	prot := ResolveOpenAIOAuthProtection(account)
-	if !prot.Enabled || prot.BaseRPM <= 0 {
 		return nil
 	}
 	if ctx != nil {
@@ -462,6 +484,12 @@ func (s *OpenAIGatewayService) TryAcquireOpenAIOAuthRPMForSend(ctx context.Conte
 				return nil
 			}
 		}
+	}
+	prot := ResolveOpenAIOAuthProtection(account)
+	if !prot.Enabled || prot.BaseRPM <= 0 {
+		// 纯观测模式：不限流，但仍实时记录当前分钟 RPM 供面板查看
+		_, _ = s.rpmCache.IncrementRPM(ctx, account.ID)
+		return nil
 	}
 	if strict, ok := s.rpmCache.(StrictRPMCache); ok {
 		allowed, count, _, err := strict.TryAcquireRPM(ctx, account.ID, prot.BaseRPM)
@@ -603,9 +631,9 @@ func (s *OpenAIGatewayService) isOpenAIOAuthSessionActive(ctx context.Context, a
 	return s.sessionLimitCache.IsSessionActive(ctx, accountID, sessionHash)
 }
 
-// RegisterOpenAIOAuthSession 原子登记/续期 OpenAI OAuth 账号活跃会话。
-// sub2api-z: 活跃会话采用「软隔离优先 + 满池平滑溢出」策略，选号阶段优先避让已满账号，
-// 选定账号发包前始终登记/续期会话（不因会话满员硬拒导致 503/429 风暴），以保证统计与最少会话均衡准确。
+// RegisterOpenAIOAuthSession 原子登记/续期 OpenAI 账号（含 OAuth、无上限 Team/速刷、全局关闭与 API Key）的活跃会话。
+// sub2api-z: 活跃会话采用「软隔离优先 + 满池平滑溢出」策略；即使当前账号不限流（如 Team 无上限、全局关闭或 API Key），
+// 也会以默认空闲窗口登记活跃会话，保证管理端与「账号检测」面板可实时观测每个账号的活跃会话数。
 // 返回 (allowed, newlyRegistered)：newlyRegistered 为 true 时若本轮发送失败，调用方可安全注销释放槽位。
 func (s *OpenAIGatewayService) RegisterOpenAIOAuthSession(ctx context.Context, account *Account, sessionHash string) (bool, bool) {
 	if s == nil || s.sessionLimitCache == nil || account == nil {
@@ -615,17 +643,27 @@ func (s *OpenAIGatewayService) RegisterOpenAIOAuthSession(ctx context.Context, a
 	if sessionHash == "" {
 		return true, false
 	}
-	prot := ResolveOpenAIOAuthProtection(account)
-	if !prot.Enabled || prot.MaxSessions <= 0 {
-		return true, false
+	idleMinutes := GetOpenAIOAuthProtectionGlobalConfig().SessionIdleTimeoutMinutes
+	if idleMinutes <= 0 {
+		idleMinutes = openAIOAuthDefaultSessionIdleMinutes
 	}
-	idleTimeout := time.Duration(prot.SessionIdleTimeoutMinutes) * time.Minute
+	if account.IsOpenAIOAuthProtectionEligible() {
+		if p := ResolveOpenAIOAuthProtection(account); p.SessionIdleTimeoutMinutes > 0 {
+			idleMinutes = p.SessionIdleTimeoutMinutes
+		}
+	} else if account.Extra != nil {
+		if raw, exists := account.Extra["session_idle_timeout_minutes"]; exists && raw != nil {
+			if v := parseExtraInt(raw); v > 0 {
+				idleMinutes = v
+			}
+		}
+	}
+	idleTimeout := time.Duration(idleMinutes) * time.Minute
 	if ext, ok := s.sessionLimitCache.(OpenAISessionActivityCache); ok {
 		newly, err := ext.TouchSession(ctx, account.ID, sessionHash, idleTimeout)
 		if err != nil {
 			slog.Warn("openai_oauth_session_touch_failed_failopen",
 				"account_id", account.ID,
-				"max_sessions", prot.MaxSessions,
 				"error", err,
 			)
 			return true, false
@@ -638,7 +676,6 @@ func (s *OpenAIGatewayService) RegisterOpenAIOAuthSession(ctx context.Context, a
 	if _, err := s.sessionLimitCache.RegisterSession(ctx, account.ID, sessionHash, math.MaxInt32, idleTimeout); err != nil {
 		slog.Warn("openai_oauth_session_register_failed_failopen",
 			"account_id", account.ID,
-			"max_sessions", prot.MaxSessions,
 			"error", err,
 		)
 		return true, false

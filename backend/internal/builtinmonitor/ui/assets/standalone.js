@@ -201,8 +201,9 @@
     const rawIdle = typeof e.session_idle_timeout_minutes === "number" && e.session_idle_timeout_minutes > 0 ? Math.trunc(e.session_idle_timeout_minutes) : null;
     const mode = (hasSessions && rawSessions <= 0) || (hasRpm && rawRpm <= 0) ? "disabled" : (hasSessions || hasRpm) ? "manual" : "preset";
     return {
+      global_enabled: row.protection_global_enabled !== false,
       plan_tier: String(row.protection_plan_tier || "plus"),
-      recommended_concurrency: Number.isSafeInteger(row.recommended_concurrency) && row.recommended_concurrency > 0 ? row.recommended_concurrency : 1,
+      recommended_concurrency: Number.isSafeInteger(row.recommended_concurrency) && row.recommended_concurrency > 0 ? row.recommended_concurrency : 0,
       max_sessions: Number.isSafeInteger(row.max_sessions) && row.max_sessions > 0 ? row.max_sessions : 0,
       session_idle_timeout_minutes: Number.isSafeInteger(row.session_idle_timeout_minutes) && row.session_idle_timeout_minutes > 0 ? row.session_idle_timeout_minutes : 5,
       active_sessions: Number.isSafeInteger(row.active_sessions) && row.active_sessions > 0 ? row.active_sessions : 0,
@@ -399,9 +400,9 @@
         maxSessions = Number(values.max_sessions);
         idleMinutes = Number(values.session_idle_timeout_minutes ?? 5);
         baseRpm = Number(values.base_rpm);
-        if (!Number.isSafeInteger(maxSessions) || maxSessions < 1 || maxSessions > 50) throw Error("最大活跃会话数须为 1–50 的整数");
+        if (!Number.isSafeInteger(maxSessions) || maxSessions < 1 || maxSessions > 200) throw Error("最大活跃会话数须为 1–200 的整数");
         if (!Number.isSafeInteger(idleMinutes) || idleMinutes < 1 || idleMinutes > 120) throw Error("会话空闲窗口须为 1–120 分钟");
-        if (!Number.isSafeInteger(baseRpm) || baseRpm < 1 || baseRpm > 1000) throw Error("本地严格 RPM 硬上限须为 1–1000 的整数");
+        if (!Number.isSafeInteger(baseRpm) || baseRpm < 1 || baseRpm > 10000) throw Error("本地严格 RPM 硬上限须为 1–10000 的整数");
       }
       const saved = await sensitive(async token => {
         const row = await api(path, {token});
@@ -594,6 +595,9 @@
         const value = data?.openai_account_quota_auto_pause;
         return value && [value.default_threshold_5h, value.default_threshold_7d].every(v => typeof v === "number" && Number.isFinite(v)) ? value : null;
       }).catch(() => null);
+    const protGlobalRequest = api("/admin/settings/openai-oauth-protection", {token})
+      .then(data => data && typeof data === "object" && typeof data.enabled === "boolean" ? data : null)
+      .catch(() => null);
     const stopped = {};
     for await (const items of oauthPages(token, {limit:20})) {
       for (const row of items) {
@@ -611,11 +615,13 @@
         // Request models the account accepts (whitelist + mapping keys); absent = no restriction.
         const mapping = row.credentials?.model_mapping, models = mapping && typeof mapping === "object" ? Object.keys(mapping).filter(k => typeof mapping[k] === "string") : [];
         const protection = protectionOf(row);
-        out[row.id] = {current, max, available, group_ids:groupIDs(row.group_ids ?? []), ...(Number.isSafeInteger(row.priority) ? {priority:row.priority} : {}), ...(models.length ? {models} : {}), ...(protection ? {protection} : {})};
+        const activeSessions = Number.isSafeInteger(row.active_sessions) && row.active_sessions >= 0 ? row.active_sessions : 0;
+        const currentRpm = Number.isSafeInteger(row.current_rpm) && row.current_rpm >= 0 ? row.current_rpm : 0;
+        out[row.id] = {current, max, available, active_sessions:activeSessions, current_rpm:currentRpm, group_ids:groupIDs(row.group_ids ?? []), ...(Number.isSafeInteger(row.priority) ? {priority:row.priority} : {}), ...(models.length ? {models} : {}), ...(protection ? {protection} : {})};
         rows.set(row.id, row);
       }
     }
-    const quotaDefaults = await defaultsRequest;
+    const [quotaDefaults, protectionConfig] = await Promise.all([defaultsRequest, protGlobalRequest]);
     for (const [id, row] of rows) {
       const week = window.monitorConcurrency.sevenDay(row, quotaDefaults, now);
       out[id].used_7d = week.used; out[id].limit_7d = week.limit; out[id].limit_7d_known = week.limit_known;
@@ -637,7 +643,9 @@
           const expired = row.auto_pause_on_expired && row.expires_at != null && Number(row.expires_at) * 1000 <= now;
           const available = row.status === "active" && row.schedulable === true && !blockedUntil && !expired;
           const mapping = row.credentials?.model_mapping, models = mapping && typeof mapping === "object" ? Object.keys(mapping).filter(k => typeof mapping[k] === "string") : [];
-          out[row.id] = {current, max, available, group_ids:groupIDs(row.group_ids ?? []), ...(Number.isSafeInteger(row.priority) ? {priority:row.priority} : {}), ...(models.length ? {models} : {})};
+          const activeSessions = Number.isSafeInteger(row.active_sessions) && row.active_sessions >= 0 ? row.active_sessions : 0;
+          const currentRpm = Number.isSafeInteger(row.current_rpm) && row.current_rpm >= 0 ? row.current_rpm : 0;
+          out[row.id] = {current, max, available, active_sessions:activeSessions, current_rpm:currentRpm, group_ids:groupIDs(row.group_ids ?? []), ...(Number.isSafeInteger(row.priority) ? {priority:row.priority} : {}), ...(models.length ? {models} : {})};
           apikeyAccounts.push({
             id:row.id,
             account_type:"apikey",
@@ -652,7 +660,7 @@
         }
       }
     } catch { /* Older mocks or restricted keys without apikey list stay OAuth-only. */ }
-    return {concurrency:out, stopped, apikey_accounts:apikeyAccounts, quota_defaults:quotaDefaults, at:new Date(now).toISOString()};
+    return {concurrency:out, stopped, apikey_accounts:apikeyAccounts, quota_defaults:quotaDefaults, protection_config:protectionConfig, at:new Date(now).toISOString()};
   }
   // Upstream 503 records grouped by account, newest first, at most 10 000 rows.
   const overloadPattern = /(?:^|[^a-z])overload(?:ed)?(?:$|[^a-z])|过载/i;
@@ -777,15 +785,16 @@
     for (const id of Array.isArray(r?.failed_ids) ? r.failed_ids : []) failed[id] ||= "失败";
     return {success:Number(r?.success) || 0, failed};
   }
-  const protectionPresets = {
-    plus:  {concurrency:1,  max_sessions:1, session_idle_timeout_minutes:5, base_rpm:20},
-    team:  {concurrency:2,  max_sessions:2, session_idle_timeout_minutes:5, base_rpm:25},
-    pro:   {concurrency:3,  max_sessions:2, session_idle_timeout_minutes:5, base_rpm:35},
-    burst: {concurrency:50, max_sessions:0, base_rpm:0}
+  const defaultProtectionPresets = {
+    plus:   {concurrency:1,  max_sessions:2, session_idle_timeout_minutes:5, base_rpm:20},
+    team:   {concurrency:0,  max_sessions:0, session_idle_timeout_minutes:5, base_rpm:0},
+    pro:    {concurrency:4,  max_sessions:5, session_idle_timeout_minutes:5, base_rpm:40},
+    pro500: {concurrency:6,  max_sessions:8, session_idle_timeout_minutes:5, base_rpm:60},
+    burst:  {concurrency:50, max_sessions:0, base_rpm:0}
   };
   async function protectionApply(values) {
     const ids = values.account_ids, preset = String(values.preset || "");
-    if (!["plus", "team", "pro", "burst", "auto"].includes(preset) || !Array.isArray(ids) || !ids.length || ids.length > 2000 || ids.some(id => !Number.isSafeInteger(id) || id <= 0)) throw Error("参数无效");
+    if (!["plus", "team", "pro", "pro500", "burst", "auto"].includes(preset) || !Array.isArray(ids) || !ids.length || ids.length > 2000 || ids.some(id => !Number.isSafeInteger(id) || id <= 0)) throw Error("参数无效");
     const unique = [...new Set(ids)];
     if (preset === "auto") {
       // Auto preset requires removing explicit extra keys per account (JSONB merge won't delete keys).
@@ -803,10 +812,24 @@
       });
       return {success, failed};
     }
-    const p = protectionPresets[preset];
+    let p = defaultProtectionPresets[preset];
+    if (preset !== "burst") {
+      try {
+        const g = await api("/admin/settings/openai-oauth-protection");
+        const tierCfg = g && typeof g === "object" ? g[preset] : null;
+        if (tierCfg && Number.isSafeInteger(tierCfg.max_sessions) && tierCfg.max_sessions >= 0 && Number.isSafeInteger(tierCfg.base_rpm) && tierCfg.base_rpm >= 0) {
+          p = {
+            concurrency: Number.isSafeInteger(tierCfg.recommended_concurrency) && tierCfg.recommended_concurrency >= 0 ? tierCfg.recommended_concurrency : p.concurrency,
+            max_sessions: tierCfg.max_sessions,
+            session_idle_timeout_minutes: Number.isSafeInteger(g.session_idle_timeout_minutes) && g.session_idle_timeout_minutes > 0 ? g.session_idle_timeout_minutes : 5,
+            base_rpm: tierCfg.base_rpm
+          };
+        }
+      } catch { /* Fall back to built-in defaults when global endpoint is unavailable. */ }
+    }
     const extra = {max_sessions:p.max_sessions, base_rpm:p.base_rpm};
-    if (p.session_idle_timeout_minutes) extra.session_idle_timeout_minutes = p.session_idle_timeout_minutes;
-    const body = {account_ids:unique, extra, ...(values.apply_concurrency !== false ? {concurrency:p.concurrency} : {})};
+    if (p.session_idle_timeout_minutes && p.max_sessions > 0) extra.session_idle_timeout_minutes = p.session_idle_timeout_minutes;
+    const body = {account_ids:unique, extra, ...(values.apply_concurrency !== false && p.concurrency > 0 ? {concurrency:p.concurrency} : {})};
     const r = await sensitive(token => api("/admin/accounts/bulk-update", {method:"POST", token, body}));
     const failed = {};
     for (const x of Array.isArray(r?.results) ? r.results : []) if (x && !x.success) failed[x.account_id] = String(x.error || "失败");
@@ -1094,6 +1117,8 @@
     if (type === "plan.apply") return planApply(values);
     if (type === "ws.apply") return wsApply(values);
     if (type === "protection.apply") return protectionApply(values);
+    if (type === "protection.global-get") return api("/admin/settings/openai-oauth-protection");
+    if (type === "protection.global-save") return sensitive(token => api("/admin/settings/openai-oauth-protection", {method:"PUT", token, body:values}));
     if (type === "priority.apply") return priorityApply(values);
     if (type === "proxy.list") return proxyList();
     if(type === "context503.binding") return api("/binding", {raw:true, local:true});

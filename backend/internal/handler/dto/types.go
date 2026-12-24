@@ -270,12 +270,13 @@ type Account struct {
 	RPMStickyBuffer  *int    `json:"rpm_sticky_buffer,omitempty"`
 	UserMsgQueueMode *string `json:"user_msg_queue_mode,omitempty"`
 
-	// sub2api-z: OpenAI OAuth 保号铁闸可视化元数据（套餐等级、推荐并发、来源与 80% 软水线）
-	ProtectionPlanTier     string `json:"protection_plan_tier,omitempty"`
-	RecommendedConcurrency *int   `json:"recommended_concurrency,omitempty"`
-	MaxSessionsSource      string `json:"max_sessions_source,omitempty"`
-	BaseRPMSource          string `json:"base_rpm_source,omitempty"`
-	RPMSoftLimit           *int   `json:"rpm_soft_limit,omitempty"`
+	// sub2api-z: OpenAI OAuth 保号铁闸可视化元数据（全局开关状态、套餐等级、推荐并发、来源与软水线）
+	ProtectionGlobalEnabled *bool  `json:"protection_global_enabled,omitempty"`
+	ProtectionPlanTier      string `json:"protection_plan_tier,omitempty"`
+	RecommendedConcurrency  *int   `json:"recommended_concurrency,omitempty"`
+	MaxSessionsSource       string `json:"max_sessions_source,omitempty"`
+	BaseRPMSource           string `json:"base_rpm_source,omitempty"`
+	RPMSoftLimit            *int   `json:"rpm_soft_limit,omitempty"`
 
 	// TLS指纹伪装（仅 Anthropic OAuth/SetupToken 账号有效）
 	// 从 extra 字段提取，方便前端显示和编辑

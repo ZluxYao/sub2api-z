@@ -208,6 +208,35 @@ func (c *stubSessionLimitCache) SetSessionIdleTimeout(_ context.Context, _ int64
 }
 
 func TestResolveOpenAIOAuthProtection_PresetsManualAndDisabled(t *testing.T) {
+	t.Cleanup(func() { SetOpenAIOAuthProtectionGlobalConfig(DefaultOpenAIOAuthProtectionGlobalConfig()) })
+	SetOpenAIOAuthProtectionGlobalConfig(DefaultOpenAIOAuthProtectionGlobalConfig())
+
+	pro500Acc := &Account{
+		ID:          100,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Credentials: map[string]any{"plan_type": "promax"},
+	}
+	pro500Prot := ResolveOpenAIOAuthProtection(pro500Acc)
+	require.True(t, pro500Prot.Enabled)
+	require.True(t, pro500Prot.GlobalEnabled)
+	require.Equal(t, "pro500", pro500Prot.PlanTier)
+	require.Equal(t, 6, pro500Prot.RecommendedConcurrency)
+	require.Equal(t, 8, pro500Prot.MaxSessions)
+	require.Equal(t, OpenAIOAuthProtectionSourcePreset, pro500Prot.MaxSessionsSource)
+	require.Equal(t, 5, pro500Prot.SessionIdleTimeoutMinutes)
+	require.Equal(t, 60, pro500Prot.BaseRPM)
+	require.Equal(t, 48, pro500Prot.RPMSoftLimit)
+	require.Equal(t, OpenAIOAuthProtectionSourcePreset, pro500Prot.BaseRPMSource)
+
+	pro500ByName := &Account{
+		ID:       101,
+		Name:     "01-Pro 500-alice",
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+	}
+	require.Equal(t, "pro500", ResolveOpenAIOAuthPlanTier(pro500ByName))
+
 	proAcc := &Account{
 		ID:          1,
 		Platform:    PlatformOpenAI,
@@ -216,13 +245,14 @@ func TestResolveOpenAIOAuthProtection_PresetsManualAndDisabled(t *testing.T) {
 	}
 	proProt := ResolveOpenAIOAuthProtection(proAcc)
 	require.True(t, proProt.Enabled)
+	require.True(t, proProt.GlobalEnabled)
 	require.Equal(t, "pro", proProt.PlanTier)
-	require.Equal(t, 3, proProt.RecommendedConcurrency)
-	require.Equal(t, 2, proProt.MaxSessions)
+	require.Equal(t, 4, proProt.RecommendedConcurrency)
+	require.Equal(t, 5, proProt.MaxSessions)
 	require.Equal(t, OpenAIOAuthProtectionSourcePreset, proProt.MaxSessionsSource)
 	require.Equal(t, 5, proProt.SessionIdleTimeoutMinutes)
-	require.Equal(t, 35, proProt.BaseRPM)
-	require.Equal(t, 28, proProt.RPMSoftLimit)
+	require.Equal(t, 40, proProt.BaseRPM)
+	require.Equal(t, 32, proProt.RPMSoftLimit)
 	require.Equal(t, OpenAIOAuthProtectionSourcePreset, proProt.BaseRPMSource)
 
 	teamAcc := &Account{
@@ -233,10 +263,12 @@ func TestResolveOpenAIOAuthProtection_PresetsManualAndDisabled(t *testing.T) {
 	}
 	teamProt := ResolveOpenAIOAuthProtection(teamAcc)
 	require.Equal(t, "team", teamProt.PlanTier)
-	require.Equal(t, 2, teamProt.RecommendedConcurrency)
-	require.Equal(t, 2, teamProt.MaxSessions)
-	require.Equal(t, 25, teamProt.BaseRPM)
-	require.Equal(t, 20, teamProt.RPMSoftLimit)
+	require.Equal(t, 0, teamProt.RecommendedConcurrency)
+	require.Equal(t, 0, teamProt.MaxSessions)
+	require.Equal(t, 0, teamProt.BaseRPM)
+	require.Equal(t, 0, teamProt.RPMSoftLimit)
+	require.Equal(t, OpenAIOAuthProtectionSourcePreset, teamProt.MaxSessionsSource)
+	require.Equal(t, OpenAIOAuthProtectionSourcePreset, teamProt.BaseRPMSource)
 
 	plusAcc := &Account{
 		ID:          3,
@@ -247,7 +279,7 @@ func TestResolveOpenAIOAuthProtection_PresetsManualAndDisabled(t *testing.T) {
 	plusProt := ResolveOpenAIOAuthProtection(plusAcc)
 	require.Equal(t, "plus", plusProt.PlanTier)
 	require.Equal(t, 1, plusProt.RecommendedConcurrency)
-	require.Equal(t, 1, plusProt.MaxSessions)
+	require.Equal(t, 2, plusProt.MaxSessions)
 	require.Equal(t, 20, plusProt.BaseRPM)
 	require.Equal(t, 16, plusProt.RPMSoftLimit)
 
@@ -329,6 +361,132 @@ func TestResolveOpenAIOAuthProtection_PresetsManualAndDisabled(t *testing.T) {
 	require.False(t, ResolveOpenAIOAuthProtection(shadowAcc).Enabled)
 }
 
+type stubProtectionSettingRepo struct {
+	SettingRepository
+	values map[string]string
+}
+
+func (r *stubProtectionSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	if v, ok := r.values[key]; ok {
+		return v, nil
+	}
+	return "", ErrSettingNotFound
+}
+
+func (r *stubProtectionSettingRepo) Set(_ context.Context, key, value string) error {
+	if r.values == nil {
+		r.values = make(map[string]string)
+	}
+	r.values[key] = value
+	return nil
+}
+
+func TestOpenAIOAuthProtection_GlobalToggleCustomPresetsAndPersistence(t *testing.T) {
+	t.Cleanup(func() { SetOpenAIOAuthProtectionGlobalConfig(DefaultOpenAIOAuthProtectionGlobalConfig()) })
+
+	repo := &stubProtectionSettingRepo{}
+	svc := NewSettingService(repo, &config.Config{})
+
+	pro500Manual := &Account{
+		ID:          201,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Concurrency: 25,
+		Credentials: map[string]any{"plan_type": "promax"},
+		Extra:       map[string]any{"max_sessions": 4, "base_rpm": 30},
+	}
+	proPreset := &Account{
+		ID:          202,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Concurrency: 25,
+		Credentials: map[string]any{"plan_type": "pro"},
+	}
+
+	// 1. Custom global presets + disabling auto-burst (threshold=0) + custom ratio 90%
+	custom := DefaultOpenAIOAuthProtectionGlobalConfig()
+	custom.Enabled = true
+	custom.SessionIdleTimeoutMinutes = 8
+	custom.RPMSoftRatioPercent = 90
+	custom.BurstConcurrencyThreshold = 0
+	custom.Pro = OpenAIOAuthProtectionTierPreset{RecommendedConcurrency: 4, MaxSessions: 7, BaseRPM: 50}
+	custom.Pro500 = OpenAIOAuthProtectionTierPreset{RecommendedConcurrency: 6, MaxSessions: 10, BaseRPM: 80}
+
+	saved, err := svc.UpdateOpenAIOAuthProtectionConfig(context.Background(), custom)
+	require.NoError(t, err)
+	require.True(t, saved.Enabled)
+	require.Equal(t, 0, saved.BurstConcurrencyThreshold)
+
+	p := ResolveOpenAIOAuthProtection(proPreset)
+	require.True(t, p.GlobalEnabled)
+	require.Equal(t, 7, p.MaxSessions)
+	require.Equal(t, 8, p.SessionIdleTimeoutMinutes)
+	require.Equal(t, 50, p.BaseRPM)
+	require.Equal(t, 45, p.RPMSoftLimit) // 90% of 50
+	require.Equal(t, OpenAIOAuthProtectionSourcePreset, p.MaxSessionsSource)
+
+	// 2. Global master toggle OFF bypasses both preset and manual accounts immediately
+	custom.Enabled = false
+	saved, err = svc.UpdateOpenAIOAuthProtectionConfig(context.Background(), custom)
+	require.NoError(t, err)
+	require.False(t, saved.Enabled)
+
+	for _, acc := range []*Account{proPreset, pro500Manual} {
+		off := ResolveOpenAIOAuthProtection(acc)
+		require.True(t, off.Enabled)
+		require.False(t, off.GlobalEnabled)
+		require.Equal(t, 0, off.MaxSessions)
+		require.Equal(t, 0, off.BaseRPM)
+		require.Equal(t, 0, off.RPMSoftLimit)
+		require.Equal(t, OpenAIOAuthProtectionSourceGlobalDisabled, off.MaxSessionsSource)
+		require.Equal(t, OpenAIOAuthProtectionSourceGlobalDisabled, off.BaseRPMSource)
+	}
+
+	// 3. Reloading from DB restores exact persisted settings, and toggling ON restores limits
+	SetOpenAIOAuthProtectionGlobalConfig(DefaultOpenAIOAuthProtectionGlobalConfig())
+	loaded, err := svc.GetOpenAIOAuthProtectionConfig(context.Background())
+	require.NoError(t, err)
+	require.False(t, loaded.Enabled)
+	require.Equal(t, 10, loaded.Pro500.MaxSessions)
+
+	loaded.Enabled = true
+	_, err = svc.UpdateOpenAIOAuthProtectionConfig(context.Background(), *loaded)
+	require.NoError(t, err)
+	onManual := ResolveOpenAIOAuthProtection(pro500Manual)
+	require.True(t, onManual.GlobalEnabled)
+	require.Equal(t, 4, onManual.MaxSessions)
+	require.Equal(t, 30, onManual.BaseRPM)
+	require.Equal(t, OpenAIOAuthProtectionSourceManual, onManual.MaxSessionsSource)
+
+	// 4. Observe-only tracking works for Team unlimited, global-OFF, and OpenAI API Key accounts without ever blocking
+	sessCache := newStubSessionLimitCache()
+	rpmCache := newStubStrictRPMCache()
+	gw := &OpenAIGatewayService{}
+	gw.SetProtectionCaches(sessCache, rpmCache)
+
+	teamUnlimited := &Account{ID: 301, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"plan_type": "team"}}
+	apiKeyAcc := &Account{ID: 302, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	ctx := context.Background()
+
+	for _, acc := range []*Account{teamUnlimited, apiKeyAcc} {
+		allowed, newly := gw.RegisterOpenAIOAuthSession(ctx, acc, "obs-sess-1")
+		require.True(t, allowed)
+		require.True(t, newly)
+		allowed, newly = gw.RegisterOpenAIOAuthSession(ctx, acc, "obs-sess-2")
+		require.True(t, allowed)
+		require.True(t, newly)
+		require.NoError(t, gw.TryAcquireOpenAIOAuthRPMForSend(ctx, acc))
+		require.NoError(t, gw.TryAcquireOpenAIOAuthRPMForSend(ctx, acc))
+
+		cnt, err := sessCache.GetActiveSessionCount(ctx, acc.ID)
+		require.NoError(t, err)
+		require.Equal(t, 2, cnt)
+		rpm, err := rpmCache.GetRPM(ctx, acc.ID)
+		require.NoError(t, err)
+		require.Equal(t, 2, rpm)
+	}
+}
+
 func TestOpenAIOAuthRPM_SoftWatermarkAndStrictHardCap(t *testing.T) {
 	rpmCache := newStubStrictRPMCache()
 	svc := &OpenAIGatewayService{}
@@ -375,7 +533,8 @@ func TestOpenAIOAuthSessionLimit_SubagentSharesParentAndRollbackReleases(t *test
 		ID:          11,
 		Platform:    PlatformOpenAI,
 		Type:        AccountTypeOAuth,
-		Credentials: map[string]any{"plan_type": "plus"}, // max_sessions = 1
+		Credentials: map[string]any{"plan_type": "plus"},
+		Extra:       map[string]any{"max_sessions": 1},
 	}
 	ctx := context.Background()
 

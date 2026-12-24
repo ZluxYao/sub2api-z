@@ -9,10 +9,10 @@
 
 ## 1. 当前快照
 
-- **所在分支**：`main-z`（当前版本 `v0.2.32-z.21`）
+- **所在分支**：`main-z`（当前版本 `v0.2.32-z.22`）
 - **官方基线**：`v0.2.32`（commit `998890b2d`）
 - **远端配置**：`origin` 已绑定 `https://github.com/ZluxYao/sub2api-z.git`；`upstream` 已绑定 `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推）
-- **当前阶段**：已完成并推送发版 `v0.2.32-z.21`（Z-11 缝合最强版 OpenAI SIWC 集成：零新表 `auth_mode=siwc` + JWKS 验签/原子会话消费/`earliest_refresh_at` 节流 + 19 字段/工具 namespace 清洗/白名单出站头 + HTTP/SSE 与 `wss://api.openai.com/v1/responses` 双通道 + 403 资格终态隔离 + 前端创建/重授权 UI 与 SIWC 徽章）
+- **当前阶段**：已完成并推送发版 `v0.2.32-z.22`（Z-09 增强：OpenAI OAuth 保号护栏全局总开关 + 四档可编辑全局默认预设 + `Pro 500` 独立档位 + Team 默认无上限 + 全账号含 API Key 实时并发/活跃会话/RPM 观测 + `/account-monitor/` 顶部一键开关与全局设置弹窗 + 原版后台系统设置同步）
 
 ---
 
@@ -44,9 +44,13 @@
 - [x] **2026-12-24 · `v0.2.32-z.20`（Z-10「成本与产出」+ 调度 3 处边界收口）**：落地独立迁移 `259_cost_yield_ledger.sql`、后端 `cost_yield_{repo,service,handler}_z.go` 与前端「数据总览 / 成本录入 / Token 产出」三标签页面（按周/按月/自定义日期/累计全部、美元/人民币双口径切换、每 \$1 标准产出成本与每百万 Token 成本、可保存折扣的收益/利润/ROI 预估、一级总账+默认折叠的二级拆分、按指定用户或指定 API Key 查看每日 Token 与标准金额及 CSV 导出），一并合入 3 处调度深度体检边界补丁并完成本地验收、交叉编译与发版推送。
 - [x] **2026-12-24 · `v0.2.32-z.21`（Z-11 缝合最强版 OpenAI SIWC 集成）**：融合 `sub2api-no2api`（零新表 `auth_mode=siwc` + WS 支持）+ `ranxi2001`（JWKS 验签、兑换前原子消费、19 字段清洗、工具 namespace 分组、白名单出站头、403 `subscription_sharing_user_not_eligible` 终态隔离）+ `open-webui-chatgpt-siwc`（WS 保留 `previous_response_id` 吃 Prompt Cache、剥离 3 类内部 WS metadata 事件、`earliest_refresh_at` 节流、非流式 WS `output_item.done` 兜底恢复），同步适配连接测试、内置监控探针、前端创建/重授权弹窗与 `SIWC` 账号徽章，前后端单测、i18n、`go vet` 与 `-tags embed` 编译全过。
 
+- [x] **2026-12-24 · `v0.2.32-z.22`（Z-09 增强：OpenAI OAuth 保号护栏全局总开关、四档全局预设、`Pro 500` 独立档位、Team 默认无上限与全账号含 API 实时观测）**：① 后端新增 `openai_oauth_protection_global_z.go` 与 `/api/v1/admin/settings/openai-oauth-protection`（复用 `settings` 表持久化、进程内原子指针无锁热读取、启动自动加载）；② 独立拆分 `pro500`（识别 `promax`/`pro500`/`Pro 500`），四档支持显式填 `0` = 无上限（Plus `1/2/20`、Team/Business 默认 `0/0/0` 无上限、Pro `4/5/40`、Pro 500 `6/8/60`），新增全局总开关（关掉立即全局放开防不够用且保留原配置）；③ **全账号实时观测**：所有 OAuth 无上限/全局关闭账号以及全部 API Key 账号均在请求链轻量化记录活跃会话与当前分钟 RPM（仅观测不拦截），列表/详情接口全量批查并返回；④ `/account-monitor/` 顶部状态栏新增一键全局开关 + 全局设置弹窗，且每条账号（含 API Key 与无上限账号）实时展示 `并发`、`会话`、`RPM`；⑤ 原版 Vue 后台「系统设置 → 网关」同步全局配置卡、账号表容量列全账号展示 `n/∞` 实时会话与 RPM 观测徽章；前后端单测、`check:i18n`、`pnpm run build`、`go vet` 与 `-tags embed` 编译全过，已提交推送发版。
+
 ---
 
 ## 3. 进行中 / 下一步待办
+
+- [ ] **部署后实机验收 `v0.2.32-z.22`**：线上升级后在 `/account-monitor/` 与原版「系统设置 → 网关」实测桌面/窄屏排版、一键开关、修改全局阈值后保存重开、重启持久化恢复，以及 Team 无上限与 API Key 账号实时活跃会话 / RPM 观测曲线。
 
 - [ ] **部署后实机验收 `v0.2.32-z.21`（Z-11 SIWC）**：提交推送发版并升级线上后，使用具备 SIWC 资格的真实 ChatGPT 账号完成浏览器创建授权、连接测试、HTTP/SSE 与 WebSocket（`wss://api.openai.com/v1/responses`）多轮推理、Token 刷新与和原生 Codex 混池切号验收；确认前端新建/重授权弹窗桌面与窄屏排版。
 - [ ] **部署后实机验收 `v0.2.32-z.20`**：线上升级至 `v0.2.32-z.20` 后，验证真实 PostgreSQL 自动执行 `259_cost_yield_ledger.sql` 迁移，并在「成本与产出」页面核验「数据总览」按周/按月/累计全部聚合、一二级成本录入保存重开以及「Token 产出」按指定用户 / 指定 API Key 实查性能。

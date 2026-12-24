@@ -673,6 +673,9 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		// OpenAI OAuth image-tool unavailable cooldown configuration
 		adminSettings.GET("/openai-images-oauth-unavailable-cooldown", h.Admin.Setting.GetOpenAIImagesOAuthUnavailableCooldownSettings)
 		adminSettings.PUT("/openai-images-oauth-unavailable-cooldown", h.Admin.Setting.UpdateOpenAIImagesOAuthUnavailableCooldownSettings)
+		// sub2api-z: OpenAI OAuth 全局保号护栏配置（总开关 + 四档套餐默认阈值）
+		adminSettings.GET("/openai-oauth-protection", h.Admin.Setting.GetOpenAIOAuthProtectionConfig)
+		adminSettings.PUT("/openai-oauth-protection", h.Admin.Setting.UpdateOpenAIOAuthProtectionConfig)
 		// 注册邮箱精确黑名单
 		adminSettings.GET("/registration-email-blacklist", h.Admin.Setting.GetRegistrationEmailBlacklist)
 		adminSettings.PUT("/registration-email-blacklist", h.Admin.Setting.UpdateRegistrationEmailBlacklist)

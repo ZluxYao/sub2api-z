@@ -963,6 +963,10 @@ func ProvideSettingService(scopedKeys ScopedAdminKeyRepository, settingRepo Sett
 	if err := svc.LoadForwardedClientIPSettings(context.Background()); err != nil {
 		logger.LegacyPrintf("service.setting", "Warning: load forwarded client IP settings failed: %v", err)
 	}
+	// sub2api-z: 启动时加载 OpenAI OAuth 保号护栏全局配置到内存原子指针
+	if err := svc.LoadOpenAIOAuthProtectionConfig(context.Background()); err != nil {
+		logger.LegacyPrintf("service.setting", "Warning: load OpenAI OAuth protection config failed: %v", err)
+	}
 	if err := svc.MigrateOpenAIAllowClaudeCodeCodexPluginSetting(context.Background()); err != nil {
 		logger.LegacyPrintf("service.setting", "Warning: migrate openai allow Claude Code Codex plugin setting failed: %v", err)
 	}

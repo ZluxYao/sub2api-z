@@ -423,7 +423,8 @@ export default {
           full: 'Active sessions full, new sessions must wait (idle timeout: {idle} min)',
           normal: 'Active sessions normal (idle timeout: {idle} min)',
           openaiFull: 'Active sessions full; new sessions route to other accounts (idle window: {idle} min · Source: {source})',
-          openaiNormal: 'Active sessions normal (subagents share parent session slot · idle window: {idle} min · Source: {source})'
+          openaiNormal: 'Active sessions normal (subagents share parent session slot · idle window: {idle} min · Source: {source})',
+          observeOnly: 'Active sessions: {count} ({idle} min window · unlimited, observe only)'
         },
         rpm: {
           full: 'RPM limit reached',
@@ -438,16 +439,20 @@ export default {
           stickyExemptOver: 'RPM limit (Sticky Exempt) - Over limit, sticky only',
           openaiNormal: 'Strict local RPM · 80% soft watermark {soft} / 100% hard stop {base} · Source: {source}',
           openaiSoftOnly: '80% soft watermark reached ({soft}/{base}); new sessions skip, sticky sessions allowed · Source: {source}',
-          openaiHardBlocked: '100% RPM hard cap reached ({base}/min); blocked locally with failover · Source: {source}'
+          openaiHardBlocked: '100% RPM hard cap reached ({base}/min); blocked locally with failover · Source: {source}',
+          observeOnly: 'Live RPM: {count}/min (unlimited, observe only)'
         },
         source: {
           preset: '{tier} preset',
           manual: 'Manual',
           disabled: 'Disabled',
-          burst: 'Burst bypass (concurrency >= 20)'
+          burst: 'Burst bypass (concurrency >= 20)',
+          globalDisabled: 'Global protection disabled'
         },
         burstBadge: 'Burst · No Cap',
         burstTooltip: 'Speed-run burst mode: active session and local RPM caps are bypassed (auto-bypassed when concurrency >= 20 or manually disabled)',
+        globalDisabledBadge: 'Guard · Off',
+        globalDisabledTooltip: 'Global OpenAI OAuth protection is turned off: active session and local RPM caps are temporarily bypassed for all accounts. Re-enable anytime in Settings -> Gateway or Account Monitor.',
         quota: {
           exceeded: 'Quota exceeded, account paused',
           normal: 'Quota normal'
@@ -461,11 +466,13 @@ export default {
         modeManual: 'Manual Override',
         modeDisabled: 'Explicitly Disabled',
         quickPresets: 'One-click protection presets (also updates concurrency)',
-        presetPlus: 'Plus Preset (1 conc / 1 sess / 20 RPM)',
-        presetTeam: 'Team Preset (2 conc / 2 sess / 25 RPM)',
-        presetPro: 'Pro Preset (3 conc / 2 sess / 35 RPM)',
+        presetPlus: 'Plus Preset (1 conc / 2 sess / 20 RPM)',
+        presetTeam: 'Team Unlimited (No Cap)',
+        presetPro: 'Pro Preset (4 conc / 5 sess / 40 RPM)',
+        presetPro500: 'Pro 500 Preset (6 conc / 8 sess / 60 RPM)',
         presetBurst: 'Team Burst (50 conc / Unlimited)',
         resetAuto: 'Use Plan Auto Preset',
+        globalDisabledNotice: 'Global OpenAI OAuth protection is currently OFF: active session and local RPM caps are bypassed for all accounts. Edits here are still saved and take effect once re-enabled.',
         maxSessions: 'Max Active Sessions',
         sessionIdleMinutes: 'Session Idle Window (min)',
         baseRpm: 'Strict Local RPM Cap',
@@ -475,9 +482,10 @@ export default {
         burstAutoNotice: 'Concurrency is >= 20 ({concurrency}); automatically running in burst bypass mode with no active session or local RPM limits (switch to Manual Override if you still want caps).',
         bulkTitle: 'OpenAI OAuth Account Protection',
         bulkHint: 'Bulk apply safe presets, burst mode, or custom active session and strict RPM limits; enter 0 to explicitly disable.',
-        bulkQuickPlus: 'Plus (1/1/20)',
-        bulkQuickTeam: 'Team (2/2/25)',
-        bulkQuickPro: 'Pro (3/2/35)',
+        bulkQuickPlus: 'Plus (1/2/20)',
+        bulkQuickTeam: 'Team (Unlimited)',
+        bulkQuickPro: 'Pro (4/5/40)',
+        bulkQuickPro500: 'Pro 500 (6/8/60)',
         bulkQuickBurst: 'Burst (50 conc / No Cap)',
         bulkAlsoSetConcurrency: 'Also apply preset concurrency limit'
       },

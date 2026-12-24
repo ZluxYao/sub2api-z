@@ -383,45 +383,26 @@ func (h *AccountHandler) buildAccountResponseWithRuntime(ctx context.Context, ac
 		}
 	}
 
-	if account.IsAnthropicOAuthOrSetupToken() {
-		if h.accountUsageService != nil && account.GetWindowCostLimit() > 0 {
-			startTime := account.GetCurrentWindowStartTime()
-			if stats, err := h.accountUsageService.GetAccountWindowStats(ctx, account.ID, startTime); err == nil && stats != nil {
-				cost := stats.StandardCost
-				item.CurrentWindowCost = &cost
-			}
+	if account.IsAnthropicOAuthOrSetupToken() && h.accountUsageService != nil && account.GetWindowCostLimit() > 0 {
+		startTime := account.GetCurrentWindowStartTime()
+		if stats, err := h.accountUsageService.GetAccountWindowStats(ctx, account.ID, startTime); err == nil && stats != nil {
+			cost := stats.StandardCost
+			item.CurrentWindowCost = &cost
 		}
+	}
 
-		if h.sessionLimitCache != nil && account.GetMaxSessions() > 0 {
-			idleTimeout := time.Duration(account.GetSessionIdleTimeoutMinutes()) * time.Minute
-			idleTimeouts := map[int64]time.Duration{account.ID: idleTimeout}
-			if sessions, err := h.sessionLimitCache.GetActiveSessionCountBatch(ctx, []int64{account.ID}, idleTimeouts); err == nil {
-				if count, ok := sessions[account.ID]; ok {
-					item.ActiveSessions = &count
-				}
-			}
+	// sub2api-z: 全账号（含 OAuth 无上限/全局关闭与 API Key）实时展示活跃会话数与当前分钟 RPM
+	if h.sessionLimitCache != nil {
+		idleTimeout := resolveAccountSessionIdleTimeoutForObserve(account)
+		idleTimeouts := map[int64]time.Duration{account.ID: idleTimeout}
+		if sessions, err := h.sessionLimitCache.GetActiveSessionCountBatch(ctx, []int64{account.ID}, idleTimeouts); err == nil {
+			count := sessions[account.ID]
+			item.ActiveSessions = &count
 		}
-
-		if h.rpmCache != nil && account.GetBaseRPM() > 0 {
-			if rpm, err := h.rpmCache.GetRPM(ctx, account.ID); err == nil {
-				item.CurrentRPM = &rpm
-			}
-		}
-	} else if account.IsOpenAIOAuthProtectionEligible() {
-		// sub2api-z: OpenAI OAuth 账号详情实时展示活跃会话数与当前分钟 RPM
-		prot := service.ResolveOpenAIOAuthProtection(account)
-		if h.sessionLimitCache != nil && prot.MaxSessions > 0 {
-			idleTimeout := time.Duration(prot.SessionIdleTimeoutMinutes) * time.Minute
-			idleTimeouts := map[int64]time.Duration{account.ID: idleTimeout}
-			if sessions, err := h.sessionLimitCache.GetActiveSessionCountBatch(ctx, []int64{account.ID}, idleTimeouts); err == nil {
-				count := sessions[account.ID]
-				item.ActiveSessions = &count
-			}
-		}
-		if h.rpmCache != nil && prot.BaseRPM > 0 {
-			if rpm, err := h.rpmCache.GetRPM(ctx, account.ID); err == nil {
-				item.CurrentRPM = &rpm
-			}
+	}
+	if h.rpmCache != nil {
+		if rpm, err := h.rpmCache.GetRPM(ctx, account.ID); err == nil {
+			item.CurrentRPM = &rpm
 		}
 	}
 
@@ -750,35 +731,20 @@ func (h *AccountHandler) List(c *gin.Context) {
 		}
 	}
 
-	// 识别需要查询窗口费用、会话数和 RPM 的账号（Anthropic OAuth/SetupToken 且启用了相应功能）
+	// 识别需要查询窗口费用的账号，同时对全页所有账号（含 API Key 与无上限账号）批量查询实时活跃会话数与 RPM
 	windowCostAccountIDs := make([]int64, 0)
-	sessionLimitAccountIDs := make([]int64, 0)
-	rpmAccountIDs := make([]int64, 0)
-	sessionIdleTimeouts := make(map[int64]time.Duration) // 各账号的会话空闲超时配置
+	sessionLimitAccountIDs := make([]int64, 0, len(accounts))
+	rpmAccountIDs := make([]int64, 0, len(accounts))
+	sessionIdleTimeouts := make(map[int64]time.Duration, len(accounts)) // 各账号的会话空闲超时配置
 	for i := range accounts {
 		acc := &accounts[i]
-		if acc.IsAnthropicOAuthOrSetupToken() {
-			if acc.GetWindowCostLimit() > 0 {
-				windowCostAccountIDs = append(windowCostAccountIDs, acc.ID)
-			}
-			if acc.GetMaxSessions() > 0 {
-				sessionLimitAccountIDs = append(sessionLimitAccountIDs, acc.ID)
-				sessionIdleTimeouts[acc.ID] = time.Duration(acc.GetSessionIdleTimeoutMinutes()) * time.Minute
-			}
-			if acc.GetBaseRPM() > 0 {
-				rpmAccountIDs = append(rpmAccountIDs, acc.ID)
-			}
-		} else if acc.IsOpenAIOAuthProtectionEligible() {
-			// sub2api-z: OpenAI OAuth 账号列表同步拉取活跃会话数与当前分钟 RPM，方便横向比对
-			prot := service.ResolveOpenAIOAuthProtection(acc)
-			if prot.MaxSessions > 0 {
-				sessionLimitAccountIDs = append(sessionLimitAccountIDs, acc.ID)
-				sessionIdleTimeouts[acc.ID] = time.Duration(prot.SessionIdleTimeoutMinutes) * time.Minute
-			}
-			if prot.BaseRPM > 0 {
-				rpmAccountIDs = append(rpmAccountIDs, acc.ID)
-			}
+		if acc.IsAnthropicOAuthOrSetupToken() && acc.GetWindowCostLimit() > 0 {
+			windowCostAccountIDs = append(windowCostAccountIDs, acc.ID)
 		}
+		// sub2api-z: 全账号统一观测活跃会话与当前分钟 RPM（单次 Pipeline，开销极低）
+		sessionLimitAccountIDs = append(sessionLimitAccountIDs, acc.ID)
+		sessionIdleTimeouts[acc.ID] = resolveAccountSessionIdleTimeoutForObserve(acc)
+		rpmAccountIDs = append(rpmAccountIDs, acc.ID)
 	}
 
 	// 始终获取 RPM 计数（Redis GET，极低开销）

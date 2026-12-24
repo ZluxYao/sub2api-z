@@ -1343,6 +1343,55 @@ export async function updateOverloadCooldownSettings(
   return data;
 }
 
+// ==================== OpenAI OAuth Protection Global Settings ====================
+
+export interface OpenAIOAuthProtectionTierPreset {
+  recommended_concurrency: number;
+  max_sessions: number;
+  base_rpm: number;
+}
+
+export interface OpenAIOAuthProtectionGlobalConfig {
+  enabled: boolean;
+  session_idle_timeout_minutes: number;
+  rpm_soft_ratio_percent: number;
+  burst_concurrency_threshold: number;
+  plus: OpenAIOAuthProtectionTierPreset;
+  team: OpenAIOAuthProtectionTierPreset;
+  pro: OpenAIOAuthProtectionTierPreset;
+  pro500: OpenAIOAuthProtectionTierPreset;
+}
+
+export function defaultOpenAIOAuthProtectionGlobalConfig(): OpenAIOAuthProtectionGlobalConfig {
+  return {
+    enabled: true,
+    session_idle_timeout_minutes: 5,
+    rpm_soft_ratio_percent: 80,
+    burst_concurrency_threshold: 20,
+    plus: { recommended_concurrency: 1, max_sessions: 2, base_rpm: 20 },
+    team: { recommended_concurrency: 0, max_sessions: 0, base_rpm: 0 },
+    pro: { recommended_concurrency: 4, max_sessions: 5, base_rpm: 40 },
+    pro500: { recommended_concurrency: 6, max_sessions: 8, base_rpm: 60 },
+  };
+}
+
+export async function getOpenAIOAuthProtectionSettings(): Promise<OpenAIOAuthProtectionGlobalConfig> {
+  const { data } = await apiClient.get<OpenAIOAuthProtectionGlobalConfig>(
+    "/admin/settings/openai-oauth-protection",
+  );
+  return data;
+}
+
+export async function updateOpenAIOAuthProtectionSettings(
+  settings: Partial<OpenAIOAuthProtectionGlobalConfig>,
+): Promise<OpenAIOAuthProtectionGlobalConfig> {
+  const { data } = await apiClient.put<OpenAIOAuthProtectionGlobalConfig>(
+    "/admin/settings/openai-oauth-protection",
+    settings,
+  );
+  return data;
+}
+
 // ==================== 429 Rate Limit Cooldown Settings ====================
 
 export interface RateLimit429CooldownSettings {
@@ -1653,6 +1702,8 @@ export const settingsAPI = {
   deleteAdminApiKey,
   getOverloadCooldownSettings,
   updateOverloadCooldownSettings,
+  getOpenAIOAuthProtectionSettings,
+  updateOpenAIOAuthProtectionSettings,
   getRateLimit429CooldownSettings,
   updateRateLimit429CooldownSettings,
   getRegistrationEmailBlacklist,

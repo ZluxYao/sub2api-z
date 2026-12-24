@@ -4,6 +4,40 @@
 
 ---
 
+## 2026-12-24 · `v0.2.32-z.22`（Z-09 增强：OpenAI OAuth 保号护栏全局总开关、四档全局预设、`Pro 500` 独立档位、Team 默认无上限与全账号含 API 实时观测）
+
+- **需求**：针对用户两轮反馈——“Pro 一般 3-4 并发、Pro 500 一般 4-6 并发，活跃会话上限应高于并发，且面板里应能全局自定义并一键开关”以及“Team / Business 默认无上限，但包括 API Key 在内的每一个账号都要能实时看到并发、活跃会话与 RPM”——在 `sub2api-z` 后端、`/account-monitor/` 主控面板与原版 Vue 管理后台完整落地。
+- **具体改动与涉及文件**：
+  1. **后端全局配置、热加载、`Pro 500` 识别、Team 无上限与全账号观测**：
+     - [openai_oauth_protection_global_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_oauth_protection_global_z.go)（新增）：定义 `OpenAIOAuthProtectionGlobalConfig`（全局总开关 `enabled`、默认会话空闲窗口 `1-120m`、RPM 软水线比例 `50-95%`、速刷免限并发阈值 `0-1000` 及 `plus`/`team`/`pro`/`pro500` 四档预设，任意档位显式支持 `0` = 无上限），复用既有 `settings` 表（key `openai_oauth_protection_config`，零 SQL 迁移）并通过进程内 `atomic.Pointer` 无锁热读取；
+     - [openai_oauth_protection_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_oauth_protection_z.go)：新增 `OpenAIOAuthProtectionSourceGlobalDisabled`（`global_disabled`）与 `GlobalEnabled` 字段；独立识别 `pro500`（兼容 `promax`/`pro_max`/`pro500`/`pro 500` 及账号名含 `pro`+`500`）；默认四档为 Plus `1/2/20`、Team/Business `0/0/0`（无上限）、Pro `4/5/40`、Pro 500 `6/8/60`；当全局 `enabled=false` 时所有账号立即放开（`MaxSessions=0`、`BaseRPM=0`、来源 `global_disabled`），保留原单账号/全局配置；`TryAcquireOpenAIOAuthRPMForSend` 与 `RegisterOpenAIOAuthSession` 对无上限 OAuth（Team/速刷/全局关闭）及 **OpenAI API Key** 账号统一做纯观测计数（永不拦截）；
+     - [gateway_handler.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/gateway_handler.go) 与 [gateway_scheduling.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/gateway_scheduling.go)：通用/Anthropic 网关转发链同样对全账号（含 API Key 与未设上限账号）递增 RPM 并在 `checkAndRegisterSession` 轻量化 `TouchSession` 登记活跃会话观测；
+     - [account_handler.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/admin/account_handler.go)、[setting_openai_protection_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/admin/setting_openai_protection_z.go)（新增）、[admin.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/server/routes/admin.go)、[wire.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/wire.go)、[types.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/dto/types.go)、[mappers.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/dto/mappers.go)：启动自动加载全局配置；新增 `GET/PUT /api/v1/admin/settings/openai-oauth-protection`；`ListAccounts`（含 `lite=1`）与 `GetAccount` 对全页**所有账号（含 API Key 与无上限账号）**单次 Redis Pipeline 批量拉取并返回 `active_sessions` 与 `current_rpm`。
+  2. **内置「账号检测」主控面板（`/account-monitor/`）**：
+     - [index.html](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/index.html)、[styles.css](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/styles.css)、[standalone.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/standalone.js)、[plan-models.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/plan-models.js)、[app.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/app.js)：
+       - 主表顶部状态栏新增「保号护栏：已开启/已关闭」状态 pill + 一键直拨开关，点击状态文字打开「全局保号护栏设置」弹窗（总开关、四档编辑支持 `0` = 无上限并实时预览软水线、公共参数、恢复默认/取消丢草稿/保存并完成）；
+       - 主表**每一个账号（含 OAuth 限流 / Team 无上限 / 速刷 / 全局关 / 独立 OpenAI API Key）**均实时展示 `并发`、`会话` 与 `RPM`（无上限/API Key 账号以中性/浅蓝观测徽标实时显示当前活跃会话数与当前分钟 RPM，不再隐藏）；
+       - 单账号与批量预设同步支持 `Pro 500` 与 `Team 无上限`，按钮与摘要实时读取持久化全局配置。
+  3. **原版 Vue 管理后台与双语 i18n 同步**：
+     - [index.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/types/index.ts)、[settings.ts (api)](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/api/admin/settings.ts)、[SettingsView.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/views/admin/SettingsView.vue)、[AccountCapacityCell.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/components/account/AccountCapacityCell.vue)、[EditAccountModal.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/components/account/EditAccountModal.vue)、[BulkEditAccountModal.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/components/account/BulkEditAccountModal.vue)、[zh/admin/accounts.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/zh/admin/accounts.ts)、[en/admin/accounts.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/en/admin/accounts.ts)、[zh/admin/settings.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/zh/admin/settings.ts)、[en/admin/settings.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/en/admin/settings.ts)：在「系统设置 → 网关」同步全局配置卡（四档支持 `0` = 无上限、Team 默认 `0/0/0`）；容量列对所有账号（含 API Key、Team 无上限、全局关闭）统一展示实时活跃会话与 RPM 观测徽章（`n/∞`），并同步 `Pro 500` 与 `护栏·全局关`。
+  4. **测试与版本**：更新 [openai_oauth_protection_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_oauth_protection_z_test.go)、[AccountCapacityCell.openaiProtection.spec.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/components/account/__tests__/AccountCapacityCell.openaiProtection.spec.ts) 及 [VERSION](file:///Users/zlux/subPlugin/sub2api-z/backend/cmd/server/VERSION)（`0.2.32-z.22`）。
+- **验证方法与结果**（本机自动化单测、竞态检测、JS 语法检查、i18n 校验、前端生产构建与后端嵌入式编译）：
+  - `go test -v -race -tags=unit -count=1 ./internal/service -run "TestResolveOpenAIOAuthProtection|TestOpenAIOAuthProtection|TestOpenAIOAuthRPM|TestOpenAIOAuthSession|TestOpenAIOAuthScheduler|TestOpenAIOAuthLegacyScheduler|TestOpenAIOAuthPrefetch|TestOpenAIOAuthSticky|TestOpenAIOAuthGateway|TestOpenAIOAuthBridge|TestOpenAIOAuthPreviousResponse"`：**13/13 通过（`6.703s`，覆盖 Team 无上限默认值、全局开关切换与 API Key/无上限纯观测记录）**；
+  - `go test -tags=unit ./internal/handler/dto ./internal/builtinmonitor/...`：**全部通过**；
+  - `go test -tags=unit ./cmd/server -run TestProvide`：**通过（`0.820s`）**；
+  - `go vet ./...`：**通过（0 警告）**；
+  - `node --check`（`standalone.js` / `plan-models.js` / `app.js`）：**全部通过**；
+  - `pnpm run check:i18n`：**3/3 通过**；
+  - `pnpm exec vitest run src/components/account/__tests__/AccountCapacityCell.openaiProtection.spec.ts`：**5/5 通过（含 API Key 实时观测 `4/∞`、`19/∞` 与全局关闭实时观测断言）**；
+  - `pnpm run build`（含 `check:i18n` + `vue-tsc -b` + `vite build`）：**通过（`40.75s`）**；
+  - `go build -tags embed -o /dev/null ./cmd/server`：**通过**；
+  - **未验证项（如实说明）**：尚未在真实浏览器中打开 `/account-monitor/` 与原版「系统设置 → 网关」核验桌面/窄屏渲染与弹窗保存重开，也尚未在实际部署环境验证 PostgreSQL `settings` 落库重启恢复及真实流量下 API Key 会话/RPM 计数曲线。
+- **已知限制**：
+  - 原版 Vue 单账号编辑弹窗 (`EditAccountModal.vue`) 的快捷按钮与预设预览使用更新后的四档默认值；实际后端执行与 `/account-monitor/` 面板均实时跟随持久化全局配置。
+- **交付状态**：`main-z` 已提交 `0.2.32-z.22` 并打 annotated tag `v0.2.32-z.22` 推送至 `origin` 触发 GitHub Actions 发版。
+
+---
+
 ## 2026-12-24 · `v0.2.32-z.21`（Z-11 缝合最强版 OpenAI Sign in with ChatGPT / SIWC 集成）
 
 - **需求**：基于前期四方 SIWC 源码深度对比结论，在 `sub2api-z` 中以最小侵入方式落地「缝合最强版」OpenAI SIWC 集成——取 `sub2api-no2api` 的零新表 `auth_mode=siwc` 与原生 WS 骨架、吸收 `sub2api-ranxi2001` 的 JWKS 验签/原子会话消费/完整字段与工具清洗/白名单出站头/403 资格终态隔离，并补齐 `open-webui-chatgpt-siwc` 的 WS `previous_response_id` 缓存续链、内部 WS 事件剥离、`earliest_refresh_at` 节流与非流式 WS `output_item.done` 兜底恢复。

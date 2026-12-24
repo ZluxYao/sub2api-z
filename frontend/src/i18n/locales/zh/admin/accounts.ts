@@ -267,7 +267,8 @@ export default {
           full: '活跃会话已满，新会话需等待（空闲超时：{idle}分钟）',
           normal: '活跃会话正常（空闲超时：{idle}分钟）',
           openaiFull: '活跃会话已满，新会话分流到其他账号（空闲窗口：{idle}分钟 · 来源：{source}）',
-          openaiNormal: '活跃会话正常（同会话子代理共享槽位 · 空闲窗口：{idle}分钟 · 来源：{source}）'
+          openaiNormal: '活跃会话正常（同会话子代理共享槽位 · 空闲窗口：{idle}分钟 · 来源：{source}）',
+          observeOnly: '当前活跃会话 {count}（近 {idle} 分钟窗口 · 无上限，仅实时观测）'
         },
         rpm: {
           full: '已达 RPM 上限',
@@ -282,16 +283,20 @@ export default {
           stickyExemptOver: 'RPM 限制 (粘性豁免) - 超限，仅粘性会话',
           openaiNormal: '本地严格 RPM · 80% 软水线 {soft} / 100% 硬停 {base} · 来源：{source}',
           openaiSoftOnly: '已达 80% 软水线（{soft}/{base}），新会话自动避让，仅放行粘性老会话 · 来源：{source}',
-          openaiHardBlocked: '已达 100% RPM 硬停（{base}/分），本地拦截并切号保护 · 来源：{source}'
+          openaiHardBlocked: '已达 100% RPM 硬停（{base}/分），本地拦截并切号保护 · 来源：{source}',
+          observeOnly: '当前分钟实时 RPM {count}（无上限，仅实时观测）'
         },
         source: {
           preset: '{tier} 套餐预设',
           manual: '手动设置',
           disabled: '已关闭',
-          burst: '速刷免限（并发 ≥ 20）'
+          burst: '速刷免限（并发 ≥ 20）',
+          globalDisabled: '全局保号护栏已关闭'
         },
         burstBadge: '速刷·不限',
         burstTooltip: '速刷放开模式：不限制活跃会话数与本地 RPM（并发 ≥ 20 自动免限或已手动关闭），适合 30 分钟窗口全速刷完',
+        globalDisabledBadge: '护栏·全局关',
+        globalDisabledTooltip: '全局保号护栏已关闭：当前所有 OpenAI OAuth 账号暂不限制活跃会话数与本地 RPM，可在「系统设置 → 网关」或「账号检测」顶部开关随时恢复',
         quota: {
           exceeded: '配额已用完，账号暂停调度',
           normal: '配额正常'
@@ -305,11 +310,13 @@ export default {
         modeManual: '手动自定义',
         modeDisabled: '显式关闭',
         quickPresets: '一键套用保号预设（同时调整并发）',
-        presetPlus: 'Plus 预设 (1并发 / 1会话 / 20RPM)',
-        presetTeam: 'Team 预设 (2并发 / 2会话 / 25RPM)',
-        presetPro: 'Pro 预设 (3并发 / 2会话 / 35RPM)',
+        presetPlus: 'Plus 预设 (1并发 / 2会话 / 20RPM)',
+        presetTeam: 'Team 无上限 (不限)',
+        presetPro: 'Pro 预设 (4并发 / 5会话 / 40RPM)',
+        presetPro500: 'Pro 500 预设 (6并发 / 8会话 / 60RPM)',
         presetBurst: 'Team 速刷 (50并发 / 不限)',
         resetAuto: '恢复套餐自动预设',
+        globalDisabledNotice: '全局保号护栏当前已关闭：全部 OpenAI OAuth 账号暂不限制活跃会话与本地 RPM。修改此处配置仍会保存，待全局重新开启后生效。',
         maxSessions: '最大活跃会话数',
         sessionIdleMinutes: '会话空闲窗口（分钟）',
         baseRpm: '本地严格 RPM 硬上限',
@@ -319,9 +326,10 @@ export default {
         burstAutoNotice: '当前账号并发 ≥ 20（{concurrency}），自动进入速刷免限模式：不限制活跃会话与本地 RPM（如需限流请切至「手动自定义」）。',
         bulkTitle: 'OpenAI OAuth 保号护栏',
         bulkHint: '批量应用保号预设、速刷放开或自定义活跃会话上限与本地 RPM；填写 0 表示显式关闭。',
-        bulkQuickPlus: 'Plus (1/1/20)',
-        bulkQuickTeam: 'Team (2/2/25)',
-        bulkQuickPro: 'Pro (3/2/35)',
+        bulkQuickPlus: 'Plus (1/2/20)',
+        bulkQuickTeam: 'Team (无上限)',
+        bulkQuickPro: 'Pro (4/5/40)',
+        bulkQuickPro500: 'Pro 500 (6/8/60)',
         bulkQuickBurst: '速刷 (50并发/不限)',
         bulkAlsoSetConcurrency: '同时按预设设置账号并发上限'
       },

@@ -1664,28 +1664,32 @@ func (s *GatewayService) IncrementAccountRPM(ctx context.Context, accountID int6
 // sessionID: 会话标识符（使用粘性会话的 hash）
 // 返回 true 表示允许（在限制内或会话已存在），false 表示拒绝（超出限制且是新会话）
 func (s *GatewayService) checkAndRegisterSession(ctx context.Context, account *Account, sessionID string) bool {
-	// 只检查 Anthropic OAuth/SetupToken 账号
-	if !account.IsAnthropicOAuthOrSetupToken() {
+	if s.sessionLimitCache == nil || sessionID == "" {
 		return true
 	}
 
-	maxSessions := account.GetMaxSessions()
-	if maxSessions <= 0 || sessionID == "" {
-		return true // 未启用会话限制或无会话ID
+	// Anthropic OAuth/SetupToken 且开启了会话上限：执行原有严格限流
+	if account.IsAnthropicOAuthOrSetupToken() {
+		if maxSessions := account.GetMaxSessions(); maxSessions > 0 {
+			idleTimeout := time.Duration(account.GetSessionIdleTimeoutMinutes()) * time.Minute
+			allowed, err := s.sessionLimitCache.RegisterSession(ctx, account.ID, sessionID, maxSessions, idleTimeout)
+			if err != nil {
+				// 失败开放：缓存错误时允许通过
+				return true
+			}
+			return allowed
+		}
 	}
 
-	if s.sessionLimitCache == nil {
-		return true // 缓存不可用时允许通过
+	// sub2api-z: 其余账号（含 API Key 与未设上限的 OAuth 账号）以纯观测方式登记活跃会话，永不拦截
+	if ext, ok := s.sessionLimitCache.(OpenAISessionActivityCache); ok {
+		idleMinutes := GetOpenAIOAuthProtectionGlobalConfig().SessionIdleTimeoutMinutes
+		if idleMinutes <= 0 {
+			idleMinutes = openAIOAuthDefaultSessionIdleMinutes
+		}
+		_, _ = ext.TouchSession(ctx, account.ID, sessionID, time.Duration(idleMinutes)*time.Minute)
 	}
-
-	idleTimeout := time.Duration(account.GetSessionIdleTimeoutMinutes()) * time.Minute
-
-	allowed, err := s.sessionLimitCache.RegisterSession(ctx, account.ID, sessionID, maxSessions, idleTimeout)
-	if err != nil {
-		// 失败开放：缓存错误时允许通过
-		return true
-	}
-	return allowed
+	return true
 }
 
 // ReleaseAccountSession 立即释放会话槽（不等待空闲超时）
