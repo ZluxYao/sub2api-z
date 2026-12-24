@@ -39,6 +39,7 @@ type openAIWSConnBinding struct {
 
 type openAIWSTurnStateBinding struct {
 	turnState string
+	accountID int64 // sub2api-z: 账号维度隔离，防止切号后把旧号 turn-state 喂给新号
 	expiresAt time.Time
 }
 
@@ -92,6 +93,34 @@ type OpenAIWSStateStore interface {
 	// HasAnySessionInvalidEncryptedContent 是热路径快速探测：全局无记录时
 	// 调用方可跳过会话哈希计算与摘要匹配。
 	HasAnySessionInvalidEncryptedContent() bool
+}
+
+// OpenAIWSAccountScopedTurnStateStore 是可选扩展接口：按 accountID 校验 WS 会话 turn-state 归属。
+// sub2api-z: 保持 OpenAIWSStateStore 原接口兼容，同时防止跨账号复用旧账号 turn-state。
+type OpenAIWSAccountScopedTurnStateStore interface {
+	BindAccountSessionTurnState(groupID, accountID int64, sessionHash, turnState string, ttl time.Duration)
+	GetAccountSessionTurnState(groupID, accountID int64, sessionHash string) (string, bool)
+}
+
+func bindOpenAIWSAccountSessionTurnState(store OpenAIWSStateStore, groupID, accountID int64, sessionHash, turnState string, ttl time.Duration) {
+	if store == nil {
+		return
+	}
+	if scoped, ok := store.(OpenAIWSAccountScopedTurnStateStore); ok && accountID > 0 {
+		scoped.BindAccountSessionTurnState(groupID, accountID, sessionHash, turnState, ttl)
+		return
+	}
+	store.BindSessionTurnState(groupID, sessionHash, turnState, ttl)
+}
+
+func getOpenAIWSAccountSessionTurnState(store OpenAIWSStateStore, groupID, accountID int64, sessionHash string) (string, bool) {
+	if store == nil {
+		return "", false
+	}
+	if scoped, ok := store.(OpenAIWSAccountScopedTurnStateStore); ok && accountID > 0 {
+		return scoped.GetAccountSessionTurnState(groupID, accountID, sessionHash)
+	}
+	return store.GetSessionTurnState(groupID, sessionHash)
 }
 
 type defaultOpenAIWSStateStore struct {
@@ -332,6 +361,15 @@ func (s *defaultOpenAIWSStateStore) DeleteResponseConn(responseID string) {
 }
 
 func (s *defaultOpenAIWSStateStore) BindSessionTurnState(groupID int64, sessionHash, turnState string, ttl time.Duration) {
+	s.bindSessionTurnStateWithAccount(groupID, 0, sessionHash, turnState, ttl)
+}
+
+// sub2api-z: 绑定带账号归属的 WS 会话 turn-state
+func (s *defaultOpenAIWSStateStore) BindAccountSessionTurnState(groupID, accountID int64, sessionHash, turnState string, ttl time.Duration) {
+	s.bindSessionTurnStateWithAccount(groupID, accountID, sessionHash, turnState, ttl)
+}
+
+func (s *defaultOpenAIWSStateStore) bindSessionTurnStateWithAccount(groupID, accountID int64, sessionHash, turnState string, ttl time.Duration) {
 	key := openAIWSSessionTurnStateKey(groupID, sessionHash)
 	state := strings.TrimSpace(turnState)
 	if key == "" || state == "" {
@@ -344,12 +382,22 @@ func (s *defaultOpenAIWSStateStore) BindSessionTurnState(groupID int64, sessionH
 	ensureBindingCapacity(s.sessionToTurnState, key, openAIWSStateStoreMaxEntriesPerMap)
 	s.sessionToTurnState[key] = openAIWSTurnStateBinding{
 		turnState: state,
+		accountID: accountID,
 		expiresAt: time.Now().Add(ttl),
 	}
 	s.sessionToTurnStateMu.Unlock()
 }
 
 func (s *defaultOpenAIWSStateStore) GetSessionTurnState(groupID int64, sessionHash string) (string, bool) {
+	return s.getSessionTurnStateWithAccount(groupID, 0, sessionHash)
+}
+
+// sub2api-z: 读取带账号归属校验的 WS 会话 turn-state（若归属账号与当前账号不符则返回未命中）
+func (s *defaultOpenAIWSStateStore) GetAccountSessionTurnState(groupID, accountID int64, sessionHash string) (string, bool) {
+	return s.getSessionTurnStateWithAccount(groupID, accountID, sessionHash)
+}
+
+func (s *defaultOpenAIWSStateStore) getSessionTurnStateWithAccount(groupID, accountID int64, sessionHash string) (string, bool) {
 	key := openAIWSSessionTurnStateKey(groupID, sessionHash)
 	if key == "" {
 		return "", false
@@ -361,6 +409,9 @@ func (s *defaultOpenAIWSStateStore) GetSessionTurnState(groupID int64, sessionHa
 	binding, ok := s.sessionToTurnState[key]
 	s.sessionToTurnStateMu.RUnlock()
 	if !ok || now.After(binding.expiresAt) || strings.TrimSpace(binding.turnState) == "" {
+		return "", false
+	}
+	if accountID > 0 && binding.accountID > 0 && binding.accountID != accountID {
 		return "", false
 	}
 	return binding.turnState, true

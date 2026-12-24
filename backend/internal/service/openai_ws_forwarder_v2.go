@@ -135,7 +135,8 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		sessionHash = executionScope
 	}
 	if turnState == "" && stateStore != nil && sessionHash != "" {
-		if savedTurnState, ok := stateStore.GetSessionTurnState(groupID, sessionHash); ok {
+		// sub2api-z: 按当前账号校验缓存 turn-state 归属，防止切号复用旧号 blob
+		if savedTurnState, ok := getOpenAIWSAccountSessionTurnState(stateStore, groupID, account.ID, sessionHash); ok {
 			turnState = savedTurnState
 		}
 	}
@@ -336,7 +337,8 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	)
 	if handshakeTurnState != "" {
 		if stateStore != nil && sessionHash != "" {
-			stateStore.BindSessionTurnState(groupID, sessionHash, handshakeTurnState, s.openAIWSSessionStickyTTL())
+			// sub2api-z: 绑定带账号归属的 WS turn-state
+			bindOpenAIWSAccountSessionTurnState(stateStore, groupID, account.ID, sessionHash, handshakeTurnState, s.openAIWSSessionStickyTTL())
 		}
 		if c != nil {
 			c.Header(http.CanonicalHeaderKey(openAIWSTurnStateHeader), handshakeTurnState)
@@ -363,6 +365,11 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		if encoded, marshalErr := marshalCodexWSCreateFrame(bodyRaw, payload, s.codexMapOrderJitterEnabled()); marshalErr == nil {
 			outgoingValue = json.RawMessage(encoded)
 		}
+	}
+
+	// sub2api-z: WS v2 发包前原子执行 OpenAI OAuth 本地严格 RPM 硬闸（若已预扣则消费预扣不双扣）
+	if rpmErr := s.TryAcquireOpenAIOAuthRPMForSend(ctx, account); rpmErr != nil {
+		return nil, NewOpenAIOAuthRPMFailoverError()
 	}
 
 	if err := lease.WriteJSONWithContextTimeout(ctx, outgoingValue, s.openAIWSWriteTimeout()); err != nil {

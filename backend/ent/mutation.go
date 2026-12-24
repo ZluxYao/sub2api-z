@@ -22167,6 +22167,7 @@ type GroupMutation struct {
 	free_openai_fast                        *bool
 	require_oauth_only                      *bool
 	require_privacy_set                     *bool
+	block_subagents                         *bool
 	default_mapped_model                    *string
 	messages_dispatch_model_config          *domain.OpenAIMessagesDispatchModelConfig
 	model_allowlist                         *domain.GroupModelAllowlist
@@ -25275,6 +25276,42 @@ func (m *GroupMutation) ResetRequirePrivacySet() {
 	m.require_privacy_set = nil
 }
 
+// SetBlockSubagents sets the "block_subagents" field.
+func (m *GroupMutation) SetBlockSubagents(b bool) {
+	m.block_subagents = &b
+}
+
+// BlockSubagents returns the value of the "block_subagents" field in the mutation.
+func (m *GroupMutation) BlockSubagents() (r bool, exists bool) {
+	v := m.block_subagents
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBlockSubagents returns the old "block_subagents" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldBlockSubagents(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBlockSubagents is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBlockSubagents requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBlockSubagents: %w", err)
+	}
+	return oldValue.BlockSubagents, nil
+}
+
+// ResetBlockSubagents resets all changes to the "block_subagents" field.
+func (m *GroupMutation) ResetBlockSubagents() {
+	m.block_subagents = nil
+}
+
 // SetDefaultMappedModel sets the "default_mapped_model" field.
 func (m *GroupMutation) SetDefaultMappedModel(s string) {
 	m.default_mapped_model = &s
@@ -26104,7 +26141,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 70)
+	fields := make([]string, 0, 71)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -26282,6 +26319,9 @@ func (m *GroupMutation) Fields() []string {
 	if m.require_privacy_set != nil {
 		fields = append(fields, group.FieldRequirePrivacySet)
 	}
+	if m.block_subagents != nil {
+		fields = append(fields, group.FieldBlockSubagents)
+	}
 	if m.default_mapped_model != nil {
 		fields = append(fields, group.FieldDefaultMappedModel)
 	}
@@ -26441,6 +26481,8 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.RequireOauthOnly()
 	case group.FieldRequirePrivacySet:
 		return m.RequirePrivacySet()
+	case group.FieldBlockSubagents:
+		return m.BlockSubagents()
 	case group.FieldDefaultMappedModel:
 		return m.DefaultMappedModel()
 	case group.FieldMessagesDispatchModelConfig:
@@ -26590,6 +26632,8 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldRequireOauthOnly(ctx)
 	case group.FieldRequirePrivacySet:
 		return m.OldRequirePrivacySet(ctx)
+	case group.FieldBlockSubagents:
+		return m.OldBlockSubagents(ctx)
 	case group.FieldDefaultMappedModel:
 		return m.OldDefaultMappedModel(ctx)
 	case group.FieldMessagesDispatchModelConfig:
@@ -27033,6 +27077,13 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetRequirePrivacySet(v)
+		return nil
+	case group.FieldBlockSubagents:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBlockSubagents(v)
 		return nil
 	case group.FieldDefaultMappedModel:
 		v, ok := value.(string)
@@ -27816,6 +27867,9 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldRequirePrivacySet:
 		m.ResetRequirePrivacySet()
+		return nil
+	case group.FieldBlockSubagents:
+		m.ResetBlockSubagents()
 		return nil
 	case group.FieldDefaultMappedModel:
 		m.ResetDefaultMappedModel()

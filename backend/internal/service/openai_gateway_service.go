@@ -536,6 +536,9 @@ type OpenAIGatewayService struct {
 	openaiCodexTurnStateWrites  atomic.Uint64
 	// sub2api-z: 按出口 IP 决定 OpenAI 请求时区的解析器，由 wire 注入；nil 时回退默认美西。
 	requestTimezoneResolver *OpenAIRequestTimezoneResolver
+	// sub2api-z: OpenAI OAuth 活跃会话上限与严格 RPM 闸门缓存，由 wire 注入。
+	sessionLimitCache SessionLimitCache
+	rpmCache          RPMCache
 }
 
 // NewOpenAIGatewayService creates a new OpenAIGatewayService

@@ -1314,6 +1314,8 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	if len(accounts) == 0 {
 		return nil, noAvailableOpenAISelectionError(requestedModel, false, openAISelectionFilterStats{}.summary(""))
 	}
+	// sub2api-z: 批量预取 OpenAI OAuth RPM 与活跃会话计数
+	ctx = s.withOpenAIOAuthProtectionPrefetch(ctx, accounts)
 
 	isExcluded := func(accountID int64) bool {
 		if excludedIDs == nil {
@@ -1353,6 +1355,12 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 						_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 					} else if !parentHealthyForShadow(account, s.parentAccountLookup(ctx)) {
 						_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
+					} else if rpmOK, _ := s.isOpenAIOAuthRPMSchedulable(ctx, account, true); !rpmOK {
+						// sub2api-z: OpenAI OAuth 达到 100% RPM 硬停时临时溢出到 Layer 2，保留粘性绑定
+						stickySpillover = true
+					} else if !s.isOpenAIOAuthSessionLimitAllowed(ctx, account, sessionHash) {
+						// sub2api-z: OpenAI OAuth 活跃会话满员且非已活跃会话时临时溢出，保留粘性绑定
+						stickySpillover = true
 					} else {
 						result, err := s.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
 						if err == nil && result != nil && result.Acquired {
@@ -1427,6 +1435,15 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			filterStats.exclude("channel_upstream_restricted")
 			continue
 		}
+		// sub2api-z: OpenAI OAuth 保号铁闸——80% RPM 软水线避让新会话，活跃会话满员拒绝新会话
+		if rpmOK, _ := s.isOpenAIOAuthRPMSchedulable(ctx, acc, false); !rpmOK {
+			filterStats.exclude("oauth_rpm_limited")
+			continue
+		}
+		if !s.isOpenAIOAuthSessionLimitAllowed(ctx, acc, sessionHash) {
+			filterStats.exclude("oauth_session_limited")
+			continue
+		}
 		baseCandidateCount++
 		candidates = append(candidates, acc)
 	}
@@ -1473,6 +1490,12 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			}
 			if a.loadInfo.LoadRate != b.loadInfo.LoadRate {
 				return a.loadInfo.LoadRate < b.loadInfo.LoadRate
+			}
+			// sub2api-z: 并发负载相同时优先挑选 RPM 占用率更低的 OpenAI OAuth 账号
+			rpmA := s.openAIOAuthRPMUtilization(ctx, a.account)
+			rpmB := s.openAIOAuthRPMUtilization(ctx, b.account)
+			if rpmA != rpmB {
+				return rpmA < rpmB
 			}
 			switch {
 			case a.account.LastUsedAt == nil && b.account.LastUsedAt != nil:

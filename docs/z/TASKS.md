@@ -1,6 +1,6 @@
 # sub2api-z · 任务与交接清单
 
-维护时区：Asia/Shanghai。最后更新：2026-12-23。
+维护时区：Asia/Shanghai。最后更新：2026-12-24。
 开发约定见 [AGENTS.md](../../AGENTS.md)，项目全景与二开索引见 [PROJECT.md](PROJECT.md)，完整开发与验证日志见 [DEVELOPMENT_LOG.md](DEVELOPMENT_LOG.md)。
 
 > 本文件供新开对话窗口快速接续，**严禁写入密码、API Key、DSN 凭据或真实敏感内容**。
@@ -9,10 +9,10 @@
 
 ## 1. 当前快照
 
-- **所在分支**：`main-z`（当前版本 `v0.2.32-z.17`）
+- **所在分支**：`main-z`（当前版本 `v0.2.32-z.18`）
 - **官方基线**：`v0.2.32`（commit `998890b2d`）
 - **远端配置**：`origin` 已绑定 `https://github.com/ZluxYao/sub2api-z.git`；`upstream` 已绑定 `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推）
-- **当前阶段**：已推送发版 `v0.2.32-z.17`（彻底修复独立 OpenAI API Key 账号智商检测被 `/admin/accounts/:id/test` 覆盖为 `"hi"` 且丢失 `reasoning.effort` 的问题）
+- **当前阶段**：已推送发版 `v0.2.32-z.18`（Z-09 OpenAI OAuth 保号铁闸、速刷号自动免限、WS 短等槽、跨号密文/`turn-state` 净化、分组禁子代理与管理端可视化参数对比）
 
 ---
 
@@ -39,18 +39,17 @@
 - [x] **2026-12-23 · `v0.2.32-z.15` 企微「规范日报」预设与 Pro/Plus 拆分、今日实时产出变量**：新增 `standard_brief`（「规范日报」）预设（Pro号/Plus号总数与正常/降智拆分 + 今日实时产出，不含 Free 号），补充 9 个自定义模版变量与前端一键载入按钮，单元测试与前后端一体编译通过，已推送发版 `v0.2.32-z.15`。
 - [x] **2026-12-23 · `v0.2.32-z.16` 调整「规范日报」预设为严格总数 + 降智格式**：按管理层规范将 `standard_brief` 默认输出精简为 `Pro号（降智Pro号）`、`Plus号（降智Plus号）`、`今日产出`（自定义变量池仍完整保留 `正常Pro号` 与 `正常Plus号`），测试与前后端构建通过并推送发版 `v0.2.32-z.16`。
 - [x] **2026-12-23 · `v0.2.32-z.17` 修复独立 OpenAI API Key 账号智商检测始终发 `"hi"` 缺陷**：为内置 `builtinmonitor` 补齐独立 OpenAI API Key 进程内原生探针 `DoNativeAPIKeyProbe`（直连账号配置的 `/v1/responses`，真实携带题库 `prompt`、探针 `instructions`、策略 `reasoning.effort`、模型映射、代理与自定义请求头，不伪造 Codex CLI UA 避免上游 `sub2api` 跳过非原生合成；Chat Completions-only 账号自动回退 `/admin/accounts/:id/test`），并同步修复 `account_test_service.go` 的 `createOpenAITestPayloadWithPrompt` 透传自定义 `prompt`；单测、`go vet` 与 `-tags embed` 编译全部通过并推送发版 `v0.2.32-z.17`。
+- [x] **2026-12-24 · `v0.2.32-z.18`（Z-09 OpenAI OAuth 保号铁闸、速刷自动免限、WS 韧性、跨号净化与可视化比对）**：落地套餐自动保号预设（Pro `3/2/35`、Team `2/2/25`、Plus `1/1/20`，15 分钟空闲窗；并发 ≥ 20 未手动设限时自动进入 `burst` 速刷免限模式，支持手动覆盖与显式 `0` 关闭）、Redis Lua 原子严格 RPM（80% 软水线避让新会话 + 100% HTTP/WS 逐轮硬停切号）、OpenAI OAuth 活跃会话上限 `max_sessions`（老会话及同 `session-id` Codex 子代理共享槽位、新会话满员分流与失败释放）、WS Ingress 3 处短等槽（上限 8s）与首轮重选、`openAICodexTurnStateSeed` 剥头回落 + `stateStore` 按 `accountID` 隔离、含 `encrypted_content` 抑制质量逃逸 + 跨号主动净化旧号密文、分组级 `block_subagents`（迁移 `258` + Ent + API + 分组弹窗），以及管理端账号表容量列实时徽章（含 `速刷·不限` 标记）与编辑/批量编辑一键 Plus/Team/Pro/速刷预设；前后端单测、i18n 校验、`go vet` 与 `-tags embed` 编译全部通过并推送发版 `v0.2.32-z.18`。
 
 ---
 
 ## 3. 进行中 / 下一步待办
 
-- [ ] **P0 候选 · 并发子代理 WS 韧性与 `turn-state` 守卫补强**（2026-12-23 七方复审新识别）：
-  1. 为 WS Ingress 首轮建连与后续 turn 增加短时异步等槽 / 队满重选（解决 `openai_gateway_handler.go:3577,3798,3998` `TryAcquireAccountSlot` 满额直接回 `1013` 踢断并发子代理的问题）；
-  2. 将 `openAICodexTurnStateSeed`（`openai_codex_turn_state.go:40-49`）升级为复用 `collectCodexTurnEvidence` 统一优先级（防请求头被剥离时跨号 `turn-state` 守卫静默跳过）；
-  3. 评估移植 `zuchengchen` 的瞬时 429 软缓冲（`ratelimit_openai_429` + `openai_same_account_retry`）与 WS 边缘退避（`openai_ws_edge_backoff`）。
+- [ ] **部署后实机验收 `v0.2.32-z.18`**：在测试/生产环境浏览器实际打开账号列表（检查容量列保号徽章与 `速刷·不限` 宽窄屏排版）、编辑/批量编辑弹窗保存重开，以及真实 PostgreSQL 验证 `258_group_block_subagents.sql` 迁移。
+- [ ] **P0 候选 · 瞬时 429 软缓冲与 WS 边缘退避**：评估移植 `zuchengchen` 的瞬时 429 软缓冲（`ratelimit_openai_429` + `openai_same_account_retry`）与 WS 边缘退避（`openai_ws_edge_backoff`）。
 - [ ] **P1 候选 · 粘性会话 CAS 保护、HTTP `zstd` 默认开启与 Guardian 协议细节**：给 `openai_sticky_compat.go` 补 Redis CAS 防排队覆写（借鉴 `ranxi2001`）；评估 OpenAI OAuth 默认开启 `codex_request_compression`（zstd level 3）；放宽只读子代理父亲和并处理 `x-codex-guardian` 与 Guardian 跳过 `x-codex-routing-hint`。
 - [ ] **未来升级新版 Codex CLI 黄金版本库（超过 `0.166.0`）时必做**：在 Ubuntu 实机录齐新版 CLI 黄金包后，将 `x-codex-installation-id` 移出 `codexHTTPNonOfficialHeaders`/`codexWSNonOfficialHeaders` 并按新版 `codex-rs` 规则在 OpenAI 官方域名 HTTP/WS 头上发送。
-- [ ] **后续备选（P2 进阶）**：按 `(account_id, proxy_url)` 严格隔离的轻量 Cloudflare/`__oailb` Cookie Jar（对齐官方 `codex-rs`）、移植 `zuchengchen` 的 `openai_ws_delta_chain` 与 `compat_cc2_` 分片缓存键，以及按需评估 `ranxi2001` 的分组禁子代理 / 本地 OAuth RPM 预检。
+- [ ] **后续备选（P2 进阶）**：按 `(account_id, proxy_url)` 严格隔离的轻量 Cloudflare/`__oailb` Cookie Jar（对齐官方 `codex-rs`）、移植 `zuchengchen` 的 `openai_ws_delta_chain` 与 `compat_cc2_` 分片缓存键。
 - [ ] **后续备选**：收编 `/zlux/test` 账号资产台账（加密保管邮箱/密码/2FA/GPT 凭据/卡号并与账号生命周期自动关联）。
 
 ---

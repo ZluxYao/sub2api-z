@@ -1006,6 +1006,8 @@ export default {
         oauthOnlyEnabled: '已启用 — 排除 API Key 类型账号',
         privacySetOnly: '仅允许隐私保护已设置的账号',
         privacySetOnlyEnabled: '已启用 — Privacy 未设置的账号将被排除',
+        blockSubagents: '禁止 Codex 子代理请求',
+        blockSubagentsEnabled: '已启用 — 拦截携带子代理标记的请求，适合 Plus 低并发分组保号',
         disabled: '未启用'
       },
       i18nField: {

@@ -154,6 +154,7 @@ type Group struct {
 	// 账号过滤控制（仅 OpenAI/Antigravity 平台有效）
 	RequireOAuthOnly  bool `json:"require_oauth_only"`
 	RequirePrivacySet bool `json:"require_privacy_set"`
+	BlockSubagents    bool `json:"block_subagents"` // sub2api-z: OpenAI 分组禁止子代理请求
 
 	// RPMLimit 分组级每分钟请求数上限（0 = 不限制），设置后覆盖用户级 rpm_limit。
 	RPMLimit int `json:"rpm_limit"`
@@ -257,17 +258,24 @@ type Account struct {
 	WindowCostLimit         *float64 `json:"window_cost_limit,omitempty"`
 	WindowCostStickyReserve *float64 `json:"window_cost_sticky_reserve,omitempty"`
 
-	// 会话数量控制（仅 Anthropic OAuth/SetupToken 账号有效）
-	// 从 extra 字段提取，方便前端显示和编辑
+	// 会话数量控制（Anthropic & OpenAI OAuth/SetupToken 账号有效）
+	// 从 extra 字段提取，OpenAI OAuth 未显式配置时自动按套餐预设兜底，方便前端显示和比对
 	MaxSessions           *int `json:"max_sessions,omitempty"`
 	SessionIdleTimeoutMin *int `json:"session_idle_timeout_minutes,omitempty"`
 
-	// RPM 限制（仅 Anthropic OAuth/SetupToken 账号有效）
-	// 从 extra 字段提取，方便前端显示和编辑
+	// RPM 限制（Anthropic & OpenAI OAuth/SetupToken 账号有效）
+	// 从 extra 字段提取，OpenAI OAuth 未显式配置时自动按套餐预设兜底，方便前端显示和比对
 	BaseRPM          *int    `json:"base_rpm,omitempty"`
 	RPMStrategy      *string `json:"rpm_strategy,omitempty"`
 	RPMStickyBuffer  *int    `json:"rpm_sticky_buffer,omitempty"`
 	UserMsgQueueMode *string `json:"user_msg_queue_mode,omitempty"`
+
+	// sub2api-z: OpenAI OAuth 保号铁闸可视化元数据（套餐等级、推荐并发、来源与 80% 软水线）
+	ProtectionPlanTier     string `json:"protection_plan_tier,omitempty"`
+	RecommendedConcurrency *int   `json:"recommended_concurrency,omitempty"`
+	MaxSessionsSource      string `json:"max_sessions_source,omitempty"`
+	BaseRPMSource          string `json:"base_rpm_source,omitempty"`
+	RPMSoftLimit           *int   `json:"rpm_soft_limit,omitempty"`
 
 	// TLS指纹伪装（仅 Anthropic OAuth/SetupToken 账号有效）
 	// 从 extra 字段提取，方便前端显示和编辑
@@ -388,6 +396,11 @@ type AccountListItem struct {
 	BaseRPM                 *int     `json:"base_rpm,omitempty"`
 	RPMStrategy             *string  `json:"rpm_strategy,omitempty"`
 	RPMStickyBuffer         *int     `json:"rpm_sticky_buffer,omitempty"`
+	ProtectionPlanTier      string   `json:"protection_plan_tier,omitempty"`
+	RecommendedConcurrency  *int     `json:"recommended_concurrency,omitempty"`
+	MaxSessionsSource       string   `json:"max_sessions_source,omitempty"`
+	BaseRPMSource           string   `json:"base_rpm_source,omitempty"`
+	RPMSoftLimit            *int     `json:"rpm_soft_limit,omitempty"`
 	UserMsgQueueMode        *string  `json:"user_msg_queue_mode,omitempty"`
 	EnableTLSFingerprint    *bool    `json:"enable_tls_fingerprint,omitempty"`
 	TLSFingerprintProfileID *int64   `json:"tls_fingerprint_profile_id,omitempty"`

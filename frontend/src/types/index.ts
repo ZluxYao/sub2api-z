@@ -637,6 +637,7 @@ export interface Group {
   messages_dispatch_model_config?: OpenAIMessagesDispatchModelConfig
   require_oauth_only: boolean
   require_privacy_set: boolean
+  block_subagents?: boolean
   created_at: string
   updated_at: string
 }
@@ -876,6 +877,7 @@ export interface CreateGroupRequest {
   reasoning_effort_mappings?: ReasoningEffortMapping[]
   require_oauth_only?: boolean
   require_privacy_set?: boolean
+  block_subagents?: boolean
   // 从指定分组复制账号
   copy_accounts_from_group_ids?: number[]
 }
@@ -946,6 +948,7 @@ export interface UpdateGroupRequest {
   reasoning_effort_mappings?: ReasoningEffortMapping[]
   require_oauth_only?: boolean
   require_privacy_set?: boolean
+  block_subagents?: boolean
   copy_accounts_from_group_ids?: number[]
 }
 
@@ -1370,15 +1373,22 @@ export interface Account {
   window_cost_limit?: number | null
   window_cost_sticky_reserve?: number | null
 
-  // 会话数量控制（仅 Anthropic OAuth/SetupToken 账号有效）
+  // 会话数量控制（Anthropic & OpenAI OAuth/SetupToken 账号有效）
   max_sessions?: number | null
   session_idle_timeout_minutes?: number | null
 
-  // RPM 限制（仅 Anthropic OAuth/SetupToken 账号有效）
+  // RPM 限制（Anthropic & OpenAI OAuth/SetupToken 账号有效）
   base_rpm?: number | null
   rpm_strategy?: string | null
   rpm_sticky_buffer?: number | null
   user_msg_queue_mode?: string | null  // "serialize" | "throttle" | null
+
+  // OpenAI OAuth 保号铁闸可视化元数据
+  protection_plan_tier?: string | null
+  recommended_concurrency?: number | null
+  max_sessions_source?: 'preset' | 'manual' | 'disabled' | 'burst' | string | null
+  base_rpm_source?: 'preset' | 'manual' | 'disabled' | 'burst' | string | null
+  rpm_soft_limit?: number | null
 
   // TLS指纹伪装（仅 Anthropic OAuth/SetupToken 账号有效）
   enable_tls_fingerprint?: boolean | null

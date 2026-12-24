@@ -407,6 +407,22 @@ func (h *AccountHandler) buildAccountResponseWithRuntime(ctx context.Context, ac
 				item.CurrentRPM = &rpm
 			}
 		}
+	} else if account.IsOpenAIOAuthProtectionEligible() {
+		// sub2api-z: OpenAI OAuth 账号详情实时展示活跃会话数与当前分钟 RPM
+		prot := service.ResolveOpenAIOAuthProtection(account)
+		if h.sessionLimitCache != nil && prot.MaxSessions > 0 {
+			idleTimeout := time.Duration(prot.SessionIdleTimeoutMinutes) * time.Minute
+			idleTimeouts := map[int64]time.Duration{account.ID: idleTimeout}
+			if sessions, err := h.sessionLimitCache.GetActiveSessionCountBatch(ctx, []int64{account.ID}, idleTimeouts); err == nil {
+				count := sessions[account.ID]
+				item.ActiveSessions = &count
+			}
+		}
+		if h.rpmCache != nil && prot.BaseRPM > 0 {
+			if rpm, err := h.rpmCache.GetRPM(ctx, account.ID); err == nil {
+				item.CurrentRPM = &rpm
+			}
+		}
 	}
 
 	h.enrichShadowParents(ctx, []AccountWithConcurrency{item})
@@ -750,6 +766,16 @@ func (h *AccountHandler) List(c *gin.Context) {
 				sessionIdleTimeouts[acc.ID] = time.Duration(acc.GetSessionIdleTimeoutMinutes()) * time.Minute
 			}
 			if acc.GetBaseRPM() > 0 {
+				rpmAccountIDs = append(rpmAccountIDs, acc.ID)
+			}
+		} else if acc.IsOpenAIOAuthProtectionEligible() {
+			// sub2api-z: OpenAI OAuth 账号列表同步拉取活跃会话数与当前分钟 RPM，方便横向比对
+			prot := service.ResolveOpenAIOAuthProtection(acc)
+			if prot.MaxSessions > 0 {
+				sessionLimitAccountIDs = append(sessionLimitAccountIDs, acc.ID)
+				sessionIdleTimeouts[acc.ID] = time.Duration(prot.SessionIdleTimeoutMinutes) * time.Minute
+			}
+			if prot.BaseRPM > 0 {
 				rpmAccountIDs = append(rpmAccountIDs, acc.ID)
 			}
 		}

@@ -440,6 +440,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			ProfitMinMargin:                 apiKey.Group.ProfitMinMargin,
 			ProfitSafetyBuffer:              apiKey.Group.ProfitSafetyBuffer,
 			RequirePrivacySet:               apiKey.Group.RequirePrivacySet,
+			BlockSubagents:                  apiKey.Group.BlockSubagents,
 		}
 	}
 	return snapshot
@@ -547,6 +548,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			ProfitMinMargin:                 snapshot.Group.ProfitMinMargin,
 			ProfitSafetyBuffer:              snapshot.Group.ProfitSafetyBuffer,
 			RequirePrivacySet:               snapshot.Group.RequirePrivacySet,
+			BlockSubagents:                  snapshot.Group.BlockSubagents,
 		}
 	}
 	s.compileAPIKeyIPRules(apiKey)

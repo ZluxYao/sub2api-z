@@ -226,6 +226,7 @@ func groupFromServiceBase(g *service.Group) Group {
 		AllowLive:                       g.AllowLive,
 		RequireOAuthOnly:                g.RequireOAuthOnly,
 		RequirePrivacySet:               g.RequirePrivacySet,
+		BlockSubagents:                  g.BlockSubagents, // sub2api-z: OpenAI 分组禁止子代理请求
 		RPMLimit:                        g.RPMLimit,
 		MaxReasoningEffort:              g.MaxReasoningEffort,
 		MaxReasoningEffortOverLimit:     g.MaxReasoningEffortOverLimit,
@@ -345,6 +346,28 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 			if customURL := a.GetCustomBaseURL(); customURL != "" {
 				out.CustomBaseURL = &customURL
 			}
+		}
+	}
+
+	// sub2api-z: OpenAI OAuth / SetupToken 保号铁闸生效阈值与来源透出（默认按套餐预设，支持手动覆盖或显式 0 关闭）
+	if a.IsOpenAIOAuthProtectionEligible() {
+		prot := service.ResolveOpenAIOAuthProtection(a)
+		out.ProtectionPlanTier = prot.PlanTier
+		recConc := prot.RecommendedConcurrency
+		out.RecommendedConcurrency = &recConc
+		out.MaxSessionsSource = prot.MaxSessionsSource
+		out.BaseRPMSource = prot.BaseRPMSource
+		if prot.MaxSessions > 0 {
+			ms := prot.MaxSessions
+			out.MaxSessions = &ms
+			idle := prot.SessionIdleTimeoutMinutes
+			out.SessionIdleTimeoutMin = &idle
+		}
+		if prot.BaseRPM > 0 {
+			rpm := prot.BaseRPM
+			out.BaseRPM = &rpm
+			soft := prot.RPMSoftLimit
+			out.RPMSoftLimit = &soft
 		}
 	}
 
@@ -484,7 +507,10 @@ func AccountListItemFromAccount(a *Account) *AccountListItem {
 		SessionWindowEnd: a.SessionWindowEnd, SessionWindowStatus: a.SessionWindowStatus,
 		WindowCostLimit: a.WindowCostLimit, WindowCostStickyReserve: a.WindowCostStickyReserve,
 		MaxSessions: a.MaxSessions, SessionIdleTimeoutMin: a.SessionIdleTimeoutMin, BaseRPM: a.BaseRPM,
-		RPMStrategy: a.RPMStrategy, RPMStickyBuffer: a.RPMStickyBuffer, UserMsgQueueMode: a.UserMsgQueueMode,
+		RPMStrategy: a.RPMStrategy, RPMStickyBuffer: a.RPMStickyBuffer,
+		ProtectionPlanTier: a.ProtectionPlanTier, RecommendedConcurrency: a.RecommendedConcurrency,
+		MaxSessionsSource: a.MaxSessionsSource, BaseRPMSource: a.BaseRPMSource, RPMSoftLimit: a.RPMSoftLimit,
+		UserMsgQueueMode: a.UserMsgQueueMode,
 		EnableTLSFingerprint: a.EnableTLSFingerprint, TLSFingerprintProfileID: a.TLSFingerprintProfileID,
 		EnableSessionIDMasking: a.EnableSessionIDMasking, CacheTTLOverrideEnabled: a.CacheTTLOverrideEnabled,
 		CacheTTLOverrideTarget: a.CacheTTLOverrideTarget, CustomBaseURLEnabled: a.CustomBaseURLEnabled,

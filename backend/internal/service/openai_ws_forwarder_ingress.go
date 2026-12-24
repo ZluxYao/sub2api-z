@@ -594,7 +594,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			return
 		}
 		if turnState == "" && stateStore != nil && sessionHash != "" {
-			if savedTurnState, ok := stateStore.GetSessionTurnState(groupID, sessionHash); ok {
+			// sub2api-z: 按当前账号校验缓存 turn-state 归属，防止切号复用旧号 blob
+			if savedTurnState, ok := getOpenAIWSAccountSessionTurnState(stateStore, groupID, account.ID, sessionHash); ok {
 				turnState = savedTurnState
 			}
 		}
@@ -1110,7 +1111,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		if handshakeTurnState := strings.TrimSpace(lease.HandshakeHeader(openAIWSTurnStateHeader)); handshakeTurnState != "" {
 			turnState = handshakeTurnState
 			if stateStore != nil && sessionHash != "" {
-				stateStore.BindSessionTurnState(groupID, sessionHash, handshakeTurnState, s.openAIWSSessionStickyTTL())
+				// sub2api-z: 绑定带账号归属的 WS turn-state
+				bindOpenAIWSAccountSessionTurnState(stateStore, groupID, account.ID, sessionHash, handshakeTurnState, s.openAIWSSessionStickyTTL())
 			}
 			updatedHeaders := cloneHeader(baseAcquireReq.Headers)
 			if updatedHeaders == nil {
@@ -1167,6 +1169,17 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if converted {
 				upstreamPayload = listPayload
 			}
+		}
+		// sub2api-z: WS Ingress 每轮 response.create 发包前原子执行 OpenAI OAuth 严格 RPM 硬闸
+		if rpmErr := s.TryAcquireOpenAIOAuthRPMForSend(ctx, account); rpmErr != nil {
+			if turn == 1 {
+				return nil, NewOpenAIOAuthRPMFailoverError()
+			}
+			return nil, NewOpenAIWSClientCloseError(
+				coderws.StatusTryAgainLater,
+				"account RPM protection limit reached, please retry later",
+				rpmErr,
+			)
 		}
 		if err := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(upstreamPayload), s.openAIWSWriteTimeout()); err != nil {
 			return nil, wrapOpenAIWSIngressTurnError(

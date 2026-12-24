@@ -410,6 +410,10 @@ export default {
       subscriptionExpires: 'Expires',
       // Capacity status tooltips
       capacity: {
+        concurrency: {
+          openaiHint: '{tier} plan recommended concurrency: {recommended} (configured: {max})',
+          openaiOverRecommended: 'Configured concurrency ({max}) exceeds {tier} plan recommendation ({recommended}); high concurrency increases ban risk'
+        },
         windowCost: {
           blocked: '5h window cost exceeded, account scheduling paused',
           stickyOnly: '5h window cost at threshold, only sticky sessions allowed',
@@ -417,7 +421,9 @@ export default {
         },
         sessions: {
           full: 'Active sessions full, new sessions must wait (idle timeout: {idle} min)',
-          normal: 'Active sessions normal (idle timeout: {idle} min)'
+          normal: 'Active sessions normal (idle timeout: {idle} min)',
+          openaiFull: 'Active sessions full; new sessions route to other accounts (idle window: {idle} min · Source: {source})',
+          openaiNormal: 'Active sessions normal (subagents share parent session slot · idle window: {idle} min · Source: {source})'
         },
         rpm: {
           full: 'RPM limit reached',
@@ -429,12 +435,51 @@ export default {
           tieredBlocked: 'RPM limit (Tiered) - Blocked | Buffer: {buffer}',
           stickyExemptNormal: 'RPM limit (Sticky Exempt) - Normal',
           stickyExemptWarning: 'RPM limit (Sticky Exempt) - Approaching limit',
-          stickyExemptOver: 'RPM limit (Sticky Exempt) - Over limit, sticky only'
+          stickyExemptOver: 'RPM limit (Sticky Exempt) - Over limit, sticky only',
+          openaiNormal: 'Strict local RPM · 80% soft watermark {soft} / 100% hard stop {base} · Source: {source}',
+          openaiSoftOnly: '80% soft watermark reached ({soft}/{base}); new sessions skip, sticky sessions allowed · Source: {source}',
+          openaiHardBlocked: '100% RPM hard cap reached ({base}/min); blocked locally with failover · Source: {source}'
         },
+        source: {
+          preset: '{tier} preset',
+          manual: 'Manual',
+          disabled: 'Disabled',
+          burst: 'Burst bypass (concurrency >= 20)'
+        },
+        burstBadge: 'Burst · No Cap',
+        burstTooltip: 'Speed-run burst mode: active session and local RPM caps are bypassed (auto-bypassed when concurrency >= 20 or manually disabled)',
         quota: {
           exceeded: 'Quota exceeded, account paused',
           normal: 'Quota normal'
         },
+      },
+      openaiProtection: {
+        title: 'OpenAI OAuth Account Protection (Active Sessions & Local RPM)',
+        hint: 'Automatically applies safe plan-tier defaults when unset. Existing sessions and their Codex subagents share one active session slot; 80% RPM skips new sessions and 100% RPM hard-stops locally.',
+        summary: 'Plan {tier} · Recommended concurrency {recommended} · Effective sessions {sessions} · Effective RPM {rpm}',
+        modePreset: 'Plan Auto Preset',
+        modeManual: 'Manual Override',
+        modeDisabled: 'Explicitly Disabled',
+        quickPresets: 'One-click protection presets (also updates concurrency)',
+        presetPlus: 'Plus Preset (1 conc / 1 sess / 20 RPM)',
+        presetTeam: 'Team Preset (2 conc / 2 sess / 25 RPM)',
+        presetPro: 'Pro Preset (3 conc / 2 sess / 35 RPM)',
+        presetBurst: 'Team Burst (50 conc / Unlimited)',
+        resetAuto: 'Use Plan Auto Preset',
+        maxSessions: 'Max Active Sessions',
+        sessionIdleMinutes: 'Session Idle Window (min)',
+        baseRpm: 'Strict Local RPM Cap',
+        softLimitPreview: '80% soft watermark: {soft} RPM (new sessions skip above this)',
+        disabledNotice: 'Active session limit and strict local RPM are explicitly disabled for this account (writes 0 to override plan auto preset, ideal for burst speed-run).',
+        presetNotice: 'Following {tier} auto preset: {sessions} active sessions ({idle} min) · {rpm} RPM (80% soft watermark {soft}).',
+        burstAutoNotice: 'Concurrency is >= 20 ({concurrency}); automatically running in burst bypass mode with no active session or local RPM limits (switch to Manual Override if you still want caps).',
+        bulkTitle: 'OpenAI OAuth Account Protection',
+        bulkHint: 'Bulk apply safe presets, burst mode, or custom active session and strict RPM limits; enter 0 to explicitly disable.',
+        bulkQuickPlus: 'Plus (1/1/20)',
+        bulkQuickTeam: 'Team (2/2/25)',
+        bulkQuickPro: 'Pro (3/2/35)',
+        bulkQuickBurst: 'Burst (50 conc / No Cap)',
+        bulkAlsoSetConcurrency: 'Also apply preset concurrency limit'
       },
       tempUnschedulable: {
         title: 'Temp Unschedulable',

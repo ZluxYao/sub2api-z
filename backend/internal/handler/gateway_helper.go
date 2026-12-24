@@ -516,6 +516,80 @@ func (h *ConcurrencyHelper) AcquireAccountSlotWithWaitTimeout(c *gin.Context, ac
 	return h.waitForSlotWithPingTimeout(c, "account", accountID, maxConcurrency, timeout, isStream, streamStarted, true)
 }
 
+// AcquireAccountSlotForWSWithWait acquires an account slot for WebSocket ingress with short bounded waiting.
+// sub2api-z: 替代 WS 路径的瞬时 TryAcquireAccountSlot，满载时做有界短等待而非立即 1013 断开。
+func (h *ConcurrencyHelper) AcquireAccountSlotForWSWithWait(
+	ctx context.Context,
+	accountID int64,
+	maxConcurrency int,
+	maxWaiting int,
+	timeout time.Duration,
+) (func(), error) {
+	if h == nil || h.concurrencyService == nil {
+		return func() {}, nil
+	}
+	releaseFunc, acquired, err := h.TryAcquireAccountSlot(ctx, accountID, maxConcurrency)
+	if err != nil {
+		return nil, err
+	}
+	if acquired {
+		return releaseFunc, nil
+	}
+	if timeout <= 0 {
+		timeout = 8 * time.Second
+	}
+	if maxWaiting <= 0 {
+		maxWaiting = 3
+	}
+	allowed, err := h.IncrementAccountWaitCount(ctx, accountID, maxWaiting)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, &WaitQueueFullError{SlotType: "account"}
+	}
+	defer h.DecrementAccountWaitCount(context.Background(), accountID)
+
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	// 排队登记后再试一次，避免登记期间已有槽位释放。
+	releaseFunc, acquired, err = h.TryAcquireAccountSlot(waitCtx, accountID, maxConcurrency)
+	if err != nil {
+		return nil, err
+	}
+	if acquired {
+		return releaseFunc, nil
+	}
+
+	backoff := initialBackoff
+	timer := time.NewTimer(backoff)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-waitCtx.Done():
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, &ConcurrencyError{SlotType: "account", IsTimeout: true}
+		case <-timer.C:
+			releaseFunc, acquired, err = h.TryAcquireAccountSlot(waitCtx, accountID, maxConcurrency)
+			if err != nil {
+				return nil, err
+			}
+			if acquired {
+				return releaseFunc, nil
+			}
+			backoff = nextBackoff(backoff)
+			if backoff > time.Second {
+				backoff = time.Second
+			}
+			timer.Reset(backoff)
+		}
+	}
+}
+
 // nextBackoff 计算下一次退避时间
 // 性能优化：使用指数退避 + 随机抖动，避免惊群效应
 // current: 当前退避时间

@@ -149,6 +149,8 @@ type APIKeyAuthGroupSnapshot struct {
 
 	// RequirePrivacySet 由 OpenAI 选号从 ctx 分组读取，与 GetByKeyForAuth 投影同步。
 	RequirePrivacySet bool `json:"require_privacy_set"`
+	// sub2api-z: 分组禁子代理开关，与 GetByKeyForAuth 投影同步。
+	BlockSubagents bool `json:"block_subagents"`
 }
 
 // APIKeyAuthCacheEntry 缓存条目，支持负缓存

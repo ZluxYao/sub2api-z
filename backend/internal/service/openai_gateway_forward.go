@@ -1322,6 +1322,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			if headerGuard != nil {
 				headerGuard.close()
 			}
+			// sub2api-z: 本地 OpenAI OAuth 严格 RPM 硬闸触发时转为可切换账号的 429 failover 错误，不污染账号健康度
+			if errors.Is(err, ErrOpenAIOAuthRPMExhausted) {
+				return nil, NewOpenAIOAuthRPMFailoverError()
+			}
 			// #8933: a reset/EOF on the established upstream connection failed this
 			// request before the first client byte. The same account is still healthy
 			// (the shared connection died), so replay once on a fresh connection

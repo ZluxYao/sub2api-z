@@ -3049,6 +3049,191 @@
         </div>
       </div>
 
+      <!-- OpenAI OAuth 保号护栏（活跃会话上限 & 本地严格 RPM） -->
+      <div
+        v-if="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token') && !isSparkShadow"
+        class="space-y-4 border-t border-gray-200 pt-4 dark:border-dark-600"
+        data-testid="openai-oauth-protection-settings"
+      >
+        <div>
+          <label class="input-label mb-1">{{ t('admin.accounts.openaiProtection.title') }}</label>
+          <p class="text-xs text-gray-500 dark:text-gray-400">
+            {{ t('admin.accounts.openaiProtection.hint') }}
+          </p>
+        </div>
+
+        <!-- 当前生效参数总览（便于比对套餐预设与当前设置） -->
+        <div class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-700 dark:border-dark-600 dark:bg-dark-800/70 dark:text-gray-300">
+          {{
+            t('admin.accounts.openaiProtection.summary', {
+              tier: openAIProtectionTierLabel,
+              recommended: openAIProtectionDefaults.concurrency,
+              sessions: openAIProtectionEffectiveSummary.sessions,
+              rpm: openAIProtectionEffectiveSummary.rpm
+            })
+          }}
+        </div>
+
+        <!-- 一键保号预设按钮 -->
+        <div class="space-y-1.5">
+          <div class="text-xs font-medium text-gray-600 dark:text-gray-400">
+            {{ t('admin.accounts.openaiProtection.quickPresets') }}
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 transition hover:border-primary-400 hover:text-primary-600 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200 dark:hover:border-primary-500 dark:hover:text-primary-400"
+              @click="applyOpenAIProtectionPreset('plus')"
+            >
+              {{ t('admin.accounts.openaiProtection.presetPlus') }}
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 transition hover:border-primary-400 hover:text-primary-600 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200 dark:hover:border-primary-500 dark:hover:text-primary-400"
+              @click="applyOpenAIProtectionPreset('team')"
+            >
+              {{ t('admin.accounts.openaiProtection.presetTeam') }}
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 transition hover:border-primary-400 hover:text-primary-600 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200 dark:hover:border-primary-500 dark:hover:text-primary-400"
+              @click="applyOpenAIProtectionPreset('pro')"
+            >
+              {{ t('admin.accounts.openaiProtection.presetPro') }}
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-medium text-indigo-700 transition hover:border-indigo-400 hover:bg-indigo-100 dark:border-indigo-700/60 dark:bg-indigo-900/30 dark:text-indigo-300 dark:hover:border-indigo-500"
+              @click="applyOpenAIProtectionPreset('burst')"
+            >
+              {{ t('admin.accounts.openaiProtection.presetBurst') }}
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-dashed border-gray-300 px-2.5 py-1.5 text-xs font-medium text-gray-600 transition hover:border-primary-400 hover:text-primary-600 dark:border-dark-500 dark:text-gray-400 dark:hover:border-primary-500 dark:hover:text-primary-400"
+              @click="resetOpenAIProtectionToAuto()"
+            >
+              {{ t('admin.accounts.openaiProtection.resetAuto') }}
+            </button>
+          </div>
+        </div>
+
+        <!-- 三态模式选择：套餐自动预设 / 手动自定义 / 显式关闭 -->
+        <div class="grid grid-cols-3 gap-2">
+          <button
+            type="button"
+            @click="openAIProtectionMode = 'preset'"
+            :class="[
+              'rounded-lg px-3 py-1.5 text-xs font-medium transition-all',
+              openAIProtectionMode === 'preset'
+                ? 'bg-primary-100 text-primary-700 dark:bg-primary-900/30 dark:text-primary-400'
+                : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-600 dark:text-gray-400 dark:hover:bg-dark-500'
+            ]"
+          >
+            {{ t('admin.accounts.openaiProtection.modePreset') }}
+          </button>
+          <button
+            type="button"
+            @click="switchOpenAIProtectionToManual()"
+            :class="[
+              'rounded-lg px-3 py-1.5 text-xs font-medium transition-all',
+              openAIProtectionMode === 'manual'
+                ? 'bg-primary-100 text-primary-700 dark:bg-primary-900/30 dark:text-primary-400'
+                : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-600 dark:text-gray-400 dark:hover:bg-dark-500'
+            ]"
+          >
+            {{ t('admin.accounts.openaiProtection.modeManual') }}
+          </button>
+          <button
+            type="button"
+            @click="openAIProtectionMode = 'disabled'"
+            :class="[
+              'rounded-lg px-3 py-1.5 text-xs font-medium transition-all',
+              openAIProtectionMode === 'disabled'
+                ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300'
+                : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-600 dark:text-gray-400 dark:hover:bg-dark-500'
+            ]"
+          >
+            {{ t('admin.accounts.openaiProtection.modeDisabled') }}
+          </button>
+        </div>
+
+        <p
+          v-if="openAIProtectionMode === 'preset' && (form.concurrency || 0) >= 20"
+          class="text-xs text-indigo-600 dark:text-indigo-400"
+        >
+          {{
+            t('admin.accounts.openaiProtection.burstAutoNotice', {
+              concurrency: form.concurrency
+            })
+          }}
+        </p>
+        <p
+          v-else-if="openAIProtectionMode === 'preset'"
+          class="text-xs text-gray-500 dark:text-gray-400"
+        >
+          {{
+            t('admin.accounts.openaiProtection.presetNotice', {
+              tier: openAIProtectionTierLabel,
+              sessions: openAIProtectionDefaults.maxSessions,
+              idle: 15,
+              rpm: openAIProtectionDefaults.baseRpm,
+              soft: openAIProtectionDefaults.softRpm
+            })
+          }}
+        </p>
+
+        <div v-else-if="openAIProtectionMode === 'manual'" class="grid grid-cols-3 gap-3">
+          <div>
+            <label class="input-label text-xs">{{ t('admin.accounts.openaiProtection.maxSessions') }}</label>
+            <input
+              v-model.number="openAIMaxSessions"
+              type="number"
+              min="1"
+              max="50"
+              step="1"
+              class="input"
+            />
+          </div>
+          <div>
+            <label class="input-label text-xs">{{ t('admin.accounts.openaiProtection.sessionIdleMinutes') }}</label>
+            <input
+              v-model.number="openAISessionIdleMinutes"
+              type="number"
+              min="1"
+              max="120"
+              step="1"
+              class="input"
+            />
+          </div>
+          <div>
+            <label class="input-label text-xs">{{ t('admin.accounts.openaiProtection.baseRpm') }}</label>
+            <input
+              v-model.number="openAIBaseRpm"
+              type="number"
+              min="1"
+              max="1000"
+              step="1"
+              class="input"
+            />
+          </div>
+          <p class="col-span-3 text-xs text-gray-500 dark:text-gray-400">
+            {{
+              t('admin.accounts.openaiProtection.softLimitPreview', {
+                soft: openAIManualSoftRpmPreview
+              })
+            }}
+          </p>
+        </div>
+
+        <p
+          v-else
+          class="text-xs text-amber-600 dark:text-amber-400"
+        >
+          {{ t('admin.accounts.openaiProtection.disabledNotice') }}
+        </p>
+      </div>
+
       <div
         v-if="account?.platform === 'openai' && account?.type === 'oauth' && !isSparkShadow"
         class="space-y-4 border-t border-gray-200 pt-4 dark:border-dark-600"
@@ -4353,6 +4538,113 @@ const autoPause5hThreshold = ref<number | null>(null)
 const autoPause7dThreshold = ref<number | null>(null)
 const autoPause5hDisabled = ref(false)
 const autoPause7dDisabled = ref(false)
+// OpenAI OAuth 保号护栏（三态：preset=跟套餐自动预设 / manual=手动自定义 / disabled=显式写 0 关闭）
+const openAIProtectionMode = ref<'preset' | 'manual' | 'disabled'>('preset')
+const openAIMaxSessions = ref<number>(1)
+const openAISessionIdleMinutes = ref<number>(15)
+const openAIBaseRpm = ref<number>(20)
+
+const openAIProtectionTier = computed(() => {
+  const tier = (props.account?.protection_plan_tier || editPlanType.value || 'plus').toLowerCase()
+  if (tier.includes('pro')) return 'pro'
+  if (tier.includes('team') || tier.includes('business') || tier.includes('enterprise') || tier.includes('edu')) return 'team'
+  if (tier.includes('free') || tier === 'go') return 'free'
+  return 'plus'
+})
+
+const openAIProtectionTierLabel = computed(() => {
+  if (openAIProtectionTier.value === 'pro') return 'Pro'
+  if (openAIProtectionTier.value === 'team') return 'Team'
+  if (openAIProtectionTier.value === 'free') return 'Free'
+  return 'Plus'
+})
+
+const calcOpenAISoftRpm = (base: number) => {
+  if (!Number.isFinite(base) || base <= 0) return 0
+  if (base === 1) return 1
+  return Math.max(1, Math.min(base - 1, Math.ceil(base * 0.8)))
+}
+
+const openAIProtectionDefaults = computed(() => {
+  if (openAIProtectionTier.value === 'pro') {
+    return { concurrency: 3, maxSessions: 2, baseRpm: 35, softRpm: 28 }
+  }
+  if (openAIProtectionTier.value === 'team') {
+    return { concurrency: 2, maxSessions: 2, baseRpm: 25, softRpm: 20 }
+  }
+  return { concurrency: 1, maxSessions: 1, baseRpm: 20, softRpm: 16 }
+})
+
+const openAIManualSoftRpmPreview = computed(() => calcOpenAISoftRpm(openAIBaseRpm.value || 0))
+
+const openAIProtectionEffectiveSummary = computed(() => {
+  if (openAIProtectionMode.value === 'disabled') {
+    return {
+      sessions: t('admin.accounts.capacity.source.disabled'),
+      rpm: t('admin.accounts.capacity.source.disabled')
+    }
+  }
+  if (openAIProtectionMode.value === 'preset' && (form.concurrency || 0) >= 20) {
+    return {
+      sessions: t('admin.accounts.capacity.burstBadge'),
+      rpm: t('admin.accounts.capacity.burstBadge')
+    }
+  }
+  if (openAIProtectionMode.value === 'manual') {
+    return {
+      sessions: `${openAIMaxSessions.value || 1} (${openAISessionIdleMinutes.value || 15}m)`,
+      rpm: `${openAIBaseRpm.value || 20} (80%=${openAIManualSoftRpmPreview.value})`
+    }
+  }
+  const d = openAIProtectionDefaults.value
+  return {
+    sessions: `${d.maxSessions} (15m)`,
+    rpm: `${d.baseRpm} (80%=${d.softRpm})`
+  }
+})
+
+const switchOpenAIProtectionToManual = () => {
+  if (openAIProtectionMode.value !== 'manual') {
+    if (!openAIMaxSessions.value || openAIMaxSessions.value <= 0) {
+      openAIMaxSessions.value = openAIProtectionDefaults.value.maxSessions
+    }
+    if (!openAISessionIdleMinutes.value || openAISessionIdleMinutes.value <= 0) {
+      openAISessionIdleMinutes.value = 15
+    }
+    if (!openAIBaseRpm.value || openAIBaseRpm.value <= 0) {
+      openAIBaseRpm.value = openAIProtectionDefaults.value.baseRpm
+    }
+  }
+  openAIProtectionMode.value = 'manual'
+}
+
+const applyOpenAIProtectionPreset = (tier: 'plus' | 'team' | 'pro' | 'burst') => {
+  if (tier === 'burst') {
+    form.concurrency = 50
+    openAIProtectionMode.value = 'disabled'
+    return
+  }
+  const presets = {
+    plus: { concurrency: 1, maxSessions: 1, baseRpm: 20 },
+    team: { concurrency: 2, maxSessions: 2, baseRpm: 25 },
+    pro: { concurrency: 3, maxSessions: 2, baseRpm: 35 }
+  }
+  const p = presets[tier]
+  form.concurrency = p.concurrency
+  openAIMaxSessions.value = p.maxSessions
+  openAISessionIdleMinutes.value = 15
+  openAIBaseRpm.value = p.baseRpm
+  openAIProtectionMode.value = 'manual'
+}
+
+const resetOpenAIProtectionToAuto = () => {
+  const d = openAIProtectionDefaults.value
+  form.concurrency = d.concurrency
+  openAIMaxSessions.value = d.maxSessions
+  openAISessionIdleMinutes.value = 15
+  openAIBaseRpm.value = d.baseRpm
+  openAIProtectionMode.value = 'preset'
+}
 const autoResetCreditEnabled = ref(false)
 const autoResetCredit5hSelected = ref(true)
 const autoResetCredit7dSelected = ref(true)
@@ -5029,6 +5321,33 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	autoPause7dThreshold.value = typeof extra?.auto_pause_7d_threshold === 'number' ? extra.auto_pause_7d_threshold * 100 : null
 	autoPause5hDisabled.value = extra?.auto_pause_5h_disabled === true
 	autoPause7dDisabled.value = extra?.auto_pause_7d_disabled === true
+	// OpenAI OAuth 保号护栏初始化
+	if (newAccount.platform === 'openai' && (newAccount.type === 'oauth' || newAccount.type === 'setup-token')) {
+		const hasRawSessions = extra != null && Object.prototype.hasOwnProperty.call(extra, 'max_sessions')
+		const hasRawRpm = extra != null && Object.prototype.hasOwnProperty.call(extra, 'base_rpm')
+		const rawSessions = typeof extra?.max_sessions === 'number' ? extra.max_sessions : null
+		const rawRpm = typeof extra?.base_rpm === 'number' ? extra.base_rpm : null
+		const defaultTier = (newAccount.protection_plan_tier || 'plus').toLowerCase()
+		const defSessions = defaultTier === 'pro' || defaultTier === 'team' ? 2 : 1
+		const defRpm = defaultTier === 'pro' ? 35 : defaultTier === 'team' ? 25 : 20
+		openAISessionIdleMinutes.value =
+			typeof extra?.session_idle_timeout_minutes === 'number' && extra.session_idle_timeout_minutes > 0
+				? extra.session_idle_timeout_minutes
+				: (newAccount.session_idle_timeout_minutes ?? 15)
+		if ((hasRawSessions && (rawSessions ?? 0) <= 0) || (hasRawRpm && (rawRpm ?? 0) <= 0)) {
+			openAIProtectionMode.value = 'disabled'
+			openAIMaxSessions.value = defSessions
+			openAIBaseRpm.value = defRpm
+		} else if (hasRawSessions || hasRawRpm) {
+			openAIProtectionMode.value = 'manual'
+			openAIMaxSessions.value = rawSessions && rawSessions > 0 ? rawSessions : (newAccount.max_sessions ?? defSessions)
+			openAIBaseRpm.value = rawRpm && rawRpm > 0 ? rawRpm : (newAccount.base_rpm ?? defRpm)
+		} else {
+			openAIProtectionMode.value = 'preset'
+			openAIMaxSessions.value = newAccount.max_sessions ?? defSessions
+			openAIBaseRpm.value = newAccount.base_rpm ?? defRpm
+		}
+	}
 	autoResetCreditEnabled.value = extra?.auto_reset_credit_enabled === true
 	autoResetCredit5hSelected.value = extra?.auto_reset_credit_5h_disabled !== true
 	autoResetCredit7dSelected.value = extra?.auto_reset_credit_7d_disabled !== true
@@ -6815,6 +7134,22 @@ const handleSubmit = async () => {
 			newExtra.auto_pause_7d_disabled = true
 		} else {
 			delete newExtra.auto_pause_7d_disabled
+		}
+		// OpenAI OAuth 保号护栏持久化（preset 删除键回落套餐自动预设；manual 写入正整数；disabled 显式写入 0）
+		if ((props.account.type === 'oauth' || props.account.type === 'setup-token') && !isSparkShadow.value) {
+			if (openAIProtectionMode.value === 'manual') {
+				newExtra.max_sessions = Math.max(1, Math.round(openAIMaxSessions.value || 1))
+				newExtra.session_idle_timeout_minutes = Math.max(1, Math.round(openAISessionIdleMinutes.value || 15))
+				newExtra.base_rpm = Math.max(1, Math.round(openAIBaseRpm.value || 20))
+			} else if (openAIProtectionMode.value === 'disabled') {
+				newExtra.max_sessions = 0
+				newExtra.base_rpm = 0
+				delete newExtra.session_idle_timeout_minutes
+			} else {
+				delete newExtra.max_sessions
+				delete newExtra.session_idle_timeout_minutes
+				delete newExtra.base_rpm
+			}
 		}
 		if (props.account.type === 'oauth' && !isSparkShadow.value) {
 			newExtra.auto_reset_credit_enabled = autoResetCreditEnabled.value

@@ -14,6 +14,10 @@ func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL 
 }
 
 func (s *OpenAIGatewayService) doOpenAIUpstreamOnce(request *http.Request, proxyURL string, account *Account) (*http.Response, error) {
+	// sub2api-z: HTTP 发包前原子执行 OpenAI OAuth 严格 RPM 硬闸（若上层已预扣则消费预扣，不双扣）
+	if err := s.TryAcquireOpenAIOAuthRPMForSend(request.Context(), account); err != nil {
+		return nil, err
+	}
 	if s.pluginManager != nil {
 		response, handled, err := s.pluginManager.RoundTripOpenAIOAuth(request.Context(), request, proxyURL, account)
 		if handled {

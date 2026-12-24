@@ -35,6 +35,19 @@ const (
 	rpmKeyTTL = 120 * time.Second
 )
 
+// sub2api-z: 单键严格原子 RPM 预检脚本（仅操作 KEYS[1]，兼容 Redis Cluster）
+var tryAcquireRPMScript = redis.NewScript(`
+local cur = tonumber(redis.call('GET', KEYS[1]) or '0')
+local limit = tonumber(ARGV[1])
+local ttl = tonumber(ARGV[2])
+if limit > 0 and cur >= limit then
+	return {0, cur}
+end
+local nextVal = redis.call('INCR', KEYS[1])
+redis.call('EXPIRE', KEYS[1], ttl)
+return {1, nextVal}
+`)
+
 // RPMCacheImpl RPM 计数器缓存 Redis 实现
 type RPMCacheImpl struct {
 	rdb *redis.Client
@@ -86,6 +99,30 @@ func (c *RPMCacheImpl) IncrementRPM(ctx context.Context, accountID int64) (int, 
 	}
 
 	return int(incrCmd.Val()), nil
+}
+
+// TryAcquireRPM 原子检查并递增当前分钟 RPM 计数，达到 limit 时拒绝放行。
+// sub2api-z: 用于 OpenAI OAuth 严格 RPM 闸门（不超发给上游）。
+func (c *RPMCacheImpl) TryAcquireRPM(ctx context.Context, accountID int64, limit int) (bool, int, time.Time, error) {
+	if limit <= 0 {
+		return true, 0, time.Time{}, nil
+	}
+	serverTime, err := c.rdb.Time(ctx).Result()
+	if err != nil {
+		return false, 0, time.Time{}, fmt.Errorf("rpm try acquire redis TIME: %w", err)
+	}
+	minuteTS := serverTime.Unix() / 60
+	resetAt := time.Unix((minuteTS+1)*60, 0)
+	key := fmt.Sprintf("%s%d:%d", rpmKeyPrefix, accountID, minuteTS)
+
+	res, err := tryAcquireRPMScript.Run(ctx, c.rdb, []string{key}, limit, int(rpmKeyTTL.Seconds())).Int64Slice()
+	if err != nil {
+		return false, 0, resetAt, fmt.Errorf("rpm try acquire script: %w", err)
+	}
+	if len(res) < 2 {
+		return false, 0, resetAt, fmt.Errorf("rpm try acquire unexpected script result len=%d", len(res))
+	}
+	return res[0] == 1, int(res[1]), resetAt, nil
 }
 
 // GetRPM 获取当前分钟的 RPM 计数

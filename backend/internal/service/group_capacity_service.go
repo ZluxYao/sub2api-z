@@ -264,16 +264,26 @@ func (s *GroupCapacityService) getGroupCapacity(ctx context.Context, groupID int
 		accountIDs = append(accountIDs, acc.ID)
 		concurrencyMax += acc.Concurrency
 
-		if ms := acc.GetMaxSessions(); ms > 0 {
+		ms := acc.GetMaxSessions()
+		idleMins := acc.GetSessionIdleTimeoutMinutes()
+		rpm := acc.GetBaseRPM()
+		// sub2api-z: OpenAI OAuth 分组容量汇总采用实际生效保号阈值
+		if acc.IsOpenAIOAuthProtectionEligible() {
+			prot := ResolveOpenAIOAuthProtection(acc)
+			ms = prot.MaxSessions
+			idleMins = prot.SessionIdleTimeoutMinutes
+			rpm = prot.BaseRPM
+		}
+		if ms > 0 {
 			sessionsMax += ms
-			timeout := time.Duration(acc.GetSessionIdleTimeoutMinutes()) * time.Minute
+			timeout := time.Duration(idleMins) * time.Minute
 			if timeout <= 0 {
 				timeout = 5 * time.Minute
 			}
 			sessionTimeouts[acc.ID] = timeout
 		}
 
-		if rpm := acc.GetBaseRPM(); rpm > 0 {
+		if rpm > 0 {
 			rpmMax += rpm
 		}
 	}

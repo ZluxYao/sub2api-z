@@ -591,8 +591,16 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		clearBinding()
 		return nil, false, nil
 	}
+	// sub2api-z: OpenAI OAuth 保号铁闸——粘性命中仅在达到 100% RPM 硬停或活跃会话满员（新会话）时临时溢出到 Layer 2，不清除原有粘性绑定
+	if rpmOK, _ := s.service.isOpenAIOAuthRPMSchedulable(ctx, account, true); !rpmOK {
+		return nil, true, nil
+	}
+	if !s.service.isOpenAIOAuthSessionLimitAllowed(ctx, account, sessionHash) {
+		return nil, true, nil
+	}
 	escapeCfg := s.service.openAIStickyEscapeConfig()
-	if reason, errorRate, ttft, shouldEscape := s.shouldEscapeStickyAccount(accountID, escapeCfg); shouldEscape && !req.DisableStickyEscape {
+	// sub2api-z: 请求携带 encrypted_content 时抑制质量/TTFT 主动逃逸，避免无故切号触发上游解密失败
+	if reason, errorRate, ttft, shouldEscape := s.shouldEscapeStickyAccount(accountID, escapeCfg); shouldEscape && !req.DisableStickyEscape && !openAIContextHasEncryptedReasoning(ctx) {
 		slog.Info("sticky_escape_triggered",
 			"account_id", accountID,
 			"reason", reason,
@@ -1003,7 +1011,12 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 		if maxPriority > minPriority {
 			priorityFactor = 1 - float64(item.priority-minPriority)/float64(maxPriority-minPriority)
 		}
-		loadFactor := 1 - clamp01(float64(item.loadInfo.LoadRate)/100.0)
+		loadRate := float64(item.loadInfo.LoadRate)
+		// sub2api-z: 将 OpenAI OAuth RPM 占用率并入综合负载评分，避免单号 RPM 扎堆
+		if rpmPct := s.service.openAIOAuthRPMUtilization(ctx, item.account) * 100.0; rpmPct > loadRate {
+			loadRate = rpmPct
+		}
+		loadFactor := 1 - clamp01(loadRate/100.0)
 		queueFactor := 1 - clamp01(float64(item.loadInfo.WaitingCount)/float64(maxWaiting))
 		errorFactor := 1 - clamp01(item.errorRate)
 		ttftFactor := 0.5
@@ -1449,6 +1462,8 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 	if len(accounts) == 0 {
 		return nil, 0, 0, 0, noAvailableOpenAISelectionError(req.RequestedModel, false, openAISelectionFilterStats{}.summary(""))
 	}
+	// sub2api-z: 批量预取 OpenAI OAuth RPM 与活跃会话计数，供候选过滤与负载评分使用
+	ctx = s.service.withOpenAIOAuthProtectionPrefetch(ctx, accounts)
 	// Local free-tier soft gate on the Grok scheduling path only (not admin probe).
 	accounts = s.filterGrokFreeQuotaAccounts(ctx, accounts)
 	if len(accounts) == 0 {
@@ -1509,6 +1524,15 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 		}
 		if !s.isAccountTransportCompatible(account, req.RequiredTransport) {
 			filterStats.exclude("transport_incompatible")
+			continue
+		}
+		// sub2api-z: OpenAI OAuth 保号铁闸——80% RPM 软水线对非粘性新会话避让，100% 硬停；活跃会话满员时拒绝新会话
+		if rpmOK, _ := s.service.isOpenAIOAuthRPMSchedulable(ctx, account, false); !rpmOK {
+			filterStats.exclude("oauth_rpm_limited")
+			continue
+		}
+		if !s.service.isOpenAIOAuthSessionLimitAllowed(ctx, account, req.SessionHash) {
+			filterStats.exclude("oauth_session_limited")
 			continue
 		}
 		filtered = append(filtered, account)

@@ -909,6 +909,8 @@ export default {
         oauthOnlyEnabled: 'Enabled — API Key accounts will be excluded',
         privacySetOnly: 'Only allow accounts with privacy protection set',
         privacySetOnlyEnabled: 'Enabled — accounts with unset Privacy will be excluded',
+        blockSubagents: 'Block Codex subagent requests',
+        blockSubagentsEnabled: 'Enabled — rejects requests carrying Codex subagent metadata (ideal for low-concurrency Plus groups)',
         disabled: 'Disabled'
       },
       form: {

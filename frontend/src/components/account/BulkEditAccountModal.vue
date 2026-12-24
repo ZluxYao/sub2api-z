@@ -1474,6 +1474,103 @@
         </div>
       </div>
 
+      <!-- OpenAI OAuth 保号护栏（仅全部为 OpenAI OAuth/SetupToken 时显示） -->
+      <div v-if="allOpenAIOAuth" class="border-t border-gray-200 pt-4 dark:border-dark-600">
+        <div class="mb-3 flex items-center justify-between">
+          <label
+            id="bulk-edit-openai-protection-label"
+            class="input-label mb-0"
+            for="bulk-edit-openai-protection-enabled"
+          >
+            {{ t('admin.accounts.openaiProtection.bulkTitle') }}
+          </label>
+          <input
+            v-model="enableOpenAIProtection"
+            id="bulk-edit-openai-protection-enabled"
+            type="checkbox"
+            aria-controls="bulk-edit-openai-protection-body"
+            class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+          />
+        </div>
+
+        <div
+          id="bulk-edit-openai-protection-body"
+          :class="!enableOpenAIProtection && 'pointer-events-none opacity-50'"
+          role="group"
+          aria-labelledby="bulk-edit-openai-protection-label"
+          class="space-y-3"
+        >
+          <p class="text-xs text-gray-500 dark:text-gray-400">
+            {{ t('admin.accounts.openaiProtection.bulkHint') }}
+          </p>
+          <div class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              class="rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:border-primary-400 hover:text-primary-600 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200"
+              @click="applyBulkOpenAIProtectionPreset('plus')"
+            >
+              {{ t('admin.accounts.openaiProtection.bulkQuickPlus') }}
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:border-primary-400 hover:text-primary-600 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200"
+              @click="applyBulkOpenAIProtectionPreset('team')"
+            >
+              {{ t('admin.accounts.openaiProtection.bulkQuickTeam') }}
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:border-primary-400 hover:text-primary-600 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200"
+              @click="applyBulkOpenAIProtectionPreset('pro')"
+            >
+              {{ t('admin.accounts.openaiProtection.bulkQuickPro') }}
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:border-indigo-400 hover:bg-indigo-100 dark:border-indigo-700/60 dark:bg-indigo-900/30 dark:text-indigo-300"
+              @click="applyBulkOpenAIProtectionPreset('burst')"
+            >
+              {{ t('admin.accounts.openaiProtection.bulkQuickBurst') }}
+            </button>
+          </div>
+          <div class="grid grid-cols-3 gap-3">
+            <div>
+              <label class="input-label text-xs">{{ t('admin.accounts.openaiProtection.maxSessions') }}</label>
+              <input
+                v-model.number="bulkOpenAIMaxSessions"
+                type="number"
+                min="0"
+                max="50"
+                step="1"
+                class="input"
+              />
+            </div>
+            <div>
+              <label class="input-label text-xs">{{ t('admin.accounts.openaiProtection.sessionIdleMinutes') }}</label>
+              <input
+                v-model.number="bulkOpenAISessionIdleMinutes"
+                type="number"
+                min="1"
+                max="120"
+                step="1"
+                class="input"
+              />
+            </div>
+            <div>
+              <label class="input-label text-xs">{{ t('admin.accounts.openaiProtection.baseRpm') }}</label>
+              <input
+                v-model.number="bulkOpenAIBaseRpm"
+                type="number"
+                min="0"
+                max="1000"
+                step="1"
+                class="input"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- RPM Limit (仅全部为 Anthropic OAuth/SetupToken 时显示) -->
       <div v-if="allAnthropicOAuthOrSetupToken" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div class="mb-3 flex items-center justify-between">
@@ -1903,6 +2000,26 @@ const enableCodexCLIOnlyAppServer = ref(false)
 const enableOpenAICompactMode = ref(false)
 const enableOpenAICompactModelMapping = ref(false)
 const enableRpmLimit = ref(false)
+const enableOpenAIProtection = ref(false)
+const bulkOpenAIMaxSessions = ref<number>(1)
+const bulkOpenAISessionIdleMinutes = ref<number>(15)
+const bulkOpenAIBaseRpm = ref<number>(20)
+
+const applyBulkOpenAIProtectionPreset = (tier: 'plus' | 'team' | 'pro' | 'burst') => {
+  const presets = {
+    plus: { concurrency: 1, maxSessions: 1, baseRpm: 20 },
+    team: { concurrency: 2, maxSessions: 2, baseRpm: 25 },
+    pro: { concurrency: 3, maxSessions: 2, baseRpm: 35 },
+    burst: { concurrency: 50, maxSessions: 0, baseRpm: 0 }
+  }
+  const p = presets[tier]
+  enableOpenAIProtection.value = true
+  bulkOpenAIMaxSessions.value = p.maxSessions
+  bulkOpenAISessionIdleMinutes.value = 15
+  bulkOpenAIBaseRpm.value = p.baseRpm
+  enableConcurrency.value = true
+  concurrency.value = p.concurrency
+}
 
 // State - field values
 const submitting = ref(false)
@@ -2425,6 +2542,15 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     credentialsChanged = true
   }
 
+  // OpenAI OAuth 保号护栏批量写入
+  if (enableOpenAIProtection.value && allOpenAIOAuth.value) {
+    const extra = ensureExtra()
+    extra.max_sessions = Math.max(0, Math.round(bulkOpenAIMaxSessions.value ?? 0))
+    extra.session_idle_timeout_minutes = Math.max(1, Math.round(bulkOpenAISessionIdleMinutes.value ?? 15))
+    extra.base_rpm = Math.max(0, Math.round(bulkOpenAIBaseRpm.value ?? 0))
+    updates.extra = extra
+  }
+
   // RPM limit settings (写入 extra 字段)
   if (enableRpmLimit.value) {
     const extra = ensureExtra()
@@ -2536,6 +2662,7 @@ const handleSubmit = async () => {
     enableCodexFingerprintConvergence.value ||
     enableOpenAICompactMode.value ||
     enableOpenAICompactModelMapping.value ||
+    (enableOpenAIProtection.value && allOpenAIOAuth.value) ||
     enableRpmLimit.value ||
     userMsgQueueMode.value !== null
 
@@ -2733,6 +2860,10 @@ watch(
       openAICompactModelMappings.value = []
       rpmLimitEnabled.value = false
       bulkBaseRpm.value = null
+      enableOpenAIProtection.value = false
+      bulkOpenAIMaxSessions.value = 1
+      bulkOpenAISessionIdleMinutes.value = 15
+      bulkOpenAIBaseRpm.value = 20
       bulkRpmStrategy.value = 'tiered'
       bulkRpmStickyBuffer.value = null
       userMsgQueueMode.value = null

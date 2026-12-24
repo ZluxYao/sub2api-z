@@ -725,6 +725,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	if h.rejectIfCyberSessionBlocked(c, apiKey, sessionHashBody, reqModel, cyberBlockFormatResponses) {
 		return
 	}
+	// sub2api-z: 分组级禁止 Codex 子代理请求门禁
+	if apiKey.Group != nil && apiKey.Group.BlockSubagents && service.IsCodexSubagentRequest(c, body) {
+		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+		h.handleStreamingAwareError(c, http.StatusForbidden, "invalid_request_error", "Subagent requests are disabled for this group", streamStarted)
+		return
+	}
+	// sub2api-z: 标记是否携带 encrypted_content（抑制粘性质量逃逸），并记录初始粘性账号用于识别跨号切换
+	hasEncryptedReasoning := service.HasOpenAIEncryptedReasoningInput(forwardBody)
+	if hasEncryptedReasoning {
+		c.Request = c.Request.WithContext(service.WithOpenAIEncryptedReasoningContext(c.Request.Context(), true))
+	}
+	initialStickyAccountID := h.gatewayService.PeekStickySessionAccountID(c.Request.Context(), apiKey.GroupID, sessionHash)
 	c.Request = c.Request.WithContext(service.WithOpenAIGuardianParentAffinity(
 		c.Request.Context(), c, sessionHashBody, reqModel,
 	))
@@ -1025,6 +1037,42 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return
 		}
 
+		// sub2api-z: OpenAI OAuth 活跃会话原子登记 + 严格 RPM 预扣（超限时直接切号不伤号）
+		sessionAllowed, sessionNewlyRegistered := h.gatewayService.RegisterOpenAIOAuthSession(c.Request.Context(), account, sessionHash)
+		if !sessionAllowed {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			failedAccountIDs[account.ID] = struct{}{}
+			lastFailoverErr = &service.UpstreamFailoverError{
+				StatusCode:       http.StatusTooManyRequests,
+				ClientStatusCode: http.StatusTooManyRequests,
+				ClientMessage:    "OpenAI OAuth account active session limit reached, please retry later",
+			}
+			if switchCount < maxAccountSwitches {
+				switchCount++
+				continue
+			}
+			h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+			return
+		}
+		if rpmErr := h.gatewayService.TryAcquireOpenAIOAuthRPMForSend(c.Request.Context(), account); rpmErr != nil {
+			if sessionNewlyRegistered {
+				h.gatewayService.UnregisterOpenAIOAuthSession(c.Request.Context(), account, sessionHash)
+			}
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			failedAccountIDs[account.ID] = struct{}{}
+			lastFailoverErr = service.NewOpenAIOAuthRPMFailoverError()
+			if switchCount < maxAccountSwitches {
+				switchCount++
+				continue
+			}
+			h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+			return
+		}
+
 		// Forward request
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
 		forwardStart := time.Now()
@@ -1041,6 +1089,16 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			attemptChannelBody = openAIModelMappedBody(poolPolicyBody, attemptPolicy.Mapping.Mapped, attemptPolicy.Mapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 		}
 		attemptBody := h.deriveOpenAIForwardAttemptBody(reqLog, attemptChannelBody, account, &passthroughFailoverState)
+		// sub2api-z: 跨账号切换发包前主动净化旧账号签发的 encrypted_content，避免新账号先吃一次 400 invalid_encrypted_content
+		if hasEncryptedReasoning && ((initialStickyAccountID > 0 && account.ID != initialStickyAccountID) || len(failedAccountIDs) > 0) {
+			if purifiedBody, stripped := service.StripOpenAIEncryptedReasoningForCrossAccount(attemptBody); stripped {
+				attemptBody = purifiedBody
+				reqLog.Debug("openai.cross_account_encrypted_reasoning_purified",
+					zap.Int64("initial_sticky_account_id", initialStickyAccountID),
+					zap.Int64("selected_account_id", account.ID),
+				)
+			}
+		}
 		var videoSlotErr error
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
@@ -1054,6 +1112,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			if isPoolAttempt {
 				forwardCtx = attemptPolicy.AttemptCtx
 			}
+			// sub2api-z: 标记本轮尝试已预扣 RPM，避免 doOpenAIUpstreamOnce 首跳双扣
+			forwardCtx = service.WithOpenAIOAuthRPMReservation(forwardCtx, account)
 			if videoRead {
 				workingLease, leaseErr := h.gatewayService.VideoStore().AcquireWorkingLease()
 				if leaseErr != nil {
@@ -1065,6 +1125,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 			return h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
 		}()
+		// sub2api-z: 若新登记的活跃会话在任何响应写出前即失败，释放该会话槽位避免泄漏占坑
+		if err != nil && sessionNewlyRegistered && service.OpenAICompactKeepaliveAdjustedWrittenSize(c) == writerSizeBeforeForward {
+			h.gatewayService.UnregisterOpenAIOAuthSession(c.Request.Context(), account, sessionHash)
+		}
 		if videoSlotErr != nil {
 			h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "server_error", videoSlotErr.Error(), streamStarted)
 			return
@@ -3374,6 +3438,18 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		firstMessage,
 		openAIWSIngressFallbackSessionSeed(subject.UserID, apiKey.ID, apiKey.GroupID),
 	)
+	// sub2api-z: WS 接入分组级禁止 Codex 子代理请求门禁
+	if apiKey.Group != nil && apiKey.Group.BlockSubagents && service.IsCodexSubagentRequest(c, firstMessage) {
+		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "subagent requests are disabled for this group")
+		return
+	}
+	// sub2api-z: 标记 WS 首帧是否含 encrypted_content（抑制粘性质量逃逸），并探测初始粘性账号
+	wsHasEncryptedReasoning := service.HasOpenAIEncryptedReasoningInput(firstMessage)
+	if wsHasEncryptedReasoning {
+		ctx = service.WithOpenAIEncryptedReasoningContext(ctx, true)
+	}
+	initialWSStickyAccountID := h.gatewayService.PeekStickySessionAccountID(ctx, apiKey.GroupID, sessionHash)
 	ctx = service.WithOpenAIGuardianParentAffinity(ctx, c, firstMessage, reqModel)
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
@@ -3574,18 +3650,37 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account is busy, please retry later")
 				return
 			}
-			fastReleaseFunc, fastAcquired, err := h.concurrencyHelper.TryAcquireAccountSlot(
+			// sub2api-z: WS 首轮账号满载时做短等待（上限 8s），仍忙且非强绑定续链时重选其他空闲账号，避免立即 1013 断开
+			wsSlotWaitTimeout := selection.WaitPlan.Timeout
+			if wsSlotWaitTimeout <= 0 || wsSlotWaitTimeout > 8*time.Second {
+				wsSlotWaitTimeout = 8 * time.Second
+			}
+			fastReleaseFunc, err := h.concurrencyHelper.AcquireAccountSlotForWSWithWait(
 				ctx,
 				account.ID,
 				selection.WaitPlan.MaxConcurrency,
+				selection.WaitPlan.MaxWaiting,
+				wsSlotWaitTimeout,
 			)
 			if err != nil {
+				var concErr *ConcurrencyError
+				var waitFullErr *WaitQueueFullError
+				if (errors.As(err, &concErr) || errors.As(err, &waitFullErr)) && !strictPreviousResponseAffinity && switchCount < maxAccountSwitches {
+					failedAccountIDs[account.ID] = struct{}{}
+					switchCount++
+					reqLog.Info("openai.websocket_account_slot_busy_reselecting",
+						zap.Int64("account_id", account.ID),
+						zap.Int("switch_count", switchCount),
+						zap.Error(err),
+					)
+					continue
+				}
+				if errors.As(err, &concErr) || errors.As(err, &waitFullErr) {
+					closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account is busy, please retry later")
+					return
+				}
 				reqLog.Warn("openai.websocket_account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "failed to acquire account concurrency slot")
-				return
-			}
-			if !fastAcquired {
-				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account is busy, please retry later")
 				return
 			}
 			// 分组利润控制：WS 快速抢槽成功后终检，越线则释放
@@ -3621,6 +3716,38 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		// captured by the previous failover account before credential lookup.
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 		currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
+		// sub2api-z: OpenAI OAuth WS 首轮活跃会话登记 + 严格 RPM 预扣
+		wsSessionAllowed, wsSessionNewlyRegistered := h.gatewayService.RegisterOpenAIOAuthSession(ctx, account, sessionHash)
+		if !wsSessionAllowed {
+			releaseAccountSlot()
+			failedAccountIDs[account.ID] = struct{}{}
+			lastFailoverErr = &service.UpstreamFailoverError{
+				StatusCode:       http.StatusTooManyRequests,
+				ClientStatusCode: http.StatusTooManyRequests,
+				ClientMessage:    "OpenAI OAuth account active session limit reached, please retry later",
+			}
+			if switchCount < maxAccountSwitches {
+				switchCount++
+				continue
+			}
+			closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
+			return
+		}
+		if rpmErr := h.gatewayService.TryAcquireOpenAIOAuthRPMForSend(ctx, account); rpmErr != nil {
+			if wsSessionNewlyRegistered {
+				h.gatewayService.UnregisterOpenAIOAuthSession(ctx, account, sessionHash)
+			}
+			releaseAccountSlot()
+			failedAccountIDs[account.ID] = struct{}{}
+			lastFailoverErr = service.NewOpenAIOAuthRPMFailoverError()
+			if switchCount < maxAccountSwitches {
+				switchCount++
+				continue
+			}
+			closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
+			return
+		}
+		wsAttemptCtx = service.WithOpenAIOAuthRPMReservation(wsAttemptCtx, account)
 		if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, apiKey.GroupID, sessionHash, account.ID); err != nil {
 			reqLog.Warn("openai.websocket_bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		}
@@ -3703,6 +3830,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				if turn == 1 {
 					return nil
+				}
+				// sub2api-z: WS 后续 turn 同样校验分组级禁止子代理开关
+				if apiKey.Group != nil && apiKey.Group.BlockSubagents && service.IsCodexSubagentRequest(c, payload) {
+					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "subagent requests are disabled for this group", nil)
 				}
 				if !gjson.ValidBytes(payload) {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", errors.New("invalid json"))
@@ -3795,19 +3927,21 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if !userAcquired {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "too many concurrent requests, please retry later", nil)
 				}
-				accountReleaseFunc, accountAcquired, err := h.concurrencyHelper.TryAcquireAccountSlot(ctx, account.ID, accountMaxConcurrency)
+				// sub2api-z: WS 后续 turn 短等待账号并发槽（上限 8s），避免瞬时并发波峰直接 1013 断开
+				accountReleaseFunc, err := h.concurrencyHelper.AcquireAccountSlotForWSWithWait(ctx, account.ID, accountMaxConcurrency, 3, 8*time.Second)
 				if err != nil {
 					if userReleaseFunc != nil {
 						userReleaseFunc()
 					}
+					var concErr *ConcurrencyError
+					var waitFullErr *WaitQueueFullError
+					if errors.As(err, &concErr) || errors.As(err, &waitFullErr) {
+						return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account is busy, please retry later", err)
+					}
 					return service.NewOpenAIWSClientCloseError(coderws.StatusInternalError, "failed to acquire account concurrency slot", err)
 				}
-				if !accountAcquired {
-					if userReleaseFunc != nil {
-						userReleaseFunc()
-					}
-					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account is busy, please retry later", nil)
-				}
+				// sub2api-z: 续期当前 WS 活跃会话窗口
+				_, _ = h.gatewayService.RegisterOpenAIOAuthSession(ctx, account, sessionHash)
 				currentUserRelease = wrapReleaseOnDone(ctx, userReleaseFunc)
 				currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
 				return checkSimpleModeTurnBilling(wsAttemptCtx)
@@ -3926,6 +4060,16 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		wsFirstMessage := wsAttemptMessage
+		// sub2api-z: WS 跨账号切换发包前主动净化旧号签发的 encrypted_content
+		if (initialWSStickyAccountID > 0 && account.ID != initialWSStickyAccountID) || len(failedAccountIDs) > 0 {
+			if purifiedWS, stripped := service.StripOpenAIEncryptedReasoningForCrossAccount(wsFirstMessage); stripped {
+				wsFirstMessage = purifiedWS
+				reqLog.Debug("openai.websocket_cross_account_encrypted_reasoning_purified",
+					zap.Int64("initial_sticky_account_id", initialWSStickyAccountID),
+					zap.Int64("selected_account_id", account.ID),
+				)
+			}
+		}
 
 		// WebSocket 首包可能很大，hash 必须在 hooks 外算成字符串，避免 AfterTurn 闭包保活请求体。
 		requestPayloadHash = service.HashUsageRequestPayload(wsFirstMessage)
@@ -3995,8 +4139,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						return
 					}
 					if currentAccountRelease == nil {
-						accountRelease, acquired, acquireErr := h.concurrencyHelper.TryAcquireAccountSlot(ctx, account.ID, accountMaxConcurrency)
-						if acquireErr != nil || !acquired {
+						// sub2api-z: WS 同账号重试短等待账号并发槽（上限 8s）
+						accountRelease, acquireErr := h.concurrencyHelper.AcquireAccountSlotForWSWithWait(ctx, account.ID, accountMaxConcurrency, 3, 8*time.Second)
+						if acquireErr != nil {
 							reqLog.Warn("openai.websocket_same_account_retry_slot_unavailable",
 								zap.Int64("account_id", account.ID),
 								zap.Error(acquireErr),
@@ -4014,6 +4159,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					setOpsSelectedAccount(c, account.ID, account.Platform)
 					wsFirstMessage = wsAttemptMessage
 					continue
+				}
+				if wsSessionNewlyRegistered {
+					h.gatewayService.UnregisterOpenAIOAuthSession(ctx, account, sessionHash)
+					wsSessionNewlyRegistered = false
 				}
 				if handleWSFailover(account, failoverErr) {
 					break

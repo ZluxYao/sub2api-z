@@ -269,6 +269,10 @@ func (Group) Fields() []ent.Field {
 		field.Bool("require_privacy_set").
 			Default(false).
 			Comment("调度时仅允许 privacy 已成功设置的账号"),
+		// sub2api-z: 分组级禁止 Codex 子代理并发爆发开关（保号防打爆）
+		field.Bool("block_subagents").
+			Default(false).
+			Comment("是否禁止此 OpenAI 分组的 Codex 子代理请求（保号防高并发打爆单号）"),
 		field.String("default_mapped_model").
 			MaxLen(100).
 			Default("").

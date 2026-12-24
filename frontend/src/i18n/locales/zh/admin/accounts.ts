@@ -254,6 +254,10 @@ export default {
       subscriptionExpires: '到期',
       // 容量状态提示
       capacity: {
+        concurrency: {
+          openaiHint: '套餐 {tier} 推荐并发 {recommended}（当前上限 {max}）',
+          openaiOverRecommended: '当前并发上限 {max} 高于套餐 {tier} 推荐值 {recommended}，高并发可能增加封号风险'
+        },
         windowCost: {
           blocked: '5h窗口费用超限，账号暂停调度',
           stickyOnly: '5h窗口费用达阈值，仅允许粘性会话',
@@ -261,7 +265,9 @@ export default {
         },
         sessions: {
           full: '活跃会话已满，新会话需等待（空闲超时：{idle}分钟）',
-          normal: '活跃会话正常（空闲超时：{idle}分钟）'
+          normal: '活跃会话正常（空闲超时：{idle}分钟）',
+          openaiFull: '活跃会话已满，新会话分流到其他账号（空闲窗口：{idle}分钟 · 来源：{source}）',
+          openaiNormal: '活跃会话正常（同会话子代理共享槽位 · 空闲窗口：{idle}分钟 · 来源：{source}）'
         },
         rpm: {
           full: '已达 RPM 上限',
@@ -273,12 +279,51 @@ export default {
           tieredBlocked: 'RPM 限制 (三区模型) - 已阻塞 | 缓冲区: {buffer}',
           stickyExemptNormal: 'RPM 限制 (粘性豁免) - 正常',
           stickyExemptWarning: 'RPM 限制 (粘性豁免) - 接近阈值',
-          stickyExemptOver: 'RPM 限制 (粘性豁免) - 超限，仅粘性会话'
+          stickyExemptOver: 'RPM 限制 (粘性豁免) - 超限，仅粘性会话',
+          openaiNormal: '本地严格 RPM · 80% 软水线 {soft} / 100% 硬停 {base} · 来源：{source}',
+          openaiSoftOnly: '已达 80% 软水线（{soft}/{base}），新会话自动避让，仅放行粘性老会话 · 来源：{source}',
+          openaiHardBlocked: '已达 100% RPM 硬停（{base}/分），本地拦截并切号保护 · 来源：{source}'
         },
+        source: {
+          preset: '{tier} 套餐预设',
+          manual: '手动设置',
+          disabled: '已关闭',
+          burst: '速刷免限（并发 ≥ 20）'
+        },
+        burstBadge: '速刷·不限',
+        burstTooltip: '速刷放开模式：不限制活跃会话数与本地 RPM（并发 ≥ 20 自动免限或已手动关闭），适合 30 分钟窗口全速刷完',
         quota: {
           exceeded: '配额已用完，账号暂停调度',
           normal: '配额正常'
         },
+      },
+      openaiProtection: {
+        title: 'OpenAI OAuth 保号护栏（活跃会话 & 本地 RPM）',
+        hint: '未显式配置时按账号套餐自动应用安全预设；老会话及其子代理共享同一活跃会话槽位，RPM 达 80% 时仅放行粘性会话，达 100% 时本地硬停并切号。',
+        summary: '当前套餐 {tier} · 推荐并发 {recommended} · 生效会话 {sessions} · 生效 RPM {rpm}',
+        modePreset: '套餐自动预设',
+        modeManual: '手动自定义',
+        modeDisabled: '显式关闭',
+        quickPresets: '一键套用保号预设（同时调整并发）',
+        presetPlus: 'Plus 预设 (1并发 / 1会话 / 20RPM)',
+        presetTeam: 'Team 预设 (2并发 / 2会话 / 25RPM)',
+        presetPro: 'Pro 预设 (3并发 / 2会话 / 35RPM)',
+        presetBurst: 'Team 速刷 (50并发 / 不限)',
+        resetAuto: '恢复套餐自动预设',
+        maxSessions: '最大活跃会话数',
+        sessionIdleMinutes: '会话空闲窗口（分钟）',
+        baseRpm: '本地严格 RPM 硬上限',
+        softLimitPreview: '80% 软水线：{soft} RPM（达到后新会话自动避让）',
+        disabledNotice: '已显式关闭该账号的活跃会话上限与本地 RPM 硬闸（将写入 0 覆盖套餐自动预设，适合速刷）。',
+        presetNotice: '当前跟随 {tier} 套餐自动预设：活跃会话 {sessions}（{idle} 分钟）· 本地 RPM {rpm}（80% 软水线 {soft}）。',
+        burstAutoNotice: '当前账号并发 ≥ 20（{concurrency}），自动进入速刷免限模式：不限制活跃会话与本地 RPM（如需限流请切至「手动自定义」）。',
+        bulkTitle: 'OpenAI OAuth 保号护栏',
+        bulkHint: '批量应用保号预设、速刷放开或自定义活跃会话上限与本地 RPM；填写 0 表示显式关闭。',
+        bulkQuickPlus: 'Plus (1/1/20)',
+        bulkQuickTeam: 'Team (2/2/25)',
+        bulkQuickPro: 'Pro (3/2/35)',
+        bulkQuickBurst: '速刷 (50并发/不限)',
+        bulkAlsoSetConcurrency: '同时按预设设置账号并发上限'
       },
       clearRateLimit: '清除速率限制',
       resetQuota: '重置配额',

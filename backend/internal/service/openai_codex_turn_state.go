@@ -34,14 +34,37 @@ func openAICodexTurnStateOriginKey(seed, state string) [sha256.Size]byte {
 }
 
 // openAICodexTurnStateSeed 返回溯源表键：API Key + 客户端原始会话标识。
-// 客户端会话标识取自请求头（与指纹收敛的 thread 派生同源，见
-// extractClientSessionID），确保同一下游会话的记录/守卫两侧使用同一键。
-// 无会话标识时返回空串，表示不做跟踪（保持透传现状）。
+// 客户端会话标识优先取自请求头（与指纹收敛的 thread 派生同源，见
+// extractClientSessionID），若被上游中转剥离则依次回落到 stageCodexHTTPClientSession
+// 暂存的会话作用域与 client_metadata / turn-metadata 证据，确保同一下游会话在
+// 记录与守卫两侧使用同一键。无会话标识时返回空串，表示不做跟踪（保持透传现状）。
 func openAICodexTurnStateSeed(c *gin.Context) string {
+	return openAICodexTurnStateSeedWithPayload(c, nil)
+}
+
+// sub2api-z: 支持在中转剥离 session-id 头时回落到暂存会话作用域与 payload client_metadata
+func openAICodexTurnStateSeedWithPayload(c *gin.Context, payload []byte) string {
 	if c == nil || c.Request == nil {
 		return ""
 	}
 	sessionID := extractClientSessionID(c.Request.Header)
+	if sessionID == "" {
+		if staged := strings.TrimSpace(c.GetString("codex_http_session_scope")); staged != "" {
+			if idx := strings.IndexByte(staged, '\x00'); idx > 0 {
+				sessionID = strings.TrimSpace(staged[:idx])
+			} else if !strings.HasPrefix(staged, "turn:") {
+				sessionID = staged
+			}
+		}
+	}
+	if sessionID == "" {
+		var cm any
+		if len(payload) > 0 {
+			cm = gjson.GetBytes(payload, "client_metadata")
+		}
+		ev := collectCodexTurnEvidence(cm, c.Request.Header, gjson.Result{})
+		sessionID = firstNonEmptyString(ev.ClientSessionID, ev.ClientThreadID)
+	}
 	if sessionID == "" {
 		return ""
 	}
@@ -168,20 +191,24 @@ func (s *OpenAIGatewayService) guardOpenAICodexTurnStateEcho(c *gin.Context, acc
 func (s *OpenAIGatewayService) guardOpenAICodexTurnStatePayload(c *gin.Context, account *Account, payload []byte) ([]byte, error) {
 	path := "client_metadata." + openAICodexTurnStateHeader
 	state := gjson.GetBytes(payload, path)
-	if state.Type == gjson.String && s.openAICodexTurnStateHasDifferentOwner(c, account, strings.TrimSpace(state.Str)) {
+	if state.Type == gjson.String && s.openAICodexTurnStateHasDifferentOwnerWithPayload(c, account, strings.TrimSpace(state.Str), payload) {
 		return sjson.DeleteBytes(payload, path)
 	}
 	return payload, nil
 }
 
 func (s *OpenAIGatewayService) openAICodexTurnStateHasDifferentOwner(c *gin.Context, account *Account, state string) bool {
+	return s.openAICodexTurnStateHasDifferentOwnerWithPayload(c, account, state, nil)
+}
+
+func (s *OpenAIGatewayService) openAICodexTurnStateHasDifferentOwnerWithPayload(c *gin.Context, account *Account, state string, payload []byte) bool {
 	if s == nil || account == nil {
 		return false
 	}
 	if state == "" {
 		return false
 	}
-	seed := openAICodexTurnStateSeed(c)
+	seed := openAICodexTurnStateSeedWithPayload(c, payload)
 	if seed == "" {
 		return false
 	}
