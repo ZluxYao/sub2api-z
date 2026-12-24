@@ -1355,8 +1355,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 			upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 			upstreamCode := extractUpstreamErrorCode(respBody)
-			// sub2api-z: SIWC 账号资格拒绝（subscription_sharing_user_not_eligible）为终态错误，不自动切号/不扣分/不删凭据
+			// sub2api-z: SIWC 账号资格拒绝（subscription_sharing_user_not_eligible）为终态错误，不自动切号/不扣分/不删凭据，同时异步打 403 无资格标
 			if isOpenAISIWCEligibilityRejection(account, resp.StatusCode, respBody) {
+				s.recordSIWCIneligibleAsync(account, resp.StatusCode, respBody)
 				return nil, writeOpenAISIWCEligibilityRejection(c, account, resp)
 			}
 			if !agentTaskRecoveryTried && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {

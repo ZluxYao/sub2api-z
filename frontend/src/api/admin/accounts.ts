@@ -341,6 +341,18 @@ export async function manageSIWCBinding(
   return data
 }
 
+export async function verifySIWC(id: number): Promise<{
+  verified: boolean
+  eligibility: string
+  status_code: number
+  error?: string
+  checked_at?: string
+  account: Account
+}> {
+  const { data } = await apiClient.post(`/admin/accounts/${id}/siwc-verify`)
+  return data
+}
+
 /**
  * Apply OAuth credentials after re-authorization.
  *
@@ -1191,6 +1203,7 @@ export const accountsAPI = {
   refreshCredentials,
   applyOAuthCredentials,
   manageSIWCBinding,
+  verifySIWC,
   getStats,
   clearError,
   getUsage,

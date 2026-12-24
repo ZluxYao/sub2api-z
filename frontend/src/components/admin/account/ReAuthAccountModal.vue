@@ -439,13 +439,12 @@ const handleExchangeCode = async () => {
         props.account.openai_auth_mode === 'siwc' ||
         (props.account.credentials as Record<string, unknown> | undefined)?.auth_mode === 'siwc'
 
-      // sub2api-z: 双授权保留——绑定 SIWC 时保留 OA（仅查额度）并自动开启 SIWC 打请求；
+      // sub2api-z: 双授权保留——绑定 SIWC 时保留 OA（仅查额度）且默认不自动启用，待手动验证非 403 后再开启；
       // 对已有 SIWC 的账号绑定 OA 时保留 SIWC 推理通道不变，避免互相覆盖。
       let updatedAccount: Account
       if (isSIWCFlow) {
         updatedAccount = await adminAPI.accounts.manageSIWCBinding(props.account.id, {
           action: 'bind_siwc',
-          activate: true,
           credentials,
           extra
         })

@@ -274,6 +274,9 @@ type Account struct {
 	OpenAIAuthMode          string `json:"openai_auth_mode,omitempty"`
 	HasOpenAIOAAuth         *bool  `json:"has_openai_oa_auth,omitempty"`
 	HasOpenAISIWCAuth       *bool  `json:"has_openai_siwc_auth,omitempty"`
+	SIWCEligibility         string `json:"siwc_eligibility,omitempty"`
+	SIWCEligibilityError    string `json:"siwc_eligibility_error,omitempty"`
+	SIWCCheckedAt           string `json:"siwc_checked_at,omitempty"`
 	ProtectionGlobalEnabled *bool  `json:"protection_global_enabled,omitempty"`
 	ProtectionPlanTier      string `json:"protection_plan_tier,omitempty"`
 	RecommendedConcurrency  *int   `json:"recommended_concurrency,omitempty"`
@@ -403,6 +406,9 @@ type AccountListItem struct {
 	OpenAIAuthMode          string   `json:"openai_auth_mode,omitempty"`
 	HasOpenAIOAAuth         *bool    `json:"has_openai_oa_auth,omitempty"`
 	HasOpenAISIWCAuth       *bool    `json:"has_openai_siwc_auth,omitempty"`
+	SIWCEligibility         string   `json:"siwc_eligibility,omitempty"`
+	SIWCEligibilityError    string   `json:"siwc_eligibility_error,omitempty"`
+	SIWCCheckedAt           string   `json:"siwc_checked_at,omitempty"`
 	ProtectionGlobalEnabled *bool    `json:"protection_global_enabled,omitempty"`
 	ProtectionPlanTier      string   `json:"protection_plan_tier,omitempty"`
 	RecommendedConcurrency  *int     `json:"recommended_concurrency,omitempty"`

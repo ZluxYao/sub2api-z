@@ -271,6 +271,18 @@ func (s *OpenAIOAuthService) exchangeSIWCCode(ctx context.Context, input *OpenAI
 	return buildSIWCTokenInfo(tokenResp, identity, clientID, consumed.DeviceID, ""), nil
 }
 
+// RefreshSIWCAccountToken 显式刷新账号的 SIWC 令牌（即使当前处于 OA 备用模式也强制走 SIWC 刷新，不碰 OA）。
+func (s *OpenAIOAuthService) RefreshSIWCAccountToken(ctx context.Context, account *Account) (*OpenAITokenInfo, error) {
+	if s == nil || account == nil {
+		return nil, infraerrors.BadRequest("INVALID_ACCOUNT", "account is nil")
+	}
+	proxyURL, err := resolveOpenAIBoundProxyURL(ctx, account, s.proxyRepo)
+	if err != nil {
+		return nil, err
+	}
+	return s.refreshSIWCAccountToken(ctx, account, proxyURL)
+}
+
 func (s *OpenAIOAuthService) refreshSIWCAccountToken(ctx context.Context, account *Account, proxyURL string) (*OpenAITokenInfo, error) {
 	clientID := account.GetSIWCClientID()
 	refreshToken := account.GetSIWCRefreshToken()

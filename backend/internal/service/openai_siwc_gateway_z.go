@@ -226,8 +226,8 @@ func resolveSIWCIsolatedSessionID(c *gin.Context, account *Account) string {
 	return isolateOpenAIUpstreamSessionID(getAPIKeyIDFromContext(c), codexAccountIdentitySource(c, account), raw)
 }
 
-func siwcUserAgent() string {
-	return openai.SIWCAgentNameHint + " (" + runtime.GOOS + "; " + runtime.GOARCH + ")"
+func siwcUserAgent(account *Account) string {
+	return account.GetSIWCAgentName() + " (" + runtime.GOOS + "; " + runtime.GOARCH + ")"
 }
 
 // applyOpenAISIWCHTTPHeaders reconstructs req.Header from a strict allowlist at the send boundary,
@@ -241,7 +241,7 @@ func applyOpenAISIWCHTTPHeaders(req *http.Request, c *gin.Context, account *Acco
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
-	req.Header.Set("User-Agent", siwcUserAgent())
+	req.Header.Set("User-Agent", siwcUserAgent(account))
 	req.Header.Set("X-Client-Request-Id", uuid.NewString())
 	if sessionID := resolveSIWCIsolatedSessionID(c, account); sessionID != "" {
 		req.Header.Set("session_id", sessionID)
@@ -252,7 +252,7 @@ func applyOpenAISIWCHTTPHeaders(req *http.Request, c *gin.Context, account *Acco
 func applyOpenAISIWCWSHeaders(c *gin.Context, account *Account, token string) http.Header {
 	headers := make(http.Header)
 	headers.Set("Authorization", "Bearer "+strings.TrimSpace(token))
-	headers.Set("User-Agent", siwcUserAgent())
+	headers.Set("User-Agent", siwcUserAgent(account))
 	headers.Set("X-Client-Request-Id", uuid.NewString())
 	if sessionID := resolveSIWCIsolatedSessionID(c, account); sessionID != "" {
 		headers.Set("session_id", sessionID)
@@ -282,10 +282,10 @@ func prepareOpenAISIWCHTTPRequest(req *http.Request, c *gin.Context, account *Ac
 	return normalized, nil
 }
 
-// isOpenAISIWCEligibilityRejection detects OpenAI's terminal subscription_sharing_user_not_eligible
-// rejection (403, or 502 wrapper retaining structured upstream_error).
-func isOpenAISIWCEligibilityRejection(account *Account, status int, body []byte) bool {
-	if !account.IsOpenAISIWC() || (status != http.StatusForbidden && status != http.StatusBadGateway) {
+// isOpenAISIWCEligibilityRejectionBody checks whether an upstream HTTP status + JSON body
+// indicates OpenAI's terminal subscription_sharing_user_not_eligible rejection.
+func isOpenAISIWCEligibilityRejectionBody(status int, body []byte) bool {
+	if status != http.StatusForbidden && status != http.StatusBadGateway {
 		return false
 	}
 	var payload struct {
@@ -308,6 +308,15 @@ func isOpenAISIWCEligibilityRejection(account *Account, status int, body []byte)
 		return true
 	}
 	return status == http.StatusForbidden && strings.EqualFold(strings.TrimSpace(e.Message), "User is not eligible for subscription sharing.")
+}
+
+// isOpenAISIWCEligibilityRejection detects OpenAI's terminal subscription_sharing_user_not_eligible
+// rejection (403, or 502 wrapper retaining structured upstream_error).
+func isOpenAISIWCEligibilityRejection(account *Account, status int, body []byte) bool {
+	if !account.IsOpenAISIWC() {
+		return false
+	}
+	return isOpenAISIWCEligibilityRejectionBody(status, body)
 }
 
 // writeOpenAISIWCEligibilityRejection ends the current request cleanly without failover,

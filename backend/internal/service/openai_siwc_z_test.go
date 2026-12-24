@@ -268,7 +268,7 @@ func TestSIWCGatewayHTTPAndWSBoundariesAndEligibility(t *testing.T) {
 	require.Empty(t, req.Host)
 	require.Equal(t, "Bearer siwc-at-token", req.Header.Get("Authorization"))
 	require.Equal(t, "text/event-stream", req.Header.Get("Accept"))
-	require.Contains(t, req.Header.Get("User-Agent"), "Sub2API (")
+	require.Contains(t, req.Header.Get("User-Agent"), "OpenClaw (")
 	require.NotEmpty(t, req.Header.Get("X-Client-Request-Id"))
 	require.NotEmpty(t, req.Header.Get("session_id"))
 	require.Empty(t, req.Header.Get("ChatGPT-Account-Id"))
@@ -538,4 +538,52 @@ func TestOpenAIDualAuthRefresherAndSensitiveRedaction(t *testing.T) {
 	require.Equal(t, "siwc-at-refreshed", preserved["siwc_access_token"])
 	require.Equal(t, "siwc-rt-refreshed", preserved["siwc_refresh_token"])
 	require.Equal(t, "oa-at-untouched", preserved["access_token"])
+}
+
+func TestOpenAISIWCEligibilityLifecycleAndStandbyBind(t *testing.T) {
+	oaExp := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	existingOA := map[string]any{
+		"access_token":  "oa-at-live",
+		"refresh_token": "oa-rt-live",
+		"expires_at":    oaExp,
+	}
+	// Binding SIWC with activate=false keeps OA active and marks SIWC unverified + OpenClaw default agent name.
+	standbyCreds := BuildSIWCDualCredentials(existingOA, map[string]any{
+		"access_token":  "siwc-at-new",
+		"refresh_token": "siwc-rt-new",
+		"expires_at":    oaExp,
+		"client_id":     "app_siwc_92",
+	}, false)
+	acc := &Account{ID: 92, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: standbyCreds}
+	require.False(t, acc.IsOpenAISIWC())
+	require.True(t, acc.HasOpenAIOACredentials())
+	require.True(t, acc.HasOpenAISIWCCredentials())
+	require.Equal(t, SIWCEligibilityUnverified, acc.GetSIWCEligibility())
+	require.Equal(t, "OpenClaw", acc.GetSIWCAgentName())
+	require.Equal(t, "oa-at-live", acc.GetOpenAIAccessToken())
+	require.Equal(t, "siwc-at-new", acc.GetSIWCAccessToken())
+
+	// Marking 403 ineligible persists clear status & error without deleting credentials.
+	now := time.Now().UTC()
+	acc.Credentials = ApplySIWCEligibilityResult(acc.Credentials, SIWCEligibilityIneligible, "HTTP 403 (subscription_sharing_user_not_eligible)", now)
+	require.Equal(t, SIWCEligibilityIneligible, acc.GetSIWCEligibility())
+	require.Contains(t, acc.GetSIWCEligibilityError(), "403")
+	require.NotEmpty(t, acc.GetSIWCCheckedAt())
+	require.Equal(t, "siwc-at-new", acc.GetSIWCAccessToken())
+
+	// Marking verified clears error and keeps eligibility across token refresh.
+	acc.Credentials = ApplySIWCEligibilityResult(acc.Credentials, SIWCEligibilityVerified, "", now)
+	require.Equal(t, SIWCEligibilityVerified, acc.GetSIWCEligibility())
+	require.Empty(t, acc.GetSIWCEligibilityError())
+
+	refreshed := BuildSIWCDualCredentialsFromTokenInfo(acc.Credentials, &OpenAITokenInfo{
+		AccessToken:  "siwc-at-v2",
+		RefreshToken: "siwc-rt-v2",
+		ExpiresAt:    time.Now().Add(4 * time.Hour).Unix(),
+		ClientID:     "app_siwc_92",
+	})
+	refreshedAcc := &Account{ID: 92, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: refreshed}
+	require.Equal(t, SIWCEligibilityVerified, refreshedAcc.GetSIWCEligibility())
+	require.Equal(t, "OpenClaw", refreshedAcc.GetSIWCAgentName())
+	require.False(t, refreshedAcc.IsOpenAISIWC())
 }

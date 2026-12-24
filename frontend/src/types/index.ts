@@ -1387,6 +1387,9 @@ export interface Account {
   openai_auth_mode?: string | null
   has_openai_oa_auth?: boolean | null
   has_openai_siwc_auth?: boolean | null
+  siwc_eligibility?: 'unverified' | 'verified' | 'ineligible' | string | null
+  siwc_eligibility_error?: string | null
+  siwc_checked_at?: string | null
   protection_global_enabled?: boolean | null
   protection_plan_tier?: string | null
   recommended_concurrency?: number | null

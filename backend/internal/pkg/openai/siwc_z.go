@@ -25,7 +25,7 @@ import (
 const (
 	OAuthFlowSIWC        = "siwc"
 	SIWCDynamicClientID  = "dynamic_agent_client"
-	SIWCAgentNameHint    = "Sub2API"
+	SIWCAgentNameHint    = "OpenClaw"
 	SIWCIssuer           = "https://auth.openai.com"
 	SIWCAuthorizeURL     = SIWCIssuer + "/api/accounts/authorize"
 	SIWCTokenURL         = SIWCIssuer + "/api/accounts/oauth/token"

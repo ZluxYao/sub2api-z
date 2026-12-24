@@ -1054,23 +1054,41 @@
       const authMode = loadItem?.auth_mode || dirItem?.auth_mode || "";
       const hasOA = !isAPIKey && (typeof loadItem?.has_oa_auth === "boolean" ? loadItem.has_oa_auth : typeof dirItem?.has_oa_auth === "boolean" ? dirItem.has_oa_auth : authMode !== "siwc");
       const hasSIWC = !isAPIKey && (typeof loadItem?.has_siwc_auth === "boolean" ? loadItem.has_siwc_auth : typeof dirItem?.has_siwc_auth === "boolean" ? dirItem.has_siwc_auth : authMode === "siwc");
+      const siwcElig = hasSIWC ? (loadItem?.siwc_eligibility || dirItem?.siwc_eligibility || "unverified") : "";
+      const siwcErr = hasSIWC ? (loadItem?.siwc_eligibility_error || dirItem?.siwc_eligibility_error || "") : "";
       const isSIWC = !isAPIKey && authMode === "siwc";
       platform.append(badge("OpenAI", "green"));
       if (isSIWC) {
-        const st = badge("SIWC", "siwc-tag");
-        st.title = hasOA
-          ? "双授权：当前由 SIWC 专职打推理与检测请求，已停止 OA 推理；OA 仅用于查看 5h/7d 额度与套餐"
-          : "Sign in with ChatGPT (SIWC) 单授权";
-        platform.append(st);
+        if (siwcElig === "ineligible") {
+          const st = badge("SIWC 403无资格", "siwc-ineligible-tag");
+          st.title = siwcErr || "SIWC 返回 403 subscription_sharing_user_not_eligible，当前账号无 SIWC 资格";
+          platform.append(st);
+        } else {
+          const st = badge(siwcElig === "unverified" ? "SIWC 待验证" : "SIWC", siwcElig === "unverified" ? "siwc-unverified-tag" : "siwc-tag");
+          st.title = hasOA
+            ? "双授权：当前由 SIWC 专职打推理与检测请求，已停止 OA 推理；OA 仅用于查看 5h/7d 额度与套餐"
+            : "Sign in with ChatGPT (SIWC) 单授权";
+          platform.append(st);
+        }
         if (hasOA) {
           const ot = badge("OA额度", "oa-quota-tag");
           ot.title = "已绑定 OA 授权：仅用于查询 5h/7d 剩余额度、套餐与到期时间，不打任何推理请求";
           platform.append(ot);
         }
       } else if (hasSIWC) {
-        const sb = badge("SIWC备用", "siwc-standby-tag");
-        sb.title = "已绑定 SIWC 授权（当前切回 OA 通道，可在账号设置中一键切回 SIWC）";
-        platform.append(sb);
+        if (siwcElig === "ineligible") {
+          const sb = badge("SIWC 403无资格", "siwc-ineligible-tag");
+          sb.title = siwcErr || "SIWC 验证返回 403 无资格（当前保持 OA 通道不受影响）";
+          platform.append(sb);
+        } else if (siwcElig === "verified") {
+          const sb = badge("SIWC 已验证", "siwc-verified-tag");
+          sb.title = "SIWC 已手动验证可用（当前仍走 OA 通道，可在账号设置中一键开启 SIWC）";
+          platform.append(sb);
+        } else {
+          const sb = badge("SIWC 待验证", "siwc-unverified-tag");
+          sb.title = "已绑定 SIWC 授权（尚未验证；当前仍走 OA 通道，请进账号设置点击「验证 SIWC」通过后再开启）";
+          platform.append(sb);
+        }
       }
       platform.append(node("div", isAPIKey ? "Key" : isSIWC ? (hasOA ? "SIWC · OA查额" : "OAuth · SIWC") : "OAuth", isAPIKey ? "meta account-type-key" : "meta"));
       if (bridge.accounts || isAPIKey) {
@@ -1780,7 +1798,13 @@
     if($("account-healthy-clear"))$("account-healthy-clear").disabled=locked||!panel?.healthyGroupIDs?.length;
     for(const b of $("account-region-chips").querySelectorAll("button"))b.disabled=locked;
     $("account-refresh-token").disabled=locked||!panel?.editable;
-    for(const id of ["account-reauth","reauth-submit","reauth-copy","reauth-open","reauth-flow-codex","reauth-flow-siwc","account-bind-siwc","account-bind-oa","account-siwc-mode-toggle"])$(id).disabled=locked||!panel?.editable;
+    for(const id of ["account-reauth","reauth-submit","reauth-copy","reauth-open","reauth-flow-codex","reauth-flow-siwc","account-bind-siwc","account-bind-oa","account-verify-siwc"])$(id).disabled=locked||!panel?.editable;
+    const swToggle = $("account-siwc-mode-toggle");
+    if (swToggle) {
+      const acc = panel?.account;
+      const canToggle = !locked && !!panel?.editable && (acc?.auth_mode === "siwc" || acc?.siwc_eligibility === "verified");
+      swToggle.disabled = !canToggle;
+    }
     $("account-proxy").disabled=locked||!panel?.editable||!panel?.proxiesReady;
     for(const id of ["account-concurrency","account-load-factor","account-priority","account-rate"])$(id).disabled=locked||!panel?.editable||!panel?.sched;
     if($("account-protection-section"))$("account-protection-section").inert=locked||!panel?.editable||!panel?.protection;
@@ -2128,6 +2152,19 @@
     }
     return out;
   }
+  function syncDualAuthCache(id, acc) {
+    if (!acc) return;
+    const patch = {
+      auth_mode: acc.auth_mode || "",
+      has_oa_auth: !!acc.has_oa_auth,
+      has_siwc_auth: !!acc.has_siwc_auth,
+      siwc_eligibility: acc.siwc_eligibility || "",
+      siwc_eligibility_error: acc.siwc_eligibility_error || "",
+      siwc_checked_at: acc.siwc_checked_at || "",
+    };
+    plans.directory[id] = {...plans.directory[id], ...patch};
+    if (conc.data[id]) Object.assign(conc.data[id], patch);
+  }
   function renderDualAuthCard(account) {
     const card = $("account-dual-auth");
     if (!card) return;
@@ -2136,15 +2173,69 @@
     const isSIWC = account.auth_mode === "siwc";
     const hasOA = account.has_oa_auth === true;
     const hasSIWC = account.has_siwc_auth === true || isSIWC;
+    const elig = hasSIWC ? (account.siwc_eligibility || "unverified") : "";
+    const errText = hasSIWC ? (account.siwc_eligibility_error || "") : "";
+    const checkedAt = hasSIWC ? (account.siwc_checked_at || "") : "";
+
     const oaPill = $("account-oa-pill"), siwcPill = $("account-siwc-pill");
     oaPill.textContent = hasOA ? (isSIWC ? "OA 授权：已绑定（仅查额度）" : "OA 授权：已绑定 · 生效中") : "OA 授权：未绑定";
     oaPill.dataset.state = hasOA ? "oa" : "";
-    siwcPill.textContent = hasSIWC ? (isSIWC ? "SIWC 授权：已绑定 · 打请求中" : "SIWC 授权：已绑定（备用）") : "SIWC 授权：未绑定";
-    siwcPill.dataset.state = hasSIWC ? (isSIWC ? "siwc-active" : "siwc-standby") : "";
-    const swRow = $("account-siwc-switch-row"), sw = $("account-siwc-mode-toggle");
+    if (!hasSIWC) {
+      siwcPill.textContent = "SIWC 授权：未绑定";
+      siwcPill.dataset.state = "";
+    } else if (elig === "ineligible") {
+      siwcPill.textContent = isSIWC ? "SIWC：403 无资格（请切回 OA）" : "SIWC：403 无资格";
+      siwcPill.dataset.state = "siwc-ineligible";
+    } else if (elig === "verified") {
+      siwcPill.textContent = isSIWC ? "SIWC：已验证 · 打请求中" : "SIWC：已验证可用（未启用）";
+      siwcPill.dataset.state = isSIWC ? "siwc-active" : "siwc-verified";
+    } else {
+      siwcPill.textContent = isSIWC ? "SIWC：待验证 · 打请求中" : "SIWC：已绑定 · 待验证";
+      siwcPill.dataset.state = "siwc-unverified";
+    }
+
+    const note = $("account-siwc-verify-note");
+    if (note) {
+      if (!hasSIWC) {
+        note.hidden = true;
+      } else if (elig === "ineligible") {
+        note.hidden = false;
+        note.dataset.tone = "red";
+        note.textContent = `403 无资格：${errText || "subscription_sharing_user_not_eligible"}${checkedAt ? `（检测于 ${shortTime(checkedAt)}）` : ""}`;
+      } else if (elig === "verified") {
+        note.hidden = false;
+        note.dataset.tone = "green";
+        note.textContent = `SIWC 验证通过（可用）${checkedAt ? ` · 检测于 ${shortTime(checkedAt)}` : ""}${errText ? ` · 最近提示：${errText}` : ""}`;
+      } else {
+        note.hidden = false;
+        note.dataset.tone = errText ? "red" : "amber";
+        note.textContent = errText
+          ? `上次验证未通过：${errText}${checkedAt ? `（${shortTime(checkedAt)}）` : ""}`
+          : "已绑定 SIWC 凭据，尚未验证可用性。请先点击下方「验证 SIWC」，确认非 403 后再开启。";
+      }
+    }
+
+    const swRow = $("account-siwc-switch-row"), sw = $("account-siwc-mode-toggle"), swHint = $("account-siwc-switch-hint");
     swRow.hidden = !(hasOA && hasSIWC);
     sw?.setAttribute("aria-checked", String(isSIWC));
-    if ($("account-bind-siwc")) $("account-bind-siwc").textContent = hasSIWC ? "重授权 SIWC" : "绑定 SIWC（并切为 SIWC 打请求）";
+    if (sw) sw.disabled = state.busy || !state.accountPanel?.editable || (!isSIWC && elig !== "verified");
+    if (swHint) {
+      if (isSIWC) {
+        swHint.textContent = "当前全部推理与检测严格走 SIWC，已停止 OA 打任何请求；OA 仅用于查 5h/7d 额度与套餐。";
+      } else if (elig === "verified") {
+        swHint.textContent = "SIWC 已验证可用，可随时拨动开关启用；启用后停止 OA 打任何请求，OA 仅查额度。";
+      } else if (elig === "ineligible") {
+        swHint.textContent = "该账号 SIWC 验证返回 403 无资格，已禁止启用（当前保持 OA 正常运行）。";
+      } else {
+        swHint.textContent = "授权后默认不自动启用：请先点击下方「验证 SIWC」确认可用（非 403），验证通过后再手动开启。";
+      }
+    }
+    const verifyBtn = $("account-verify-siwc");
+    if (verifyBtn) {
+      verifyBtn.hidden = !hasSIWC;
+      verifyBtn.textContent = elig === "verified" ? "重新验证 SIWC" : "验证 SIWC";
+    }
+    if ($("account-bind-siwc")) $("account-bind-siwc").textContent = hasSIWC ? "重授权 SIWC" : "绑定 SIWC（授权后先验证）";
     if ($("account-bind-oa")) $("account-bind-oa").textContent = hasOA ? "重授权 OA（查额度）" : "绑定 OA（用于查 5h/7d 额度）";
   }
   function renderAccountToken(subscription) {
@@ -2154,18 +2245,45 @@
     const label = subscription?.label || "套餐未知", expiry = model.expiry(subscription?.expires_at);
     $("account-token-detail").textContent = `${modePrefix}${label} · ${expiry ? `到期 ${expiry.date}（${expiry.text}）` : "没有订阅到期时间"}。刷新令牌立即生效，同时更新套餐和到期时间。`;
   }
+  async function verifyAccountSIWC() {
+    const panel = state.accountPanel; if (!panel || state.busy || !panel.editable) return;
+    state.busy = true; controls(); accountControls(); accountFeedback("");
+    const btn = $("account-verify-siwc"); if (btn) btn.textContent = "正在验证 SIWC…";
+    try {
+      const r = await bridge.request("account.siwc-verify", {account_id:panel.id});
+      if (!state.alive) return;
+      if (r.account) {
+        panel.account = {...panel.account, ...r.account};
+        syncDualAuthCache(panel.id, r.account);
+      }
+      renderAccountToken(r.subscription);
+      renderTable();
+      if (r.verified) {
+        accountFeedback("SIWC 验证通过（HTTP 200），现在可以手动开启「开启 SIWC 打请求」开关。");
+      } else if (r.eligibility === "ineligible") {
+        accountFeedback("SIWC 验证失败（403 无资格）：" + (r.error || "subscription_sharing_user_not_eligible") + "，已标记为 403 无资格。", true);
+      } else {
+        accountFeedback("SIWC 验证未通过：" + (r.error || ("HTTP " + r.status_code)), true);
+      }
+    } catch (error) { if (state.accountPanel === panel) accountFeedback("验证 SIWC 失败：" + error.message, true); }
+    finally { state.busy = false; controls(); accountControls(); renderDualAuthCard(state.accountPanel?.account); }
+  }
   async function toggleAccountSIWCMode() {
     const panel = state.accountPanel; if (!panel || state.busy || !panel.editable) return;
     const nextMode = panel.account?.auth_mode === "siwc" ? "codex" : "siwc";
+    if (nextMode === "siwc" && panel.account?.siwc_eligibility !== "verified") {
+      accountFeedback(panel.account?.siwc_eligibility === "ineligible"
+        ? "该账号 SIWC 验证为 403 无资格，无法启用。"
+        : "请先点击「验证 SIWC」确认可用（非 403）后再开启。", true);
+      return;
+    }
     state.busy = true; controls(); accountControls(); accountFeedback("");
     try {
       const r = await bridge.request("account.siwc-mode", {account_id:panel.id, mode:nextMode});
       if (!state.alive) return;
       if (r.account) {
         panel.account = {...panel.account, ...r.account};
-        const entry = plans.directory[panel.id];
-        plans.directory[panel.id] = {...entry, auth_mode:r.account.auth_mode, has_oa_auth:r.account.has_oa_auth, has_siwc_auth:r.account.has_siwc_auth};
-        if (conc.data[panel.id]) Object.assign(conc.data[panel.id], {auth_mode:r.account.auth_mode, has_oa_auth:r.account.has_oa_auth, has_siwc_auth:r.account.has_siwc_auth});
+        syncDualAuthCache(panel.id, r.account);
       }
       renderAccountToken(r.subscription);
       renderTable();
@@ -2250,8 +2368,8 @@
       const r = await bridge.request("account.reauth", {account_id:panel.id, code, session_id:panel.reauth.session_id, state:panel.reauth.state, flow});
       if (!state.alive) return;
       const entry = plans.directory[panel.id];
-      plans.directory[panel.id] = {...entry, ...r.subscription, auth_mode:r.account?.auth_mode ?? entry?.auth_mode, has_oa_auth:r.account?.has_oa_auth ?? entry?.has_oa_auth, has_siwc_auth:r.account?.has_siwc_auth ?? entry?.has_siwc_auth, plan:r.naming?.plan ?? entry?.plan};
-      if (conc.data[panel.id]) Object.assign(conc.data[panel.id], {auth_mode:r.account?.auth_mode || "", has_oa_auth:!!r.account?.has_oa_auth, has_siwc_auth:!!r.account?.has_siwc_auth});
+      plans.directory[panel.id] = {...entry, ...r.subscription, plan:r.naming?.plan ?? entry?.plan};
+      syncDualAuthCache(panel.id, r.account);
       renderTable();
       if (state.accountPanel !== panel) return;
       panel.reauth = null; $("reauth-box").hidden = true; $("reauth-code").value = "";
@@ -2259,7 +2377,7 @@
       if (r.naming) panel.naming = r.naming;
       renderAccountToken(r.subscription);
       accountFeedback(flow === "siwc"
-        ? (r.account?.has_oa_auth ? "SIWC 绑定成功并已接管全部推理请求；原 OA 授权保留仅用于查询额度。" : "SIWC 重新授权成功，新令牌已生效。")
+        ? (r.account?.has_oa_auth ? "SIWC 凭据已保存（待验证），当前保持 OA 正常运行；请先点击「验证 SIWC」确认非 403 后再手动开启。" : "SIWC 重新授权成功（待验证），请点击「验证 SIWC」确认可用性。")
         : (r.account?.auth_mode === "siwc" ? "OA 授权绑定成功（仅用于查 5h/7d 额度与套餐，当前仍由 SIWC 打请求）。" : "重新授权成功，新令牌已生效。"));
       await refresh(true);
       if (state.accountPanel === panel && r.account?.status === "active") {
@@ -3094,6 +3212,7 @@
   }
   $("account-refresh-token").addEventListener("click",refreshAccountToken);
   $("account-reauth").addEventListener("click", () => startReauth());
+  $("account-verify-siwc")?.addEventListener("click", verifyAccountSIWC);
   $("account-bind-siwc")?.addEventListener("click", () => startReauth("siwc"));
   $("account-bind-oa")?.addEventListener("click", () => startReauth("codex"));
   $("account-siwc-mode-toggle")?.addEventListener("click", toggleAccountSIWCMode);

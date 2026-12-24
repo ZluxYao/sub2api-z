@@ -177,7 +177,10 @@
     const auth_mode = authModeOf(row);
     const has_siwc_auth = typeof row?.has_openai_siwc_auth === "boolean" ? row.has_openai_siwc_auth : auth_mode === "siwc";
     const has_oa_auth = typeof row?.has_openai_oa_auth === "boolean" ? row.has_openai_oa_auth : (row?.type === "oauth" && auth_mode !== "siwc");
-    return {auth_mode, has_oa_auth, has_siwc_auth};
+    const siwc_eligibility = has_siwc_auth ? String(row?.siwc_eligibility || row?.credentials?.siwc_eligibility || "unverified").trim().toLowerCase() : "";
+    const siwc_eligibility_error = has_siwc_auth ? String(row?.siwc_eligibility_error || row?.credentials?.siwc_eligibility_error || "").trim() : "";
+    const siwc_checked_at = has_siwc_auth ? String(row?.siwc_checked_at || row?.credentials?.siwc_checked_at || "").trim() : "";
+    return {auth_mode, has_oa_auth, has_siwc_auth, siwc_eligibility, siwc_eligibility_error, siwc_checked_at};
   };
   // apikey: standalone OpenAI API key accounts and supplier channel accounts.
   function accountView(account, id, apikey = false) {
@@ -343,10 +346,10 @@
         }
         const extra = {};
         for (const k of ["email","name","privacy_mode"]) if (t[k]) extra[k] = t[k];
-        // Dual-auth preservation: binding SIWC preserves OA (for quota) and activates SIWC for all requests;
-        // binding OA on a SIWC account preserves SIWC and keeps SIWC active (OA only for quota).
+        // Dual-auth preservation: binding SIWC preserves OA and saves SIWC as unverified standby
+        // (user manually verifies via /siwc-verify before enabling SIWC for live requests).
         if (flow === "siwc") {
-          return api(path + "/siwc-binding", {method:"POST", token, body:{action:"bind_siwc", activate:true, credentials, ...(Object.keys(extra).length ? {extra} : {})}});
+          return api(path + "/siwc-binding", {method:"POST", token, body:{action:"bind_siwc", credentials, ...(Object.keys(extra).length ? {extra} : {})}});
         }
         if (row.has_siwc_auth) {
           return api(path + "/siwc-binding", {method:"POST", token, body:{action:"bind_oa", credentials, ...(Object.keys(extra).length ? {extra} : {})}});
@@ -361,6 +364,19 @@
       const updated = await sensitive(token => api(path + "/siwc-binding", {method:"POST", token, body:{action:"set_mode", mode}}));
       const fresh = updated && typeof updated === "object" && updated.id === id ? updated : await api(path);
       return {account:accountView(fresh, id), subscription:subscriptionOf(fresh)};
+    }
+    if (type === "account.siwc-verify") {
+      const res = await sensitive(token => api(path + "/siwc-verify", {method:"POST", token}));
+      const fresh = res?.account && typeof res.account === "object" && res.account.id === id ? res.account : await api(path);
+      return {
+        verified: Boolean(res?.verified),
+        eligibility: String(res?.eligibility || ""),
+        status_code: Number(res?.status_code || 0),
+        error: String(res?.error || ""),
+        checked_at: String(res?.checked_at || ""),
+        account: accountView(fresh, id),
+        subscription: subscriptionOf(fresh),
+      };
     }
     if (type === "account.group-options") {
       const directory = await groupDirectory(true);

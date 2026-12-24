@@ -358,6 +358,11 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 		hasSIWC := a.HasOpenAISIWCCredentials()
 		out.HasOpenAIOAAuth = &hasOA
 		out.HasOpenAISIWCAuth = &hasSIWC
+		if hasSIWC {
+			out.SIWCEligibility = a.GetSIWCEligibility()
+			out.SIWCEligibilityError = a.GetSIWCEligibilityError()
+			out.SIWCCheckedAt = a.GetSIWCCheckedAt()
+		}
 	}
 
 	// sub2api-z: OpenAI OAuth / SetupToken 保号铁闸生效阈值与来源透出（默认按套餐预设，支持全局开关与手动覆盖）
@@ -524,6 +529,7 @@ func AccountListItemFromAccount(a *Account) *AccountListItem {
 		MaxSessions: a.MaxSessions, SessionIdleTimeoutMin: a.SessionIdleTimeoutMin, BaseRPM: a.BaseRPM,
 		RPMStrategy: a.RPMStrategy, RPMStickyBuffer: a.RPMStickyBuffer,
 		OpenAIAuthMode: a.OpenAIAuthMode, HasOpenAIOAAuth: a.HasOpenAIOAAuth, HasOpenAISIWCAuth: a.HasOpenAISIWCAuth,
+		SIWCEligibility: a.SIWCEligibility, SIWCEligibilityError: a.SIWCEligibilityError, SIWCCheckedAt: a.SIWCCheckedAt,
 		ProtectionGlobalEnabled: a.ProtectionGlobalEnabled,
 		ProtectionPlanTier: a.ProtectionPlanTier, RecommendedConcurrency: a.RecommendedConcurrency,
 		MaxSessionsSource: a.MaxSessionsSource, BaseRPMSource: a.BaseRPMSource, RPMSoftLimit: a.RPMSoftLimit,

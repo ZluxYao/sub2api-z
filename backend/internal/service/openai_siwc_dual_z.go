@@ -1,8 +1,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -32,8 +36,60 @@ const (
 	siwcScopeDualCredKey          = "siwc_scope"
 	siwcEarliestRefreshDualKey    = "siwc_earliest_refresh_at"
 	siwcLastRefreshCredKey        = "siwc_last_refresh"
+	siwcEligibilityCredKey        = "siwc_eligibility"
+	siwcEligibilityErrorCredKey   = "siwc_eligibility_error"
+	siwcCheckedAtCredKey          = "siwc_checked_at"
+	siwcAgentNameCredKey          = "siwc_agent_name"
 	openAIOAQuotaTokenCachePrefix = "openai:account:oa:"
+
+	// SIWC 资格验证状态：授权后默认待验证，手动验证通过（200）才可启用，403 明确标红。
+	SIWCEligibilityUnverified = "unverified"
+	SIWCEligibilityVerified   = "verified"
+	SIWCEligibilityIneligible = "ineligible"
 )
+
+// GetSIWCEligibility 返回该账号 SIWC 验证状态（unverified / verified / ineligible，未绑定返回空串）。
+func (a *Account) GetSIWCEligibility() string {
+	if a == nil || !a.HasOpenAISIWCCredentials() {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(a.GetCredential(siwcEligibilityCredKey))) {
+	case SIWCEligibilityVerified:
+		return SIWCEligibilityVerified
+	case SIWCEligibilityIneligible:
+		return SIWCEligibilityIneligible
+	case SIWCEligibilityUnverified:
+		return SIWCEligibilityUnverified
+	default:
+		return SIWCEligibilityUnverified
+	}
+}
+
+// GetSIWCEligibilityError 返回最近一次 SIWC 验证/运行期 403 错误详情。
+func (a *Account) GetSIWCEligibilityError() string {
+	if a == nil || !a.HasOpenAISIWCCredentials() {
+		return ""
+	}
+	return strings.TrimSpace(a.GetCredential(siwcEligibilityErrorCredKey))
+}
+
+// GetSIWCCheckedAt 返回最近一次 SIWC 验证时间（RFC3339）。
+func (a *Account) GetSIWCCheckedAt() string {
+	if a == nil || !a.HasOpenAISIWCCredentials() {
+		return ""
+	}
+	return strings.TrimSpace(a.GetCredential(siwcCheckedAtCredKey))
+}
+
+// GetSIWCAgentName 返回该账号 SIWC 注册应用标识（默认 OpenClaw，与授权页 agent_name_hint 保持一致）。
+func (a *Account) GetSIWCAgentName() string {
+	if a != nil {
+		if name := strings.TrimSpace(a.GetCredential(siwcAgentNameCredKey)); name != "" {
+			return name
+		}
+	}
+	return openai.SIWCAgentNameHint
+}
 
 // OpenAIOAQuotaTokenCacheKey 返回双授权账号 OA 查额度专用缓存键（与 SIWC 推理缓存键完全隔离）。
 func OpenAIOAQuotaTokenCacheKey(account *Account) string {
@@ -326,6 +382,20 @@ func BuildSIWCDualCredentials(existing, incoming map[string]any, activate bool) 
 	if lr := credStr(incoming, "last_refresh"); lr != "" {
 		out[siwcLastRefreshCredKey] = lr
 	}
+	if an := credStr(incoming, siwcAgentNameCredKey); an != "" {
+		out[siwcAgentNameCredKey] = an
+	} else if credStr(out, siwcAgentNameCredKey) == "" {
+		out[siwcAgentNameCredKey] = openai.SIWCAgentNameHint
+	}
+
+	// 新绑定 SIWC 凭据默认置为待验证（若 incoming 显式携带 siwc_eligibility 则保留，如刷新路径）
+	if el := credStr(incoming, siwcEligibilityCredKey); el != "" {
+		out[siwcEligibilityCredKey] = el
+	} else {
+		out[siwcEligibilityCredKey] = SIWCEligibilityUnverified
+		delete(out, siwcEligibilityErrorCredKey)
+		delete(out, siwcCheckedAtCredKey)
+	}
 
 	// 仅在原账号缺失元数据时补全（避免覆盖 OA 已拿到的精准 plan_type / subscription_expires_at / chatgpt_account_id）
 	for _, metaKey := range []string{"email", "chatgpt_account_id", "chatgpt_user_id", "organization_id", "plan_type"} {
@@ -338,11 +408,15 @@ func BuildSIWCDualCredentials(existing, incoming map[string]any, activate bool) 
 
 	if activate {
 		out[openAIAuthModeCredentialKey] = OpenAIAuthModeSIWC
+	} else if credStr(out, openAIAuthModeCredentialKey) == OpenAIAuthModeSIWC && credStr(out, "access_token") != "" {
+		// 明确要求暂不启用且账号存在 OA 凭据时，保持 OA 为当前通道，等手动验证后再启用 SIWC
+		delete(out, openAIAuthModeCredentialKey)
 	}
 	return out
 }
 
-// BuildSIWCDualCredentialsFromTokenInfo 用于刷新场景把最新 SIWC TokenInfo 写入独立 siwc_* 键而不触碰 OA 键。
+// BuildSIWCDualCredentialsFromTokenInfo 用于刷新场景把最新 SIWC TokenInfo 写入独立 siwc_* 键而不触碰 OA 键，
+// 同时完整保留既有 SIWC 验证状态（verified/ineligible）与 agent_name。
 func BuildSIWCDualCredentialsFromTokenInfo(existing map[string]any, tokenInfo *OpenAITokenInfo) map[string]any {
 	if tokenInfo == nil {
 		return cloneCredentialsMap(existing)
@@ -354,6 +428,12 @@ func BuildSIWCDualCredentialsFromTokenInfo(existing map[string]any, tokenInfo *O
 		"client_id":     tokenInfo.ClientID,
 		"email":         tokenInfo.Email,
 		"plan_type":     tokenInfo.PlanType,
+	}
+	if el := credStr(existing, siwcEligibilityCredKey); el != "" {
+		incoming[siwcEligibilityCredKey] = el
+	}
+	if an := credStr(existing, siwcAgentNameCredKey); an != "" {
+		incoming[siwcAgentNameCredKey] = an
 	}
 	if tokenInfo.ExpiresAt > 0 {
 		incoming["expires_at"] = time.Unix(tokenInfo.ExpiresAt, 0).Format(time.RFC3339)
@@ -373,7 +453,8 @@ func BuildSIWCDualCredentialsFromTokenInfo(existing map[string]any, tokenInfo *O
 	if tokenInfo.EarliestRefreshAt > 0 {
 		incoming[siwcEarliestRefreshCredKey] = strconv.FormatInt(tokenInfo.EarliestRefreshAt, 10)
 	}
-	return BuildSIWCDualCredentials(existing, incoming, true)
+	keepActive := strings.EqualFold(credStr(existing, openAIAuthModeCredentialKey), OpenAIAuthModeSIWC)
+	return BuildSIWCDualCredentials(existing, incoming, keepActive)
 }
 
 // BuildOADualCredentials 将普通 Codex OA 凭据绑定/更新到账号顶层键；若账号已有 SIWC，先迁移/保留 siwc_* 且按需保持 SIWC 为推理通道。
@@ -517,4 +598,205 @@ func (s *OpenAIOAuthService) RefreshOACredentialsForDualAccount(ctx context.Cont
 	oaCreds := s.BuildAccountCredentials(tokenInfo)
 	merged := BuildOADualCredentials(account.Credentials, oaCreds, account.IsOpenAISIWC())
 	return merged, tokenInfo, nil
+}
+
+// ApplySIWCEligibilityResult 更新账号 SIWC 资格验证状态、错误信息与检查时间，不触碰任何令牌。
+func ApplySIWCEligibilityResult(existing map[string]any, eligibility, errMsg string, checkedAt time.Time) map[string]any {
+	out := cloneCredentialsMap(existing)
+	if eligibility != "" {
+		out[siwcEligibilityCredKey] = eligibility
+	}
+	if strings.TrimSpace(errMsg) != "" {
+		out[siwcEligibilityErrorCredKey] = strings.TrimSpace(errMsg)
+	} else {
+		delete(out, siwcEligibilityErrorCredKey)
+	}
+	if !checkedAt.IsZero() {
+		out[siwcCheckedAtCredKey] = checkedAt.UTC().Format(time.RFC3339)
+	}
+	return out
+}
+
+// SIWCVerifyResult 表示一次手动 SIWC 可用性/资格探测结果。
+type SIWCVerifyResult struct {
+	Verified    bool   `json:"verified"`
+	Eligibility string `json:"eligibility"`
+	StatusCode  int    `json:"status_code"`
+	Error       string `json:"error,omitempty"`
+	CheckedAt   string `json:"checked_at"`
+}
+
+func extractSIWCErrorSummary(statusCode int, body []byte) string {
+	var parsed struct {
+		Error struct {
+			Code          string `json:"code"`
+			Type          string `json:"type"`
+			Message       string `json:"message"`
+			UpstreamError struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"upstream_error"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &parsed) == nil {
+		code := strings.TrimSpace(parsed.Error.Code)
+		if code == "" {
+			code = strings.TrimSpace(parsed.Error.UpstreamError.Code)
+		}
+		msg := strings.TrimSpace(parsed.Error.Message)
+		if msg == "" {
+			msg = strings.TrimSpace(parsed.Error.UpstreamError.Message)
+		}
+		if code != "" && msg != "" {
+			return fmt.Sprintf("HTTP %d (%s): %s", statusCode, code, msg)
+		}
+		if code != "" {
+			return fmt.Sprintf("HTTP %d: %s", statusCode, code)
+		}
+		if msg != "" {
+			return fmt.Sprintf("HTTP %d: %s", statusCode, msg)
+		}
+	}
+	snippet := strings.TrimSpace(string(body))
+	if len(snippet) > 180 {
+		snippet = snippet[:180] + "..."
+	}
+	if snippet != "" {
+		return fmt.Sprintf("HTTP %d: %s", statusCode, snippet)
+	}
+	return fmt.Sprintf("HTTP %d", statusCode)
+}
+
+// VerifyOpenAISIWC 使用该账号已绑定的 SIWC 令牌向官方 https://api.openai.com/v1/responses
+// 发一次极轻量真实验证（即使当前处于 OA 通道/SIWC 尚未启用也绝不触碰 OA 凭据），
+// 并将 verified / ineligible(403) 状态持久化回账号。
+func (s *AccountTestService) VerifyOpenAISIWC(ctx context.Context, account *Account) (*SIWCVerifyResult, *Account, error) {
+	if s == nil || account == nil {
+		return nil, account, infraerrors.BadRequest("INVALID_ACCOUNT", "account is nil")
+	}
+	if !account.IsOpenAIOAuth() || !account.HasOpenAISIWCCredentials() {
+		return nil, account, infraerrors.BadRequest("SIWC_NOT_BOUND", "该账号尚未绑定 SIWC 授权")
+	}
+	siwcToken := account.GetSIWCAccessToken()
+	if siwcToken == "" {
+		return nil, account, infraerrors.BadRequest("SIWC_TOKEN_MISSING", "SIWC access_token 缺失，请先重新授权 SIWC")
+	}
+
+	probePayload := map[string]any{
+		"model":  "gpt-5.4",
+		"input":  []map[string]any{{"role": "user", "content": "Reply with ok."}},
+		"stream": true,
+		"store":  false,
+	}
+	rawBody, err := json.Marshal(probePayload)
+	if err != nil {
+		return nil, account, err
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodPost, openai.SIWCResponsesURL, bytes.NewReader(rawBody))
+	if err != nil {
+		return nil, account, err
+	}
+	req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
+	if _, err := prepareOpenAISIWCHTTPRequest(req, nil, account, rawBody, siwcToken); err != nil {
+		return nil, account, err
+	}
+
+	proxyURL := ""
+	if account.ProxyID != nil && account.Proxy != nil {
+		proxyURL = account.Proxy.URL()
+	}
+
+	now := time.Now().UTC()
+	resp, reqErr := s.doOpenAIAccountTestUpstream(req, proxyURL, account, false)
+	if reqErr != nil {
+		res := &SIWCVerifyResult{
+			Verified:    false,
+			Eligibility: account.GetSIWCEligibility(),
+			StatusCode:  0,
+			Error:       reqErr.Error(),
+			CheckedAt:   now.Format(time.RFC3339),
+		}
+		updated := s.persistSIWCEligibility(ctx, account, res.Eligibility, res.Error, now)
+		return res, updated, nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	// 2xx 即证明 SIWC 资格通过；无需读完整流，读少量字节确认非错误流后立即关闭释放。
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		_, _ = io.CopyN(io.Discard, resp.Body, 4096)
+		res := &SIWCVerifyResult{
+			Verified:    true,
+			Eligibility: SIWCEligibilityVerified,
+			StatusCode:  resp.StatusCode,
+			CheckedAt:   now.Format(time.RFC3339),
+		}
+		updated := s.persistSIWCEligibility(ctx, account, SIWCEligibilityVerified, "", now)
+		return res, updated, nil
+	}
+
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+	summary := extractSIWCErrorSummary(resp.StatusCode, respBody)
+	nextEligibility := account.GetSIWCEligibility()
+	if resp.StatusCode == http.StatusForbidden || isOpenAISIWCEligibilityRejectionBody(resp.StatusCode, respBody) {
+		nextEligibility = SIWCEligibilityIneligible
+	} else if nextEligibility == SIWCEligibilityVerified {
+		// 瞬时 429/5xx 不清除已验证状态，仅记录最近一次错误
+	} else {
+		nextEligibility = SIWCEligibilityUnverified
+	}
+	res := &SIWCVerifyResult{
+		Verified:    false,
+		Eligibility: nextEligibility,
+		StatusCode:  resp.StatusCode,
+		Error:       summary,
+		CheckedAt:   now.Format(time.RFC3339),
+	}
+	updated := s.persistSIWCEligibility(ctx, account, nextEligibility, summary, now)
+	return res, updated, nil
+}
+
+func (s *AccountTestService) persistSIWCEligibility(ctx context.Context, account *Account, eligibility, errMsg string, checkedAt time.Time) *Account {
+	if s == nil || s.accountRepo == nil || account == nil {
+		return account
+	}
+	bgCtx := context.WithoutCancel(ctx)
+	latest, err := s.accountRepo.GetByID(bgCtx, account.ID)
+	if err != nil || latest == nil {
+		return account
+	}
+	latest.Credentials = ApplySIWCEligibilityResult(latest.Credentials, eligibility, errMsg, checkedAt)
+	if err := s.accountRepo.Update(bgCtx, latest); err != nil {
+		slog.Warn("siwc_verify.persist_failed", "account_id", account.ID, "error", err)
+		return account
+	}
+	return latest
+}
+
+// recordSIWCIneligibleAsync 在运行期网关命中 403 subscription_sharing_user_not_eligible 时，
+// 异步给账号打上 SIWC 403 无资格标识，便于管理面板一眼识别。
+func (s *OpenAIGatewayService) recordSIWCIneligibleAsync(account *Account, statusCode int, body []byte) {
+	if s == nil || s.accountRepo == nil || account == nil {
+		return
+	}
+	if account.GetSIWCEligibility() == SIWCEligibilityIneligible {
+		return
+	}
+	accountID := account.ID
+	summary := extractSIWCErrorSummary(statusCode, body)
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		latest, err := s.accountRepo.GetByID(bgCtx, accountID)
+		if err != nil || latest == nil || !latest.HasOpenAISIWCCredentials() {
+			return
+		}
+		latest.Credentials = ApplySIWCEligibilityResult(latest.Credentials, SIWCEligibilityIneligible, summary, time.Now().UTC())
+		if err := s.accountRepo.Update(bgCtx, latest); err != nil {
+			slog.Warn("siwc_runtime_ineligible.persist_failed", "account_id", accountID, "error", err)
+		}
+	}()
 }

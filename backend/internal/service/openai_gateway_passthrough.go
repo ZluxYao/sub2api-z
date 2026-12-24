@@ -1073,8 +1073,9 @@ func (s *OpenAIGatewayService) handleFailoverErrorResponsePassthrough(
 	responseBody []byte,
 ) error {
 	body := s.redactAgentIdentitySensitiveBody(ctx, account, responseBody)
-	// sub2api-z: SIWC 终态资格拒绝不切号、不扣账号健康度
+	// sub2api-z: SIWC 终态资格拒绝不切号、不扣账号健康度，同时异步打 403 无资格标
 	if isOpenAISIWCEligibilityRejection(account, resp.StatusCode, body) {
+		s.recordSIWCIneligibleAsync(account, resp.StatusCode, body)
 		return writeOpenAISIWCEligibilityRejection(c, account, resp)
 	}
 
@@ -1128,8 +1129,9 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 ) error {
 	MarkResponseCommitted(c)
 	body := s.redactAgentIdentitySensitiveBody(ctx, account, responseBody)
-	// sub2api-z: SIWC 终态资格拒绝输出中性脱敏错误且不冷却账号
+	// sub2api-z: SIWC 终态资格拒绝输出中性脱敏错误且不冷却账号，同时异步打 403 无资格标
 	if isOpenAISIWCEligibilityRejection(account, resp.StatusCode, body) {
+		s.recordSIWCIneligibleAsync(account, resp.StatusCode, body)
 		return writeOpenAISIWCEligibilityRejection(c, account, resp)
 	}
 

@@ -4,6 +4,36 @@
 
 ---
 
+## 2026-12-24 · `v0.2.32-z.24`（SIWC 应用名默认改 `OpenClaw` + 授权后先手动验证再启用 + 403 无资格红标）
+
+- **需求**：用户反馈三点：① 授权页应用名显示 `Sub2API` 太显眼，询问主流 SIWC 应用名；② 403 无资格账号必须有清晰醒目的标识；③ 授权完 SIWC 不要立刻接管线上流量，应先手动验证通过后再手动启用。
+- **具体改动与涉及文件**：
+  1. **默认应用名改为 `OpenClaw`（授权名与出站 UA 自洽）**：
+     - [siwc_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/pkg/openai/siwc_z.go)：`SIWCAgentNameHint` 默认由 `"Sub2API"` 改为 `"OpenClaw"`（与 OpenAI 官方 SIWC Quickstart 示例及主流开源 Agent 一致）；
+     - [openai_siwc_dual_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_siwc_dual_z.go) 与 [openai_siwc_gateway_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_siwc_gateway_z.go)：账号保存 `siwc_agent_name`（默认 `OpenClaw`），出站 `User-Agent` 按账号 `GetSIWCAgentName()` 生成（`OpenClaw (<os>; <arch>)`）。
+  2. **授权后默认「待验证」+ 手动验证接口 + 403 永久打标与防误启用**：
+     - [openai_siwc_dual_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_siwc_dual_z.go)、[openai_siwc_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_siwc_z.go)、[account_siwc_dual_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/admin/account_siwc_dual_z.go)、[admin.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/server/routes/admin.go)：
+       - 新增状态字段 `siwc_eligibility`（`unverified` / `verified` / `ineligible`）、`siwc_eligibility_error`、`siwc_checked_at`；
+       - `bind_siwc` 在已有 OA 账号上默认 `activate=false`（保持 OA 正常服务，SIWC 处于「待验证」）；
+       - `set_mode(siwc)` 强制要求 `siwc_eligibility == "verified"`，未验证或 403 无资格时返回明确 400 中文提示；
+       - 新增 `POST /api/v1/admin/accounts/:id/siwc-verify`（`VerifySIWC` → `AccountTestService.VerifyOpenAISIWC`），支持在 OA 模式下按需调用 `RefreshSIWCAccountToken` 静默刷新 SIWC 令牌并拿 `siwc_access_token` 独立向 `https://api.openai.com/v1/responses` 发轻量探测（走绑定代理、绝不碰 OA），200 落库 `verified`，403 落库 `ineligible` 与错误摘要；
+     - [openai_gateway_forward.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_gateway_forward.go)、[openai_gateway_passthrough.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_gateway_passthrough.go)、[openai_gateway_chat_completions.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_gateway_chat_completions.go)、[openai_gateway_messages.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_gateway_messages.go)：运行期网关命中 403 `subscription_sharing_user_not_eligible` 时同步触发 `recordSIWCIneligibleAsync` 异步落库红标；
+     - [types.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/dto/types.go) 与 [mappers.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/dto/mappers.go)：`Account` 与 `AccountListItem` 透出 `siwc_eligibility`、`siwc_eligibility_error`、`siwc_checked_at`。
+  3. **自有「账号管理」面板（`/account-monitor/`）与 Vue 后台同步**：
+     - [standalone.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/standalone.js)、[index.html](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/index.html)、[app.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/app.js)、[styles.css](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/styles.css)：主表区分展示 `SIWC 403无资格`（红标）、`SIWC 待验证`（琥珀标）、`SIWC 已验证`（青绿标）与 `SIWC`+`OA额度`；单账号双授权卡片新增验证状态说明条与「验证 SIWC」按钮，未验证/403 时禁用「开启 SIWC」开关并提示先验证通过；
+     - [index.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/types/index.ts)、[accounts.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/api/admin/accounts.ts)、[ReAuthAccountModal.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/components/admin/account/ReAuthAccountModal.vue)：新增 `verifySIWC` API 与字段类型，Vue 重授权绑定 SIWC 同步改为默认不自动启用。
+  4. **测试与版本**：[openai_siwc_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_siwc_z_test.go) 更新 UA 断言为 `OpenClaw (` 并新增 `TestOpenAISIWCEligibilityLifecycleAndStandbyBind`；更新 [VERSION](file:///Users/zlux/subPlugin/sub2api-z/backend/cmd/server/VERSION) 为 `0.2.32-z.24`。
+- **验证方法与结果**（本机自动化校验与构建）：
+  - `node --check`（`standalone.js` / `add-account.js` / `app.js` / `suppliers.js`）：**全部通过**；
+  - `pnpm run build`（含 `check:i18n` 3/3 + `vue-tsc -b` + `vite build`）：**通过（`29.20s`）**；
+  - `go test -v -race -tags=unit -count=1 ./internal/pkg/openai -run "SIWC"`：**3/3 通过（`4.676s`）**；
+  - `go test -v -race -tags=unit -count=1 ./internal/service -run "TestSIWC|TestOpenAIDualAuth|TestOpenAISIWC|TestMergePreservingSensitive|TestIsSensitiveCredentialKey"`：**14/14 通过（`3.664s`）**；
+  - `go test -tags=unit ./internal/handler/dto ./internal/builtinmonitor/...`、`go test -tags=unit ./cmd/server -run TestProvide`、`go vet ./...` 与 `go build -tags embed -o /dev/null ./cmd/server`：**全部通过**；
+  - **未验证项（如实说明）**：尚未在真实浏览器核验 `/account-monitor/` 双授权验证卡片宽窄屏排版，也尚未在线上用真实账号实测 `OpenClaw` 首次授权与 200/403 手动验证流程。
+- **交付状态**：`main-z` 已提交 `0.2.32-z.24` 并打 annotated tag `v0.2.32-z.24` 推送至 `origin` 触发 GitHub Actions 发版。
+
+---
+
 ## 2026-12-24 · `v0.2.32-z.23`（同账号双授权「OA 仅查额度 + SIWC 专职打请求」+ 自有「账号管理」面板补齐 SIWC + 更名为「账号管理」）
 
 - **需求**：

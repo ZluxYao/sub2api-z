@@ -526,8 +526,9 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		if !errBodyRead {
 			respBody, upstreamMsg, completeErrorBody = s.readOpenAIUpstreamErrorWithCompleteness(resp)
 		}
-		// sub2api-z: SIWC 终态资格拒绝不切号、不扣账号健康度
+		// sub2api-z: SIWC 终态资格拒绝不切号、不扣账号健康度，同时异步打 403 无资格标
 		if isOpenAISIWCEligibilityRejection(account, resp.StatusCode, respBody) {
+			s.recordSIWCIneligibleAsync(account, resp.StatusCode, respBody)
 			return nil, writeOpenAISIWCEligibilityRejection(c, account, resp)
 		}
 		if !agentIdentityTaskRecoveryWasTried(ctx) && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {
