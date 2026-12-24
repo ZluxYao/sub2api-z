@@ -77,6 +77,32 @@ func normalizeOpenAISIWCBody(body []byte, websocket bool) ([]byte, error) {
 	return json.Marshal(payload)
 }
 
+func normalizeSIWCLocalTool(tool map[string]any) {
+	if tool == nil {
+		return
+	}
+	// 兼容 Chat Completions 嵌套写法：{"type":"function","function":{"name":...,"description":...}}
+	if nested, ok := tool["function"].(map[string]any); ok && tool["type"] == "function" {
+		for _, k := range []string{"name", "description", "parameters", "strict"} {
+			if _, exists := tool[k]; !exists {
+				if v, ok := nested[k]; ok {
+					tool[k] = v
+				}
+			}
+		}
+		delete(tool, "function")
+	}
+	desc, _ := tool["description"].(string)
+	if strings.TrimSpace(desc) == "" {
+		name, _ := tool["name"].(string)
+		if strings.TrimSpace(name) != "" {
+			tool["description"] = strings.TrimSpace(name)
+		} else {
+			tool["description"] = "Function tool"
+		}
+	}
+}
+
 func normalizeOpenAISIWCMap(payload map[string]any, websocket bool) error {
 	for _, key := range siwcUnsupportedCommonFields {
 		delete(payload, key)
@@ -147,8 +173,7 @@ func normalizeOpenAISIWCMap(payload map[string]any, websocket bool) error {
 		if !ok {
 			return infraerrors.BadRequest("OPENAI_SIWC_INVALID_REQUEST", "Invalid SIWC tools declaration")
 		}
-		var local []any
-		grouped := make([]any, 0, len(tools))
+		normalizedTools := make([]any, 0, len(tools))
 		for _, raw := range tools {
 			tool, ok := raw.(map[string]any)
 			if !ok {
@@ -156,7 +181,9 @@ func normalizeOpenAISIWCMap(payload map[string]any, websocket bool) error {
 			}
 			switch tool["type"] {
 			case "function", "custom":
-				local = append(local, tool)
+				// 保持客户端原样扁平工具声明，不再强行包裹无 description 的合成 namespace:functions
+				normalizeSIWCLocalTool(tool)
+				normalizedTools = append(normalizedTools, tool)
 			case "namespace":
 				children, _ := tool["tools"].([]any)
 				for _, child := range children {
@@ -164,33 +191,25 @@ func normalizeOpenAISIWCMap(payload map[string]any, websocket bool) error {
 					if !ok || (entry["type"] != "function" && entry["type"] != "custom") {
 						return infraerrors.BadRequest("OPENAI_SIWC_UNSUPPORTED_TOOL", "SIWC namespaces support function/custom tools only")
 					}
+					normalizeSIWCLocalTool(entry)
 				}
-				grouped = append(grouped, tool)
-			case "web_search", "web_search_preview":
-				grouped = append(grouped, tool)
+				desc, _ := tool["description"].(string)
+				if strings.TrimSpace(desc) == "" {
+					nsName, _ := tool["name"].(string)
+					if strings.TrimSpace(nsName) != "" {
+						tool["description"] = "Tools in " + strings.TrimSpace(nsName) + " namespace"
+					} else {
+						tool["description"] = "Function tools"
+					}
+				}
+				normalizedTools = append(normalizedTools, tool)
+			case "web_search", "web_search_preview", "web_search_preview_2025_03_11", "tool_search":
+				normalizedTools = append(normalizedTools, tool)
 			default:
 				return infraerrors.BadRequest("OPENAI_SIWC_UNSUPPORTED_TOOL", "SIWC does not support this hosted tool; select Codex or use function/custom tools")
 			}
 		}
-		if len(local) > 0 {
-			merged := false
-			for _, raw := range grouped {
-				if ns, ok := raw.(map[string]any); ok && ns["type"] == "namespace" && ns["name"] == "functions" {
-					children, _ := ns["tools"].([]any)
-					ns["tools"] = append(children, local...)
-					merged = true
-					break
-				}
-			}
-			if !merged {
-				grouped = append(grouped, map[string]any{
-					"type":  "namespace",
-					"name":  "functions",
-					"tools": local,
-				})
-			}
-		}
-		payload["tools"] = grouped
+		payload["tools"] = normalizedTools
 	}
 
 	return nil

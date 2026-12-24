@@ -9,10 +9,10 @@
 
 ## 1. 当前快照
 
-- **所在分支**：`main-z`（当前版本 `v0.2.32-z.26`，已提交推送发版）
+- **所在分支**：`main-z`（当前版本 `v0.2.32-z.27`，已提交推送发版）
 - **官方基线**：`v0.2.32`（commit `998890b2d`）
 - **远端配置**：`origin` 已绑定 `https://github.com/ZluxYao/sub2api-z.git`；`upstream` 已绑定 `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推）
-- **当前阶段**：已发版 `v0.2.32-z.26`（彻底移除 `VerifyOpenAISIWC` 中写死的过期模型 `gpt-5.4`，改为先经 SIWC `GET /v1/models` 动态发现真实可用模型并支持 400 自动回落下一候选模型，同时直连 `httpUpstream` 绕过 Codex 插件/OA 通道）
+- **当前阶段**：已发版 `v0.2.32-z.27`（修复 SIWC 网关转发工具请求报 `Missing required parameter: 'tools[i].description'`：取消强行包裹无 `description` 的合成 `namespace:functions`，原样保留扁平 `function`/`custom` 工具并为缺失 `description` 的 `namespace`/`function`/`custom` 工具自动补齐描述）
 
 ---
 
@@ -52,6 +52,8 @@
 - [x] **2026-12-24 · `v0.2.32-z.25`（热修「验证 SIWC」路由 + 主页行内一键「验证SIWC / 启用SIWC」）**：① 在 `backend/internal/builtinmonitor/ui/assets/standalone.js` 顶层分发白名单补齐 `"account.siwc-verify"`；② 在主表「平台 / 类型」列为已绑定 SIWC 账号直接提供行内 **`验证SIWC`** / **`重验`** / **`启用SIWC`** 按钮（按账号独立并发执行、不锁整页）。
 
 - [x] **2026-12-24 · `v0.2.32-z.26`（修复「验证 SIWC」硬编码 `gpt-5.4` 报 400 `model_not_found`）**：① `VerifyOpenAISIWC` 改为先拿 `siwc_access_token` 调 `GET https://api.openai.com/v1/models` 动态发现该账号当前可用模型（过滤生图/语音等非 Responses 模型，辅以账号支持模型/映射及 `gpt-6.3-astra`/`gpt-6.2-sol`/`gpt-6.1-sol` 兜底），遇到 400 `model_not_found` 自动顺延试下一候选（最多 3 个）；② 改直连 `httpUpstream.Do` 绕过 `doOpenAIAccountTestUpstream` 的 Codex OAuth 插件拦截；③ 返回并展示实际验证通过的模型名；新增内存 HTTP 桩竞态单测 `TestVerifyOpenAISIWC_ModelDiscoveryFallbackAnd403`。
+
+- [x] **2026-12-25 · `v0.2.32-z.27`（修复 SIWC 工具调用报 `Missing required parameter: 'tools[i].description'`）**：① 取消 [openai_siwc_gateway_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_siwc_gateway_z.go) 中从 `ranxi2001` 继承的「强行包裹 `namespace:functions`（且漏填必填 `description`）」逻辑，原样保留扁平 `function`/`custom` 工具声明（对齐 `open-webui-chatgpt-siwc` 与 `sub2api-no2api`）；② 新增 `normalizeSIWCLocalTool` 自动拍平嵌套 Chat Completions `function` 字段，并为缺失 `description` 的 `namespace` / `function` / `custom` 工具补齐非空描述；放行 `web_search_preview_2025_03_11` 与 `tool_search`。
 
 ---
 

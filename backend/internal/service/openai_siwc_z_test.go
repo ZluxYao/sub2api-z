@@ -211,12 +211,13 @@ func TestSIWCBodyNormalizationHTTPAndWS(t *testing.T) {
 		],
 		"tools": [
 			{"type":"function","name":"get_weather"},
+			{"type":"namespace","name":"crm","tools":[{"type":"function","name":"lookup"}]},
 			{"type":"web_search"}
 		]
 	}`)
 
 	// HTTP: strips previous_response_id + unsupported fields, forces stream=true & store=false,
-	// turns system->developer, hoists reasoning effort, groups function tool into namespace.
+	// turns system->developer, hoists reasoning effort, keeps flat function tools intact and backfills missing descriptions.
 	httpBody, err := normalizeOpenAISIWCBody(raw, false)
 	require.NoError(t, err)
 	require.True(t, gjson.GetBytes(httpBody, "stream").Bool())
@@ -230,9 +231,14 @@ func TestSIWCBodyNormalizationHTTPAndWS(t *testing.T) {
 	require.Equal(t, "xhigh", gjson.GetBytes(httpBody, "reasoning.effort").String())
 	require.Equal(t, 2, len(gjson.GetBytes(httpBody, "input").Array()))
 	require.Equal(t, "developer", gjson.GetBytes(httpBody, "input.0.role").String())
-	require.Equal(t, "web_search", gjson.GetBytes(httpBody, "tools.0.type").String())
+	require.Equal(t, "function", gjson.GetBytes(httpBody, "tools.0.type").String())
+	require.Equal(t, "get_weather", gjson.GetBytes(httpBody, "tools.0.name").String())
+	require.Equal(t, "get_weather", gjson.GetBytes(httpBody, "tools.0.description").String())
 	require.Equal(t, "namespace", gjson.GetBytes(httpBody, "tools.1.type").String())
-	require.Equal(t, "functions", gjson.GetBytes(httpBody, "tools.1.name").String())
+	require.Equal(t, "crm", gjson.GetBytes(httpBody, "tools.1.name").String())
+	require.NotEmpty(t, gjson.GetBytes(httpBody, "tools.1.description").String())
+	require.Equal(t, "lookup", gjson.GetBytes(httpBody, "tools.1.tools.0.description").String())
+	require.Equal(t, "web_search", gjson.GetBytes(httpBody, "tools.2.type").String())
 
 	// WS: preserves previous_response_id for Prompt Cache, removes stream/stream_id, sets store=false.
 	wsBody, err := normalizeOpenAISIWCBody(raw, true)

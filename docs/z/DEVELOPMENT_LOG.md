@@ -4,6 +4,22 @@
 
 ---
 
+## 2026-12-25 · `v0.2.32-z.27`（修复 SIWC 转发带工具请求报 `Missing required parameter: 'tools[4].description'`）
+
+- **问题**：真实流量经 SIWC 通道发送带工具请求时，OpenAI 返回 `[ObjectParam] [tools[4].description] [missing_required_parameter] Missing required parameter: 'tools[4].description'.`。
+- **根因与修复**：
+  - [openai_siwc_gateway_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_siwc_gateway_z.go)：前期从 `sub2api-ranxi2001` 移植的工具归组逻辑把 `function`/`custom` 工具强行包进了 `{"type":"namespace","name":"functions","tools":local}`，而 OpenAI Responses API 对 `type="namespace"` 严格要求必填 `description` 字段，同时强行改写 namespace 也会破坏扁平工具匹配（`open-webui-chatgpt-siwc` 与 `sub2api-no2api` 均不包裹）。现改为：
+    1. 原样保留扁平 `function` / `custom` 工具声明与顺序，不再合成 `namespace:functions`；
+    2. 新增 `normalizeSIWCLocalTool` 拍平偶发 Chat Completions 嵌套 `function` 对象，并为缺失/空白 `description` 的 `function` / `custom` 与 `namespace` 工具自动补齐非空描述；
+    3. 一并放行 `web_search_preview_2025_03_11` 与 `tool_search`。
+  - [openai_siwc_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_siwc_z_test.go) 与 [VERSION](file:///Users/zlux/subPlugin/sub2api-z/backend/cmd/server/VERSION)：更新 `TestSIWCBodyNormalizationHTTPAndWS` 覆盖扁平工具保序与缺失 `description` 自动补齐；版本递增为 `0.2.32-z.27`。
+- **验证方法与结果**：
+  - `go test -v -race -tags=unit -count=1 ./internal/service -run "TestSIWC|TestOpenAIDualAuth|TestOpenAISIWC|TestVerifyOpenAISIWC"`、`go vet ./internal/service` 与 `go build -tags embed -o /dev/null ./cmd/server`：**全部通过**；
+  - **未验证项**：待推送升级后在真实 SIWC 带工具流量下验证不再报 `tools[i].description` 缺失。
+- **交付状态**：`main-z` 已提交 `0.2.32-z.27` 并打 annotated tag `v0.2.32-z.27` 推送至 `origin` 触发 GitHub Actions 发版。
+
+---
+
 ## 2026-12-24 · `v0.2.32-z.26`（修复「验证 SIWC」硬编码 `gpt-5.4` 报 400 `model_not_found` + 改为 `GET /v1/models` 动态发现模型）
 
 - **问题**：用户在 `v0.2.32-z.25` 点击「验证 SIWC」时，后端因写死 `model: "gpt-5.4"` 被 OpenAI 拒绝并返回 `HTTP 400 (model_not_found): The 'gpt-5.4' model is not supported when using Codex with a ChatGPT account.`；同时发现备用态下调用 `doOpenAIAccountTestUpstream` 存在经过 Codex OAuth 插件拦截的隐患。
