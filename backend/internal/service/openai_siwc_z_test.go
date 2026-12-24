@@ -1,0 +1,342 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+)
+
+type stubSIWCOAuthClient struct {
+	exchangeCalls int
+	refreshCalls  int
+	exchangeToken *openai.TokenResponse
+	exchangeID    *openai.SIWCIdentity
+	refreshToken  *openai.TokenResponse
+	refreshID     *openai.SIWCIdentity
+	lastClientID  string
+	lastNonce     string
+}
+
+func (s *stubSIWCOAuthClient) ExchangeCode(ctx context.Context, code, codeVerifier, redirectURI, proxyURL, clientID string) (*openai.TokenResponse, error) {
+	return nil, nil
+}
+func (s *stubSIWCOAuthClient) RefreshToken(ctx context.Context, refreshToken, proxyURL string) (*openai.TokenResponse, error) {
+	return nil, nil
+}
+func (s *stubSIWCOAuthClient) RefreshTokenWithClientID(ctx context.Context, refreshToken, proxyURL, clientID string) (*openai.TokenResponse, error) {
+	return nil, nil
+}
+func (s *stubSIWCOAuthClient) ExchangeSIWCCode(ctx context.Context, code, codeVerifier, redirectURI, proxyURL, clientID, expectedNonce string) (*openai.TokenResponse, *openai.SIWCIdentity, error) {
+	s.exchangeCalls++
+	s.lastClientID = clientID
+	s.lastNonce = expectedNonce
+	return s.exchangeToken, s.exchangeID, nil
+}
+func (s *stubSIWCOAuthClient) RefreshSIWCToken(ctx context.Context, refreshToken, proxyURL, clientID string) (*openai.TokenResponse, *openai.SIWCIdentity, error) {
+	s.refreshCalls++
+	s.lastClientID = clientID
+	return s.refreshToken, s.refreshID, nil
+}
+
+func newTestSIWCAccount() *Account {
+	return &Account{
+		ID:          7001,
+		Name:        "siwc-test-account",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Concurrency: 2,
+		Credentials: map[string]any{
+			"auth_mode":     OpenAIAuthModeSIWC,
+			"access_token":  "siwc-at-token",
+			"refresh_token": "siwc-rt-token",
+			"client_id":     "oaiapp_issued_7001",
+			"device_id":     "11111111-2222-4333-8444-555555555555",
+			"scope":         openai.SIWCScope,
+			"siwc_subject":  "sub-7001",
+			"email":         "siwc@example.com",
+			"expires_at":    time.Now().Add(30 * time.Minute).Format(time.RFC3339),
+		},
+	}
+}
+
+func TestSIWCAccountPredicatesIsolateFromCodexProtocol(t *testing.T) {
+	siwcAcc := newTestSIWCAccount()
+	require.True(t, siwcAcc.IsOpenAISIWC())
+	require.True(t, siwcAcc.IsOpenAIOAuth())
+	require.True(t, siwcAcc.IsOpenAIOAuthLike())
+	require.False(t, siwcAcc.UsesOpenAICodexProtocol())
+	require.False(t, isCodexOAuthAccount(siwcAcc))
+	require.False(t, codexBusinessHTTPAccount(siwcAcc))
+
+	codexAcc := &Account{
+		ID:       7002,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+		Credentials: map[string]any{
+			"access_token": "codex-at",
+		},
+	}
+	require.False(t, codexAcc.IsOpenAISIWC())
+	require.True(t, codexAcc.UsesOpenAICodexProtocol())
+	require.True(t, isCodexOAuthAccount(codexAcc))
+}
+
+func TestSIWCOAuthFlow_AtomicConsumeAndRefreshDeferAndSubjectPinning(t *testing.T) {
+	stub := &stubSIWCOAuthClient{
+		exchangeToken: &openai.TokenResponse{
+			AccessToken:       "siwc-at-1",
+			RefreshToken:      "siwc-rt-1",
+			IDToken:           "signed-id-token",
+			TokenType:         "Bearer",
+			ExpiresIn:         3600,
+			Scope:             openai.SIWCScope,
+			EarliestRefreshAt: time.Now().Add(20 * time.Minute).Unix(),
+		},
+		exchangeID: &openai.SIWCIdentity{
+			Email: "siwc@example.com",
+		},
+	}
+	stub.exchangeID.Subject = "sub-7001"
+
+	svc := NewOpenAIOAuthService(nil, stub)
+	defer svc.Stop()
+
+	authRes, err := svc.GenerateAuthURLWithFlow(context.Background(), nil, "", PlatformOpenAI, OpenAIAuthFlowSIWC, nil)
+	require.NoError(t, err)
+	parsedURL, err := url.Parse(authRes.AuthURL)
+	require.NoError(t, err)
+	state := parsedURL.Query().Get("state")
+	require.NotEmpty(t, state)
+	require.Equal(t, openai.SIWCDynamicClientID, parsedURL.Query().Get("client_id"))
+
+	// Bare code without issued client_id must be rejected without consuming session
+	_, err = svc.ExchangeCode(context.Background(), &OpenAIExchangeCodeInput{
+		SessionID: authRes.SessionID,
+		Code:      "bare-code-only",
+		State:     state,
+	})
+	require.Error(t, err)
+
+	// Full callback URL succeeds
+	callbackURL := "http://127.0.0.1:1455/auth/callback?code=auth-code-ok&state=" + state + "&client_id=oaiapp_issued_7001"
+	tokenInfo, err := svc.ExchangeCode(context.Background(), &OpenAIExchangeCodeInput{
+		SessionID: authRes.SessionID,
+		Code:      callbackURL,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, stub.exchangeCalls)
+	require.Equal(t, "oaiapp_issued_7001", stub.lastClientID)
+	require.Equal(t, OpenAIAuthModeSIWC, tokenInfo.AuthMode)
+	require.Equal(t, "sub-7001", tokenInfo.SIWCSubject)
+	require.Greater(t, tokenInfo.EarliestRefreshAt, int64(0))
+
+	// Replay must fail (session atomically consumed before exchange)
+	_, err = svc.ExchangeCode(context.Background(), &OpenAIExchangeCodeInput{
+		SessionID: authRes.SessionID,
+		Code:      callbackURL,
+	})
+	require.Error(t, err)
+
+	// BuildAccountCredentials persists all SIWC metadata
+	creds := svc.BuildAccountCredentials(tokenInfo)
+	require.Equal(t, OpenAIAuthModeSIWC, creds["auth_mode"])
+	require.Equal(t, "oaiapp_issued_7001", creds["client_id"])
+	require.Equal(t, "sub-7001", creds["siwc_subject"])
+	require.NotEmpty(t, creds["device_id"])
+	require.NotEmpty(t, creds["earliest_refresh_at"])
+
+	// Refresh deferred when earliest_refresh_at is in the future and AT is unexpired
+	acc := newTestSIWCAccount()
+	acc.Credentials["earliest_refresh_at"] = strconv.FormatInt(time.Now().Add(15*time.Minute).Unix(), 10)
+	refresher := NewOpenAITokenRefresher(svc, nil)
+	require.False(t, refresher.NeedsRefresh(acc, 60*time.Minute))
+
+	deferredInfo, err := svc.RefreshAccountToken(context.Background(), acc)
+	require.NoError(t, err)
+	require.Equal(t, 0, stub.refreshCalls)
+	require.Equal(t, "siwc-at-token", deferredInfo.AccessToken)
+
+	// Once earliest_refresh_at passed, refresh runs and pins subject
+	acc.Credentials["earliest_refresh_at"] = strconv.FormatInt(time.Now().Add(-1*time.Minute).Unix(), 10)
+	stub.refreshToken = &openai.TokenResponse{
+		AccessToken:  "siwc-at-2",
+		RefreshToken: "siwc-rt-2",
+		IDToken:      "new-id-token",
+		ExpiresIn:    3600,
+		Scope:        openai.SIWCScope,
+	}
+	stub.refreshID = &openai.SIWCIdentity{Email: "siwc@example.com"}
+	stub.refreshID.Subject = "different-subject"
+	_, err = svc.RefreshAccountToken(context.Background(), acc)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "does not match")
+
+	stub.refreshID.Subject = "sub-7001"
+	refreshedInfo, err := svc.RefreshAccountToken(context.Background(), acc)
+	require.NoError(t, err)
+	require.Equal(t, "siwc-at-2", refreshedInfo.AccessToken)
+	require.Equal(t, "siwc-rt-2", refreshedInfo.RefreshToken)
+}
+
+func TestSIWCBodyNormalizationHTTPAndWS(t *testing.T) {
+	raw := []byte(`{
+		"model": "gpt-5.4",
+		"stream": false,
+		"store": true,
+		"temperature": 0.7,
+		"top_p": 0.9,
+		"max_output_tokens": 1024,
+		"previous_response_id": "resp_prev_1",
+		"metadata": {"k":"v"},
+		"user": "u-1",
+		"stream_id": "s-1",
+		"reasoning_effort": "high",
+		"instructions": "   ",
+		"input": [
+			{"type":"message","role":"system","content":"sys"},
+			{"type":"configuration_update","reasoning":{"effort":"xhigh"}},
+			{"type":"message","role":"user","content":"hello"}
+		],
+		"tools": [
+			{"type":"function","name":"get_weather"},
+			{"type":"web_search"}
+		]
+	}`)
+
+	// HTTP: strips previous_response_id + unsupported fields, forces stream=true & store=false,
+	// turns system->developer, hoists reasoning effort, groups function tool into namespace.
+	httpBody, err := normalizeOpenAISIWCBody(raw, false)
+	require.NoError(t, err)
+	require.True(t, gjson.GetBytes(httpBody, "stream").Bool())
+	require.False(t, gjson.GetBytes(httpBody, "store").Bool())
+	require.False(t, gjson.GetBytes(httpBody, "previous_response_id").Exists())
+	require.False(t, gjson.GetBytes(httpBody, "temperature").Exists())
+	require.False(t, gjson.GetBytes(httpBody, "top_p").Exists())
+	require.False(t, gjson.GetBytes(httpBody, "max_output_tokens").Exists())
+	require.False(t, gjson.GetBytes(httpBody, "metadata").Exists())
+	require.False(t, gjson.GetBytes(httpBody, "instructions").Exists())
+	require.Equal(t, "xhigh", gjson.GetBytes(httpBody, "reasoning.effort").String())
+	require.Equal(t, 2, len(gjson.GetBytes(httpBody, "input").Array()))
+	require.Equal(t, "developer", gjson.GetBytes(httpBody, "input.0.role").String())
+	require.Equal(t, "web_search", gjson.GetBytes(httpBody, "tools.0.type").String())
+	require.Equal(t, "namespace", gjson.GetBytes(httpBody, "tools.1.type").String())
+	require.Equal(t, "functions", gjson.GetBytes(httpBody, "tools.1.name").String())
+
+	// WS: preserves previous_response_id for Prompt Cache, removes stream/stream_id, sets store=false.
+	wsBody, err := normalizeOpenAISIWCBody(raw, true)
+	require.NoError(t, err)
+	require.Equal(t, "resp_prev_1", gjson.GetBytes(wsBody, "previous_response_id").String())
+	require.False(t, gjson.GetBytes(wsBody, "stream").Exists())
+	require.False(t, gjson.GetBytes(wsBody, "stream_id").Exists())
+	require.False(t, gjson.GetBytes(wsBody, "store").Bool())
+
+	// Unsupported hosted tool is rejected locally
+	badTool := []byte(`{"model":"gpt-5.4","input":"hi","tools":[{"type":"code_interpreter"}]}`)
+	_, err = normalizeOpenAISIWCBody(badTool, false)
+	require.Error(t, err)
+}
+
+func TestSIWCGatewayHTTPAndWSBoundariesAndEligibility(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	acc := newTestSIWCAccount()
+	gw := &OpenAIGatewayService{}
+
+	// HTTP request routing + strict whitelist headers
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader([]byte(`{"model":"gpt-5.4","input":"hi"}`)))
+	c.Request.Header.Set("ChatGPT-Account-Id", "leak-acct")
+	c.Request.Header.Set("Originator", "codex_cli_rs")
+	c.Request.Header.Set("Cookie", "secret=1")
+	c.Request.Header.Set("X-Codex-Turn-State", "leak-state")
+	c.Request.Header.Set("Session-Id", "sess-123")
+
+	req, err := gw.buildUpstreamRequest(context.Background(), c, acc, []byte(`{"model":"gpt-5.4","input":"hi","temperature":0.5}`), "siwc-at-token", true, "pk", true)
+	require.NoError(t, err)
+	require.Equal(t, openai.SIWCResponsesURL, req.URL.String())
+	require.Empty(t, req.Host)
+	require.Equal(t, "Bearer siwc-at-token", req.Header.Get("Authorization"))
+	require.Equal(t, "text/event-stream", req.Header.Get("Accept"))
+	require.Contains(t, req.Header.Get("User-Agent"), "Sub2API (")
+	require.NotEmpty(t, req.Header.Get("X-Client-Request-Id"))
+	require.NotEmpty(t, req.Header.Get("session_id"))
+	require.Empty(t, req.Header.Get("ChatGPT-Account-Id"))
+	require.Empty(t, req.Header.Get("Originator"))
+	require.Empty(t, req.Header.Get("Cookie"))
+	require.Empty(t, req.Header.Get("X-Codex-Turn-State"))
+	require.Empty(t, req.Header.Get("OpenAI-Beta"))
+
+	// Compact subpath is rejected for SIWC
+	cCompact, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cCompact.Request = httptest.NewRequest(http.MethodPost, "/v1/responses/compact", nil)
+	_, err = gw.buildUpstreamRequest(context.Background(), cCompact, acc, []byte(`{"model":"gpt-5.4","input":"hi"}`), "siwc-at-token", false, "", false)
+	require.Error(t, err)
+
+	// WS URL + whitelist headers + store disabled + internal event filtering
+	wsURL, err := gw.buildOpenAIResponsesWSURL(acc)
+	require.NoError(t, err)
+	require.Equal(t, "wss://api.openai.com/v1/responses", wsURL)
+	require.True(t, gw.isOpenAIWSStoreDisabledInRequest(map[string]any{"store": true}, acc))
+
+	wsHeaders, _, err := gw.buildOpenAIWSHeaders(context.Background(), c, acc, "siwc-at-token", OpenAIWSProtocolDecision{}, true, "ts", "tm", "pk", "gpt-5.4", "")
+	require.NoError(t, err)
+	require.Equal(t, "Bearer siwc-at-token", wsHeaders.Get("Authorization"))
+	require.Empty(t, wsHeaders.Get("Originator"))
+	require.Empty(t, wsHeaders.Get("ChatGPT-Account-Id"))
+	require.Empty(t, wsHeaders.Get("OpenAI-Beta"))
+
+	wsPayload := gw.buildOpenAIWSCreatePayload(map[string]any{
+		"model":                "gpt-5.4",
+		"stream":               true,
+		"stream_id":            "bad",
+		"background":           true,
+		"previous_response_id": "resp_1",
+		"input":                "hi",
+	}, acc)
+	require.Equal(t, "response.create", wsPayload["type"])
+	require.Equal(t, "resp_1", wsPayload["previous_response_id"])
+	require.Equal(t, false, wsPayload["store"])
+	_, hasStream := wsPayload["stream"]
+	_, hasStreamID := wsPayload["stream_id"]
+	require.False(t, hasStream)
+	require.False(t, hasStreamID)
+
+	require.True(t, isOpenAISIWCInternalWSEvent("response.metadata"))
+	require.True(t, isOpenAISIWCInternalWSEvent("codex.response.metadata"))
+	require.True(t, isOpenAISIWCInternalWSEvent("responsesapi.websocket_timing"))
+	require.False(t, isOpenAISIWCInternalWSEvent("response.output_text.delta"))
+
+	// Recover empty WS response.output from response.output_item.done
+	doneItems := newResponsesStreamOutputItems()
+	doneItems.Observe([]byte(`{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}}`))
+	recovered := recoverEmptyWSResponseOutput([]byte(`{"id":"resp_1","status":"completed","output":[]}`), doneItems)
+	require.Equal(t, "msg_1", gjson.GetBytes(recovered, "output.0.id").String())
+
+	// Terminal eligibility 403 detection
+	require.True(t, isOpenAISIWCEligibilityRejection(acc, http.StatusForbidden, []byte(`{"error":{"code":"subscription_sharing_user_not_eligible","message":"private"}}`)))
+	require.True(t, isOpenAISIWCEligibilityRejection(acc, http.StatusBadGateway, []byte(`{"error":{"upstream_error":{"code":"subscription_sharing_user_not_eligible"}}}`)))
+	require.True(t, isOpenAISIWCEligibilityRejection(acc, http.StatusForbidden, []byte(`{"error":{"message":"User is not eligible for subscription sharing."}}`)))
+	require.False(t, isOpenAISIWCEligibilityRejection(acc, http.StatusForbidden, []byte(`<html>Cloudflare</html>`)))
+	require.False(t, isOpenAISIWCEligibilityRejection(acc, http.StatusBadRequest, []byte(`{"error":{"code":"subscription_sharing_user_not_eligible"}}`)))
+
+	rec := httptest.NewRecorder()
+	cErr, _ := gin.CreateTestContext(rec)
+	cErr.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	err = writeOpenAISIWCEligibilityRejection(cErr, acc, &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{"X-Request-Id": {"req-1"}}})
+	require.ErrorContains(t, err, siwcNotEligibleCode)
+	require.Equal(t, http.StatusBadGateway, rec.Code)
+	var bodyObj map[string]map[string]string
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &bodyObj))
+	require.Equal(t, siwcNotEligibleCode, bodyObj["error"]["code"])
+}

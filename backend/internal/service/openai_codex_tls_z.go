@@ -11,7 +11,7 @@ import (
 // sub2api-z: Codex 底层 TLS / HTTP 传输指纹选择辅助方法（独立文件，保持官方文件最小侵入）
 
 func isCodexOAuthAccount(account *Account) bool {
-	return account != nil && (account.Platform == PlatformOpenAI || account.Platform == "") && account.Type == AccountTypeOAuth
+	return account != nil && !account.IsOpenAISIWC() && (account.Platform == PlatformOpenAI || account.Platform == "") && account.Type == AccountTypeOAuth
 }
 
 func (s *OpenAIGatewayService) isOpenAIWSExactFidelityEnabled() bool {

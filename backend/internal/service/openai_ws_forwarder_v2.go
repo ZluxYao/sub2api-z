@@ -469,6 +469,8 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	}
 
 	var flusher http.Flusher
+	// sub2api-z: 非流式 WS 收集 response.output_item.done，兜底修复 SIWC response.completed.output 偶发空数组
+	wsDoneItems := newResponsesStreamOutputItems()
 	if reqStream {
 		if s.responseHeaderFilter != nil {
 			responseheaders.WriteFilteredHeaders(c.Writer.Header(), http.Header{}, s.responseHeaderFilter)
@@ -699,6 +701,13 @@ readLoop:
 			parseOpenAIWSResponseUsageFromCompletedEvent(message, usage)
 		}
 		imageCounter.AddSSEData(message)
+		if !reqStream {
+			wsDoneItems.Observe(message)
+		}
+		// sub2api-z: SIWC WS 屏蔽 response.metadata / codex.response.metadata / responsesapi.websocket_timing 内部事件
+		if account.IsOpenAISIWC() && isOpenAISIWCInternalWSEvent(eventType) {
+			continue
+		}
 
 		switch eventType {
 		case "error", "response.failed":
@@ -847,6 +856,8 @@ readLoop:
 		if needModelReplace {
 			finalResponse = s.replaceModelInResponseBody(finalResponse, mappedModel, originalModel)
 		}
+		// sub2api-z: 若终态 response.output 为空，用已收到的 response.output_item.done 恢复
+		finalResponse = recoverEmptyWSResponseOutput(finalResponse, wsDoneItems)
 		finalResponse = s.correctToolCallsInResponseBody(finalResponse)
 		populateOpenAIUsageFromResponseJSON(finalResponse, usage)
 		if responseID == "" {

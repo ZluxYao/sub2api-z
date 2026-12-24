@@ -1534,7 +1534,21 @@ export default {
           failedToValidateRT: '验证 Refresh Token 失败',
           errors: {
             OPENAI_OAUTH_PROXY_REQUIRED:
-              '未设置代理，当前服务器无法直连 OpenAI，导致 OpenAI OAuth 请求失败。请先选择可访问 OpenAI 的代理后重试；如果授权码已失效，请重新生成授权链接。'
+              '未设置代理，当前服务器无法直连 OpenAI，导致 OpenAI OAuth 请求失败。请先选择可访问 OpenAI 的代理后重试；如果授权码已失效，请重新生成授权链接。',
+            OPENAI_SIWC_CLIENT_ID_REQUIRED:
+              'SIWC 授权需要粘贴包含 code、state 和动态 client_id 的完整回调 URL，切勿只粘贴授权码。',
+            OPENAI_SIWC_CALLBACK_INVALID:
+              'SIWC 回调地址无效或与当前授权会话不匹配，请重新生成授权链接并粘贴完整的 http://127.0.0.1:1455/auth/callback?... 地址。',
+            OPENAI_SIWC_ACCESS_DENIED:
+              'SIWC 授权已被拒绝或未完成同意步骤，请重新在浏览器确认授权。',
+            OPENAI_SIWC_SESSION_CONSUMED:
+              '该 SIWC 授权会话已被消费，请重新生成授权链接后再试。',
+            OPENAI_SIWC_JWKS_UNAVAILABLE:
+              '无法通过当前代理获取 OpenAI 公钥（JWKS），请检查代理连通性后重试。',
+            OPENAI_SIWC_ID_TOKEN_INVALID:
+              'SIWC ID Token 签名或 nonce 校验失败，请重新生成授权链接并重试。',
+            OPENAI_SIWC_GRANT_INVALID:
+              '当前授权未授予 ChatGPT 套餐直连推理权限（chatgpt.tokens.use.direct），请确认账号/Workspace 资格后重试。'
           },
           // Refresh Token auth
           refreshTokenAuth: '手动输入 RT',
@@ -1566,6 +1580,23 @@ export default {
           codexPatImportAndCreate: '校验并创建 Codex PAT 账号',
           codexPatEmpty: '请输入 Codex Personal Access Token',
           codexPatImportFailed: 'Codex PAT 账号创建失败',
+          // Sign in with ChatGPT (SIWC)
+          siwcAuth: 'Sign in with ChatGPT (SIWC)',
+          siwcFollowSteps:
+            '通过 OpenAI 官方 Sign in with ChatGPT (SIWC) 动态客户端授权，直连 api.openai.com/v1/responses（支持 HTTP/SSE 与 WebSocket）。',
+          siwcImportantNotice:
+            '重要提示：授权完成后浏览器会跳转到 http://127.0.0.1:1455/auth/callback?...（页面显示无法访问属正常现象，服务器无需开放 1455 端口）。请务必复制浏览器地址栏中的完整回调 URL（包含 code、state 和动态签发的 client_id），切勿只复制 code。',
+          siwcStep3EnterCallback: '粘贴完整 SIWC 回调 URL',
+          siwcCallbackDesc:
+            '将浏览器地址栏中完整的 http://127.0.0.1:1455/auth/callback?code=...&state=...&client_id=... 粘贴到下方：',
+          siwcCallbackLabel: '完整 SIWC 回调 URL',
+          siwcCallbackPlaceholder:
+            'http://127.0.0.1:1455/auth/callback?code=...&state=...&client_id=oaiapp_...',
+          siwcCallbackHint:
+            '必须保留完整 URL，服务端将验证 state、PKCE、nonce 与 OpenAI JWKS 签名并持久化动态 client_id。',
+          siwcCallbackParsed: '已识别完整 SIWC 回调参数（code + state + 动态 client_id）',
+          siwcCallbackMissingClientId:
+            '尚未检测到完整的 SIWC 回调 URL（缺少 client_id 或 state），请粘贴浏览器地址栏完整地址。',
           sessionTokenAuth: '手动输入 ST',
           sessionTokenDesc: '输入您已有的 Session Token，支持批量输入（每行一个），系统将自动验证并创建账号。',
           sessionTokenPlaceholder: '粘贴您的 Session Token...\n支持多个，每行一个',

@@ -8,6 +8,10 @@ export interface OpenAITokenInfo {
   access_token?: string
   refresh_token?: string
   client_id?: string
+  auth_mode?: string
+  device_id?: string
+  siwc_subject?: string
+  earliest_refresh_at?: number | string
   id_token?: string
   token_type?: string
   expires_in?: number
@@ -48,10 +52,12 @@ export function useOpenAIOAuth() {
     error.value = ''
   }
 
-  // Generate auth URL for OpenAI OAuth
+  // Generate auth URL for OpenAI OAuth (standard Codex OAuth or SIWC)
   const generateAuthUrl = async (
     proxyId?: number | null,
-    redirectUri?: string
+    redirectUri?: string,
+    flow?: 'codex' | 'siwc',
+    accountId?: number | null
   ): Promise<boolean> => {
     loading.value = true
     authUrl.value = ''
@@ -60,12 +66,23 @@ export function useOpenAIOAuth() {
     error.value = ''
 
     try {
-      const payload: Record<string, unknown> = {}
+      const payload: {
+        proxy_id?: number
+        redirect_uri?: string
+        flow?: string
+        account_id?: number
+      } = {}
       if (proxyId) {
         payload.proxy_id = proxyId
       }
       if (redirectUri) {
         payload.redirect_uri = redirectUri
+      }
+      if (flow === 'siwc') {
+        payload.flow = 'siwc'
+      }
+      if (accountId && accountId > 0) {
+        payload.account_id = accountId
       }
 
       const response = await adminAPI.accounts.generateAuthUrl(
@@ -90,14 +107,17 @@ export function useOpenAIOAuth() {
     }
   }
 
-  // Exchange auth code for tokens
+  // Exchange auth code (or full SIWC callback URL) for tokens
   const exchangeAuthCode = async (
     code: string,
     currentSessionId: string,
     state: string,
-    proxyId?: number | null
+    proxyId?: number | null,
+    clientId?: string
   ): Promise<OpenAITokenInfo | null> => {
-    if (!code.trim() || !currentSessionId || !state.trim()) {
+    const trimmedCode = code.trim()
+    const trimmedState = state.trim()
+    if (!trimmedCode || !currentSessionId || (!trimmedState && !trimmedCode.includes('://'))) {
       error.value = 'Missing auth code, session ID, or state'
       return null
     }
@@ -106,10 +126,21 @@ export function useOpenAIOAuth() {
     error.value = ''
 
     try {
-      const payload: { session_id: string; code: string; state: string; proxy_id?: number } = {
+      const payload: {
+        session_id: string
+        code: string
+        state?: string
+        client_id?: string
+        proxy_id?: number
+      } = {
         session_id: currentSessionId,
-        code: code.trim(),
-        state: state.trim()
+        code: trimmedCode
+      }
+      if (trimmedState) {
+        payload.state = trimmedState
+      }
+      if (clientId && clientId.trim()) {
+        payload.client_id = clientId.trim()
       }
       if (proxyId) {
         payload.proxy_id = proxyId
@@ -203,6 +234,21 @@ export function useOpenAIOAuth() {
     }
     if (tokenInfo.client_id) {
       creds.client_id = tokenInfo.client_id
+    }
+    if (tokenInfo.auth_mode) {
+      creds.auth_mode = tokenInfo.auth_mode
+    }
+    if (tokenInfo.scope) {
+      creds.scope = tokenInfo.scope
+    }
+    if (tokenInfo.device_id) {
+      creds.device_id = tokenInfo.device_id
+    }
+    if (tokenInfo.siwc_subject) {
+      creds.siwc_subject = tokenInfo.siwc_subject
+    }
+    if (tokenInfo.earliest_refresh_at) {
+      creds.earliest_refresh_at = String(tokenInfo.earliest_refresh_at)
     }
 
     return creds

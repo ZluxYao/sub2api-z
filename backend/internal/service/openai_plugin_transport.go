@@ -18,7 +18,7 @@ func (s *OpenAIGatewayService) doOpenAIUpstreamOnce(request *http.Request, proxy
 	if err := s.TryAcquireOpenAIOAuthRPMForSend(request.Context(), account); err != nil {
 		return nil, err
 	}
-	if s.pluginManager != nil {
+	if s.pluginManager != nil && !account.IsOpenAISIWC() {
 		response, handled, err := s.pluginManager.RoundTripOpenAIOAuth(request.Context(), request, proxyURL, account)
 		if handled {
 			return response, err
@@ -26,8 +26,10 @@ func (s *OpenAIGatewayService) doOpenAIUpstreamOnce(request *http.Request, proxy
 	}
 	// Compress only what goes over the wire, after every step that reads or
 	// rewrites the body (including plugins) has run.
-	if err := applyCodexRequestCompression(request, account); err != nil {
-		return nil, err
+	if !account.IsOpenAISIWC() {
+		if err := applyCodexRequestCompression(request, account); err != nil {
+			return nil, err
+		}
 	}
 	// sub2api-z: OpenAI Codex OAuth 请求经由 Codex CLI TLS/HTTP 线协议通道出站
 	return s.doOpenAIHTTPTransport(request, proxyURL, account, account)
@@ -41,7 +43,7 @@ func (s *AccountTestService) doOpenAIAccountTestUpstream(
 	account *Account,
 	useTLSFallback bool,
 ) (*http.Response, error) {
-	if s.pluginManager != nil {
+	if s.pluginManager != nil && !account.IsOpenAISIWC() {
 		response, handled, err := s.pluginManager.RoundTripOpenAIOAuth(request.Context(), request, proxyURL, account)
 		if handled {
 			return response, err

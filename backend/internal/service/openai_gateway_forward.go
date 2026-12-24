@@ -1355,6 +1355,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 			upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 			upstreamCode := extractUpstreamErrorCode(respBody)
+			// sub2api-z: SIWC 账号资格拒绝（subscription_sharing_user_not_eligible）为终态错误，不自动切号/不扣分/不删凭据
+			if isOpenAISIWCEligibilityRejection(account, resp.StatusCode, respBody) {
+				return nil, writeOpenAISIWCEligibilityRejection(c, account, resp)
+			}
 			if !agentTaskRecoveryTried && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {
 				agentTaskRecoveryTried = true
 				expectedTaskID := account.GetCredential("task_id")
@@ -1663,8 +1667,12 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 	var targetURL string
 	switch account.Type {
 	case AccountTypeOAuth:
-		// OAuth accounts use ChatGPT internal API
-		targetURL = chatgptCodexURL
+		// sub2api-z: SIWC 直连官方 /v1/responses，普通 OAuth 走 ChatGPT Codex 内部端点
+		if account.IsOpenAISIWC() {
+			targetURL = openai.SIWCResponsesURL
+		} else {
+			targetURL = chatgptCodexURL
+		}
 	case AccountTypeSetupToken:
 		if account.IsOpenAIOAuthLike() {
 			targetURL = chatgptCodexURL
@@ -1723,6 +1731,14 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 		return nil, err
 	}
 	req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
+
+	// sub2api-z: SIWC 独立协议边界：校验不支持子路径、清洗 19 项参数/system/tools 并按白名单重建出站头
+	if account.IsOpenAISIWC() {
+		if _, siwcErr := prepareOpenAISIWCHTTPRequest(req, c, account, body, token); siwcErr != nil {
+			return nil, siwcErr
+		}
+		return req, nil
+	}
 
 	// Build authentication for this request. Agent Identity signs a fresh
 	// assertion here; OAuth/PAT/API-key keep their existing Bearer behavior.

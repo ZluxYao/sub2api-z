@@ -131,6 +131,7 @@
         :show-proxy-warning="isAnthropic"
         :show-cookie-option="isAnthropic"
         :show-refresh-token-option="isOpenAI || isAntigravity || isGrok"
+        :show-siwc-option="isOpenAI"
         :show-sso-option="isGrok"
         :show-email-password-option="false"
         :allow-multiple="false"
@@ -142,6 +143,7 @@
         @cookie-auth="handleCookieAuth"
         @validate-refresh-token="handleValidateRefreshToken"
         @import-sso="handleGrokImportSSO"
+        @update:input-method="handleOAuthInputMethodChange"
       />
 
     </div>
@@ -213,6 +215,7 @@ import OAuthAuthorizationFlow from '@/components/account/OAuthAuthorizationFlow.
 interface OAuthFlowExposed {
   authCode: string
   oauthState: string
+  siwcClientId: string
   projectId: string
   sessionKey: string
   inputMethod: AuthInputMethod
@@ -261,6 +264,12 @@ const isGrok = computed(() => props.account?.platform === 'grok')
  * - SSO cookie otherwise
  */
 const grokInitialInputMethod = computed<AuthInputMethod>(() => {
+  if (isOpenAI.value) {
+    const creds = (props.account?.credentials || {}) as Record<string, unknown>
+    const authMode = typeof creds.auth_mode === 'string' ? creds.auth_mode.trim().toLowerCase() : ''
+    if (authMode === 'siwc') return 'siwc'
+    return 'manual'
+  }
   if (!isGrok.value) return 'manual'
   const creds = (props.account?.credentials || {}) as Record<string, unknown>
   const hasRT =
@@ -366,11 +375,18 @@ const handleClose = () => {
   emit('close')
 }
 
+const handleOAuthInputMethodChange = (method: AuthInputMethod) => {
+  if (isOpenAILike.value && (method === 'manual' || method === 'siwc')) {
+    openaiOAuth.resetState()
+  }
+}
+
 const handleGenerateUrl = async () => {
   if (!props.account) return
 
   if (isOpenAILike.value) {
-    await openaiOAuth.generateAuthUrl(props.account.proxy_id)
+    const flow = oauthFlowRef.value?.inputMethod === 'siwc' ? 'siwc' : 'codex'
+    await openaiOAuth.generateAuthUrl(props.account.proxy_id, undefined, flow, props.account.id)
   } else if (isGemini.value) {
     const creds = (props.account.credentials || {}) as Record<string, unknown>
     const tierId = typeof creds.tier_id === 'string' ? creds.tier_id : undefined
@@ -407,7 +423,8 @@ const handleExchangeCode = async () => {
       authCode.trim(),
       sessionId,
       stateToUse,
-      props.account.proxy_id
+      props.account.proxy_id,
+      oauthFlowRef.value?.siwcClientId
     )
     if (!tokenInfo) return
 

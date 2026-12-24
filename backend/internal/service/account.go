@@ -1634,8 +1634,9 @@ func (a *Account) IsOpenAIOAuthLike() bool {
 
 // UsesOpenAICodexProtocol preserves legacy OpenAI gateway OAuth routing for
 // accounts whose platform is implicit, while adding OpenAI SetupToken.
+// sub2api-z: SIWC 账号直连官方 api.openai.com/v1/responses，不走 ChatGPT Codex 内部协议。
 func (a *Account) UsesOpenAICodexProtocol() bool {
-	return a != nil && (a.Type == AccountTypeOAuth || a.IsOpenAIOAuthLike())
+	return a != nil && !a.IsOpenAISIWC() && (a.Type == AccountTypeOAuth || a.IsOpenAIOAuthLike())
 }
 
 func (a *Account) IsOpenAIChatGPTSubscription() bool {

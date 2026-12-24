@@ -526,6 +526,10 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		if !errBodyRead {
 			respBody, upstreamMsg, completeErrorBody = s.readOpenAIUpstreamErrorWithCompleteness(resp)
 		}
+		// sub2api-z: SIWC 终态资格拒绝不切号、不扣账号健康度
+		if isOpenAISIWCEligibilityRejection(account, resp.StatusCode, respBody) {
+			return nil, writeOpenAISIWCEligibilityRejection(c, account, resp)
+		}
 		if !agentIdentityTaskRecoveryWasTried(ctx) && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {
 			expectedTaskID := account.GetCredential("task_id")
 			if err := s.recoverAgentIdentityTask(ctx, account, expectedTaskID); err != nil {

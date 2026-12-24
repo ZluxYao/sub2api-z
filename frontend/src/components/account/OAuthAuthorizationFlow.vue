@@ -26,6 +26,17 @@
                 t('admin.accounts.oauth.manualAuth')
               }}</span>
             </label>
+            <label v-if="showSiwcOption" class="flex cursor-pointer items-center gap-2">
+              <input
+                v-model="inputMethod"
+                type="radio"
+                value="siwc"
+                class="text-blue-600 focus:ring-blue-500"
+              />
+              <span class="text-sm text-blue-900 dark:text-blue-200">{{
+                t('admin.accounts.oauth.openai.siwcAuth')
+              }}</span>
+            </label>
             <label v-if="showCookieOption" class="flex cursor-pointer items-center gap-2">
               <input
                 v-model="inputMethod"
@@ -655,10 +666,10 @@
           </div>
         </div>
 
-        <!-- Manual Authorization Flow -->
-        <div v-if="inputMethod === 'manual'" class="space-y-4">
+        <!-- Manual / SIWC Authorization Flow -->
+        <div v-if="inputMethod === 'manual' || inputMethod === 'siwc'" class="space-y-4">
           <p class="mb-4 text-sm text-blue-800 dark:text-blue-300">
-            {{ oauthFollowSteps }}
+            {{ isSiwcInput ? t('admin.accounts.oauth.openai.siwcFollowSteps') : oauthFollowSteps }}
           </p>
 
           <!-- Step 1: Generate Auth URL -->
@@ -804,7 +815,7 @@
                 >
                   <p
                     class="text-xs text-amber-800 dark:text-amber-300"
-                    v-text="oauthImportantNotice"
+                    v-text="isSiwcInput ? t('admin.accounts.oauth.openai.siwcImportantNotice') : oauthImportantNotice"
                   ></p>
                 </div>
                 <!-- Proxy Warning (for non-OpenAI) -->
@@ -833,26 +844,38 @@
               </div>
               <div class="flex-1">
                 <p class="mb-2 font-medium text-blue-900 dark:text-blue-200">
-                  {{ oauthStep3EnterCode }}
+                  {{ isSiwcInput ? t('admin.accounts.oauth.openai.siwcStep3EnterCallback') : oauthStep3EnterCode }}
                 </p>
                 <p
                   class="mb-3 text-sm text-blue-700 dark:text-blue-300"
-                  v-text="oauthAuthCodeDesc"
+                  v-text="isSiwcInput ? t('admin.accounts.oauth.openai.siwcCallbackDesc') : oauthAuthCodeDesc"
                 ></p>
                 <div>
                   <label class="input-label">
                     <Icon name="key" size="sm" class="mr-1 inline text-blue-500" />
-                    {{ oauthAuthCode }}
+                    {{ isSiwcInput ? t('admin.accounts.oauth.openai.siwcCallbackLabel') : oauthAuthCode }}
                   </label>
                   <textarea
                     v-model="authCodeInput"
                     rows="3"
                     class="input w-full resize-none font-mono text-sm"
-                    :placeholder="oauthAuthCodePlaceholder"
+                    :placeholder="isSiwcInput ? t('admin.accounts.oauth.openai.siwcCallbackPlaceholder') : oauthAuthCodePlaceholder"
                   ></textarea>
                   <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
                     <Icon name="infoCircle" size="xs" class="mr-1 inline" />
-                    {{ oauthAuthCodeHint }}
+                    {{ isSiwcInput ? t('admin.accounts.oauth.openai.siwcCallbackHint') : oauthAuthCodeHint }}
+                  </p>
+                  <p
+                    v-if="isSiwcInput && authCodeInput.trim() && siwcCallbackParsed"
+                    class="mt-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400"
+                  >
+                    {{ t('admin.accounts.oauth.openai.siwcCallbackParsed') }}
+                  </p>
+                  <p
+                    v-else-if="isSiwcInput && authCodeInput.trim() && !siwcCallbackParsed"
+                    class="mt-1.5 text-xs font-medium text-amber-700 dark:text-amber-400"
+                  >
+                    {{ t('admin.accounts.oauth.openai.siwcCallbackMissingClientId') }}
                   </p>
 
                   <!-- Gemini-specific state parameter warning -->
@@ -920,6 +943,7 @@ interface Props {
   showCodexSessionImportOption?: boolean
   showAgentIdentityOption?: boolean
   showCodexPatOption?: boolean
+  showSiwcOption?: boolean
   showSsoOption?: boolean
   /** Grok email----password login (admin; password never persisted). */
   showEmailPasswordOption?: boolean
@@ -951,6 +975,7 @@ const props = withDefaults(defineProps<Props>(), {
   showCodexSessionImportOption: false,
   showAgentIdentityOption: false,
   showCodexPatOption: false,
+  showSiwcOption: false,
   showSsoOption: false,
   showEmailPasswordOption: false,
   showManualOption: true,
@@ -1013,8 +1038,10 @@ const oauthImportantNotice = computed(() => {
 
 // Local state
 const inputMethod = ref<AuthInputMethod>(props.initialInputMethod)
+const isSiwcInput = computed(() => inputMethod.value === 'siwc')
 const isAgentIdentityInput = computed(() => inputMethod.value === 'agent_identity')
 const authCodeInput = ref('')
+const siwcClientId = ref('')
 const sessionKeyInput = ref('')
 const refreshTokenInput = ref('')
 const sessionTokenInput = ref('')
@@ -1048,6 +1075,7 @@ watch(emailPasswordOptionEnabled, (enabled) => {
 // Computed: show method selection only when there is something to choose.
 const methodOptionCount = computed(() => [
   props.showManualOption,
+  props.showSiwcOption,
   props.showCookieOption,
   props.showRefreshTokenOption,
   props.showMobileRefreshTokenOption,
@@ -1129,12 +1157,43 @@ watch(inputMethod, (newVal) => {
   emit('update:inputMethod', newVal)
 })
 
-// Auto-extract code from callback URL (OpenAI/Gemini/Antigravity/Grok)
-// e.g., http://localhost:8085/callback?code=xxx...&state=...
+const siwcCallbackParsed = computed(() => {
+  if (!isSiwcInput.value) return false
+  const trimmed = authCodeInput.value.trim()
+  if (!trimmed.includes('://')) return false
+  try {
+    const parsed = new URL(trimmed)
+    const code = parsed.searchParams.get('code')?.trim() || ''
+    const state = parsed.searchParams.get('state')?.trim() || ''
+    const cid = parsed.searchParams.get('client_id')?.trim() || ''
+    return Boolean(code && state && cid && cid !== 'dynamic_agent_client')
+  } catch {
+    return false
+  }
+})
+
+// Auto-extract code from callback URL (OpenAI/Gemini/Antigravity/Grok).
+// For SIWC, preserve the full callback URL in authCodeInput so the issued client_id is never stripped.
 watch(authCodeInput, (newVal) => {
   if (props.platform !== 'openai' && props.platform !== 'gemini' && props.platform !== 'antigravity' && props.platform !== 'grok') return
 
   const trimmed = newVal.trim()
+  if (isSiwcInput.value) {
+    siwcClientId.value = ''
+    if (trimmed.includes('://')) {
+      try {
+        const parsed = new URL(trimmed)
+        const stateParam = parsed.searchParams.get('state')?.trim() || ''
+        const clientIdParam = parsed.searchParams.get('client_id')?.trim() || ''
+        if (stateParam) oauthState.value = stateParam
+        if (clientIdParam) siwcClientId.value = clientIdParam
+      } catch {
+        // Let backend validate malformed URLs
+      }
+    }
+    return
+  }
+
   // Check if it looks like a URL with code parameter
   if (trimmed.includes('code=')) {
     try {
@@ -1217,6 +1276,7 @@ const handleImportSSO = () => {
 defineExpose({
   authCode: authCodeInput,
   oauthState,
+  siwcClientId,
   projectId,
   sessionKey: sessionKeyInput,
   refreshToken: refreshTokenInput,
@@ -1229,6 +1289,7 @@ defineExpose({
   reset: () => {
     authCodeInput.value = ''
     oauthState.value = ''
+    siwcClientId.value = ''
     projectId.value = ''
     sessionKeyInput.value = ''
     refreshTokenInput.value = ''

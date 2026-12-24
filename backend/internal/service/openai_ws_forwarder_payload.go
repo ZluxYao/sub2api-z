@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -34,7 +35,11 @@ func (s *OpenAIGatewayService) buildOpenAIResponsesWSURL(account *Account) (stri
 	var targetURL string
 	switch account.Type {
 	case AccountTypeOAuth:
-		targetURL = chatgptCodexURL
+		if account.IsOpenAISIWC() {
+			targetURL = openai.SIWCResponsesURL
+		} else {
+			targetURL = chatgptCodexURL
+		}
 	case AccountTypeSetupToken:
 		if account.IsOpenAIOAuthLike() {
 			targetURL = chatgptCodexURL
@@ -95,6 +100,10 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 	}
 
 	sessionResolution := resolveOpenAIWSSessionHeaders(c, promptCacheKey)
+	// sub2api-z: SIWC WebSocket 握手头严格按白名单重建，不带 Codex/Originator/ChatGPT-Account-Id/OpenAI-Beta
+	if account != nil && account.IsOpenAISIWC() {
+		return applyOpenAISIWCWSHeaders(c, account, token), sessionResolution, nil
+	}
 	if c != nil && c.Request != nil {
 		// sub2api-z: accept-language 不透传，官方 Codex WS 握手不发该头（reqwest 不写它），从源头不再引入。
 		for _, value := range c.Request.Header.Values("x-codex-beta-features") {
@@ -241,6 +250,12 @@ func (s *OpenAIGatewayService) buildOpenAIWSCreatePayload(reqBody map[string]any
 		payload["stream"] = true
 	}
 	payload["type"] = "response.create"
+	// sub2api-z: SIWC WebSocket 帧清洗（保留 previous_response_id 吃缓存，删 stream/stream_id/background 等 19+ 项，强制 store=false）
+	if account != nil && account.IsOpenAISIWC() {
+		_ = normalizeOpenAISIWCMap(payload, true)
+		payload["type"] = "response.create"
+		return payload
+	}
 
 	// OAuth 默认保持 store=false，避免误依赖服务端历史。
 	if account != nil && account.UsesOpenAICodexProtocol() && !s.isOpenAIWSStoreRecoveryAllowed(account) {
@@ -343,7 +358,7 @@ func (s *OpenAIGatewayService) isOpenAIWSStoreRecoveryAllowed(account *Account) 
 }
 
 func (s *OpenAIGatewayService) isOpenAIWSStoreDisabledInRequest(reqBody map[string]any, account *Account) bool {
-	if account != nil && account.UsesOpenAICodexProtocol() && !s.isOpenAIWSStoreRecoveryAllowed(account) {
+	if account != nil && (account.IsOpenAISIWC() || (account.UsesOpenAICodexProtocol() && !s.isOpenAIWSStoreRecoveryAllowed(account))) {
 		return true
 	}
 	if len(reqBody) == 0 {
@@ -361,7 +376,7 @@ func (s *OpenAIGatewayService) isOpenAIWSStoreDisabledInRequest(reqBody map[stri
 }
 
 func (s *OpenAIGatewayService) isOpenAIWSStoreDisabledInRequestRaw(reqBody []byte, account *Account) bool {
-	if account != nil && account.UsesOpenAICodexProtocol() && !s.isOpenAIWSStoreRecoveryAllowed(account) {
+	if account != nil && (account.IsOpenAISIWC() || (account.UsesOpenAICodexProtocol() && !s.isOpenAIWSStoreRecoveryAllowed(account))) {
 		return true
 	}
 	if len(reqBody) == 0 {

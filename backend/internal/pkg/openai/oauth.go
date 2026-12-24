@@ -47,6 +47,10 @@ type OAuthSession struct {
 	ProxyURL     string    `json:"proxy_url,omitempty"`
 	RedirectURI  string    `json:"redirect_uri"`
 	CreatedAt    time.Time `json:"created_at"`
+	// sub2api-z: SIWC 动态注册会话字段（仅 flow=siwc 时使用）
+	Flow     string `json:"flow,omitempty"`
+	Nonce    string `json:"nonce,omitempty"`
+	DeviceID string `json:"device_id,omitempty"`
 }
 
 // SessionStore manages OAuth sessions in memory
@@ -95,6 +99,21 @@ func (s *SessionStore) Delete(sessionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.sessions, sessionID)
+}
+
+// Take atomically retrieves and deletes a session (sub2api-z: one-time SIWC consumption before token exchange).
+func (s *SessionStore) Take(sessionID string) (*OAuthSession, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.sessions[sessionID]
+	if !ok {
+		return nil, false
+	}
+	delete(s.sessions, sessionID)
+	if time.Since(session.CreatedAt) > SessionTTL {
+		return nil, false
+	}
+	return session, true
 }
 
 // Stop stops the cleanup goroutine
@@ -222,12 +241,13 @@ type TokenRequest struct {
 
 // TokenResponse represents the token response from OpenAI OAuth
 type TokenResponse struct {
-	AccessToken  string `json:"access_token"`
-	IDToken      string `json:"id_token"`
-	TokenType    string `json:"token_type"`
-	ExpiresIn    int64  `json:"expires_in"`
-	RefreshToken string `json:"refresh_token,omitempty"`
-	Scope        string `json:"scope,omitempty"`
+	AccessToken       string `json:"access_token"`
+	IDToken           string `json:"id_token"`
+	TokenType         string `json:"token_type"`
+	ExpiresIn         int64  `json:"expires_in"`
+	RefreshToken      string `json:"refresh_token,omitempty"`
+	Scope             string `json:"scope,omitempty"`
+	EarliestRefreshAt any    `json:"earliest_refresh_at,omitempty"` // sub2api-z: SIWC 刷新节流时间戳
 }
 
 // RefreshTokenRequest represents the refresh token request
@@ -244,6 +264,7 @@ type IDTokenClaims struct {
 	Sub           string   `json:"sub"`
 	Email         string   `json:"email"`
 	EmailVerified bool     `json:"email_verified"`
+	Nonce         string   `json:"nonce,omitempty"` // sub2api-z: SIWC OIDC nonce
 	Iss           string   `json:"iss"`
 	Aud           []string `json:"aud"` // OpenAI returns aud as an array
 	Exp           int64    `json:"exp"`

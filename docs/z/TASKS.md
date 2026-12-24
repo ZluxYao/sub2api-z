@@ -9,10 +9,10 @@
 
 ## 1. 当前快照
 
-- **所在分支**：`main-z`（当前版本 `v0.2.32-z.20`）
+- **所在分支**：`main-z`（当前版本 `v0.2.32-z.21`）
 - **官方基线**：`v0.2.32`（commit `998890b2d`）
 - **远端配置**：`origin` 已绑定 `https://github.com/ZluxYao/sub2api-z.git`；`upstream` 已绑定 `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推）
-- **当前阶段**：已完成并打包发版 `v0.2.32-z.20`（新增 Z-10「成本与产出」全套页面：数据总览 + 一二级成本录入 + 按用户/Key 的 Token 产出，并随版合入此前完成的 3 处调度深度体检边界修复）
+- **当前阶段**：已完成并推送发版 `v0.2.32-z.21`（Z-11 缝合最强版 OpenAI SIWC 集成：零新表 `auth_mode=siwc` + JWKS 验签/原子会话消费/`earliest_refresh_at` 节流 + 19 字段/工具 namespace 清洗/白名单出站头 + HTTP/SSE 与 `wss://api.openai.com/v1/responses` 双通道 + 403 资格终态隔离 + 前端创建/重授权 UI 与 SIWC 徽章）
 
 ---
 
@@ -42,11 +42,13 @@
 - [x] **2026-12-24 · `v0.2.32-z.18`（Z-09 OpenAI OAuth 保号铁闸、速刷自动免限、WS 韧性、跨号净化与可视化比对）**：落地套餐自动保号预设（Pro `3/2/35`、Team `2/2/25`、Plus `1/1/20`，15 分钟空闲窗；并发 ≥ 20 未手动设限时自动进入 `burst` 速刷免限模式，支持手动覆盖与显式 `0` 关闭）、Redis Lua 原子严格 RPM（80% 软水线避让新会话 + 100% HTTP/WS 逐轮硬停切号）、OpenAI OAuth 活跃会话上限 `max_sessions`（老会话及同 `session-id` Codex 子代理共享槽位、新会话满员分流与失败释放）、WS Ingress 3 处短等槽（上限 8s）与首轮重选、`openAICodexTurnStateSeed` 剥头回落 + `stateStore` 按 `accountID` 隔离、含 `encrypted_content` 抑制质量逃逸 + 跨号主动净化旧号密文、分组级 `block_subagents`（迁移 `258` + Ent + API + 分组弹窗），以及管理端账号表容量列实时徽章（含 `速刷·不限` 标记）与编辑/批量编辑一键 Plus/Team/Pro/速刷预设；前后端单测、i18n 校验、`go vet` 与 `-tags embed` 编译全部通过并推送发版 `v0.2.32-z.18`。
 - [x] **2026-12-24 · `v0.2.32-z.19` 修复 `z.18` 全池 503 / 选号 N+1 Redis 风暴 + 保号/速刷控制完整同步进「账号检测」主控面板**：① 修复 `SessionLimitCache` 5m/15m 窗口错位并新增 `GetActiveSessionStatusBatch` 单次 Pipeline 预取与 `TouchSession`，消除 100+ 账号选号串行 Redis RTT；② 默认会话空闲窗调为 `5m`，并将 `max_sessions` 与 80% 软 RPM 改为「软隔离优先 + 满池平滑溢出最少会话/最低 RPM 账号」，绝不因会话占坑触发 503；③ `classifySelectionFailureError` 识别 `oauth_rpm_limited` 升级返回 `429`；④ 在 `builtinmonitor/ui/` 主表、单账号设置与批量设置完整同步保号/速刷可视化与一键配置，并发读取失败时透出具体错误原因；前后端单测、构建、`go vet` 与 `-tags embed` 编译全部通过。
 - [x] **2026-12-24 · `v0.2.32-z.20`（Z-10「成本与产出」+ 调度 3 处边界收口）**：落地独立迁移 `259_cost_yield_ledger.sql`、后端 `cost_yield_{repo,service,handler}_z.go` 与前端「数据总览 / 成本录入 / Token 产出」三标签页面（按周/按月/自定义日期/累计全部、美元/人民币双口径切换、每 \$1 标准产出成本与每百万 Token 成本、可保存折扣的收益/利润/ROI 预估、一级总账+默认折叠的二级拆分、按指定用户或指定 API Key 查看每日 Token 与标准金额及 CSV 导出），一并合入 3 处调度深度体检边界补丁并完成本地验收、交叉编译与发版推送。
+- [x] **2026-12-24 · `v0.2.32-z.21`（Z-11 缝合最强版 OpenAI SIWC 集成）**：融合 `sub2api-no2api`（零新表 `auth_mode=siwc` + WS 支持）+ `ranxi2001`（JWKS 验签、兑换前原子消费、19 字段清洗、工具 namespace 分组、白名单出站头、403 `subscription_sharing_user_not_eligible` 终态隔离）+ `open-webui-chatgpt-siwc`（WS 保留 `previous_response_id` 吃 Prompt Cache、剥离 3 类内部 WS metadata 事件、`earliest_refresh_at` 节流、非流式 WS `output_item.done` 兜底恢复），同步适配连接测试、内置监控探针、前端创建/重授权弹窗与 `SIWC` 账号徽章，前后端单测、i18n、`go vet` 与 `-tags embed` 编译全过。
 
 ---
 
 ## 3. 进行中 / 下一步待办
 
+- [ ] **部署后实机验收 `v0.2.32-z.21`（Z-11 SIWC）**：提交推送发版并升级线上后，使用具备 SIWC 资格的真实 ChatGPT 账号完成浏览器创建授权、连接测试、HTTP/SSE 与 WebSocket（`wss://api.openai.com/v1/responses`）多轮推理、Token 刷新与和原生 Codex 混池切号验收；确认前端新建/重授权弹窗桌面与窄屏排版。
 - [ ] **部署后实机验收 `v0.2.32-z.20`**：线上升级至 `v0.2.32-z.20` 后，验证真实 PostgreSQL 自动执行 `259_cost_yield_ledger.sql` 迁移，并在「成本与产出」页面核验「数据总览」按周/按月/累计全部聚合、一二级成本录入保存重开以及「Token 产出」按指定用户 / 指定 API Key 实查性能。
 - [x] **2026-12-24 · `v0.2.32-z.19` 发版前调度体检补丁**：已修复默认 Legacy 调度器清爽池满并发立即平滑溢出 `softSpillover`、`shuffleOpenAIAccountsWithinSortGroups` 保序、Redis Pipeline `NOSCRIPT` 自动重载 + 预取失败零 N+1 fail-open，以及 Layer 1 粘性回流防误踢与 `concurrency_full` 密文逃逸抑制（单测、`-race`、`go vet`、`-tags embed` 全过）。
 - [x] **2026-12-24 · `v0.2.32-z.19` 调度深度体检 3 处边界收口**：① `handleOpenAIUpstreamTransportError` 统一将 `ErrOpenAIOAuthRPMExhausted` 转为 429 failover（不记传输错/不报 502），`openai_ws_http_bridge.go` 首轮转 429 切号、续轮写 429 事件并 `1013` 重连，`/v1/messages` 入口补齐 `RegisterOpenAIOAuthSession` / 严格 RPM 预扣 / 失败释放，WS 严格续链命中会话/RPM 上限时直接 `1013` 退出防误报 `previous_response_not_found`；② `resolveAccountByPreviousResponseIDForCapability` 前置跳过 100% RPM 硬顶账号（保留绑定）；③ Legacy Layer 3 兜底等待在清爽池 DB 复检全失效时回退 `softSpillover`（新增 4 组 `-race` 单测 + `go vet` + `-tags embed` 全过）。

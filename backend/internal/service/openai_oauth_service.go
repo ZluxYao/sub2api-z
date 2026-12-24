@@ -112,6 +112,7 @@ type OpenAIExchangeCodeInput struct {
 	SessionID   string
 	Code        string
 	State       string
+	ClientID    string // sub2api-z: SIWC 动态签发 client_id（亦可从完整回调 URL 自动解析）
 	RedirectURI string
 	ProxyID     *int64
 }
@@ -125,6 +126,10 @@ type OpenAITokenInfo struct {
 	ExpiresAt             int64  `json:"expires_at"`
 	ClientID              string `json:"client_id,omitempty"`
 	AuthMode              string `json:"auth_mode,omitempty"`
+	Scope                 string `json:"scope,omitempty"`               // sub2api-z: SIWC 授权 scope
+	DeviceID              string `json:"device_id,omitempty"`           // sub2api-z: SIWC ext_agent_host_id UUID
+	SIWCSubject           string `json:"siwc_subject,omitempty"`        // sub2api-z: SIWC 已验签 OIDC sub
+	EarliestRefreshAt     int64  `json:"earliest_refresh_at,omitempty"` // sub2api-z: SIWC 最早允许刷新时间戳
 	Email                 string `json:"email,omitempty"`
 	ChatGPTAccountID      string `json:"chatgpt_account_id,omitempty"`
 	ChatGPTUserID         string `json:"chatgpt_user_id,omitempty"`
@@ -142,6 +147,10 @@ func (s *OpenAIOAuthService) ExchangeCode(ctx context.Context, input *OpenAIExch
 	session, ok := s.sessionStore.Get(input.SessionID)
 	if !ok {
 		return nil, infraerrors.New(http.StatusBadRequest, "OPENAI_OAUTH_SESSION_NOT_FOUND", "session not found or expired")
+	}
+	// sub2api-z: SIWC 动态注册流程单独走 JWKS 验签与原子会话消费
+	if strings.EqualFold(strings.TrimSpace(session.Flow), OpenAIAuthFlowSIWC) {
+		return s.exchangeSIWCCode(ctx, input, session)
 	}
 	if input.State == "" {
 		return nil, infraerrors.New(http.StatusBadRequest, "OPENAI_OAUTH_STATE_REQUIRED", "oauth state is required")
@@ -403,6 +412,10 @@ func (s *OpenAIOAuthService) RefreshAccountToken(ctx context.Context, account *A
 		}
 		return s.ValidateCodexPersonalAccessToken(ctx, accessToken, proxyURL)
 	}
+	// sub2api-z: SIWC 账号走 /api/accounts/oauth/token + JWKS 验签 + earliest_refresh_at 节流，不走 Codex 刷新与 accounts/check
+	if account.IsOpenAISIWC() {
+		return s.refreshSIWCAccountToken(ctx, account, proxyURL)
+	}
 
 	refreshToken := account.GetCredential("refresh_token")
 	if refreshToken == "" {
@@ -451,7 +464,7 @@ func (s *OpenAIOAuthService) AuthCredentialsPersisted(ctx context.Context, previ
 	if !ok {
 		return
 	}
-	if previous.Platform != PlatformOpenAI || previous.Type != AccountTypeOAuth {
+	if previous.Platform != PlatformOpenAI || previous.Type != AccountTypeOAuth || previous.IsOpenAISIWC() {
 		return
 	}
 	retireCtx := openai.WithCodexAuthAccount(context.WithoutCancel(ctx), previous.ID)
@@ -506,6 +519,9 @@ func (s *OpenAIOAuthService) BuildAccountCredentials(tokenInfo *OpenAITokenInfo)
 		creds[openAIAuthModeLegacyCredentialKey] = "personal_access_token"
 		creds["token_type"] = "Bearer"
 		creds["chatgpt_account_is_fedramp"] = tokenInfo.ChatGPTAccountFedRAMP
+	} else if strings.EqualFold(strings.TrimSpace(tokenInfo.AuthMode), OpenAIAuthModeSIWC) {
+		// sub2api-z: 写入 SIWC 凭据元数据（auth_mode/scope/device_id/siwc_subject/earliest_refresh_at）
+		applySIWCCredentials(tokenInfo, creds)
 	} else if tokenInfo.ChatGPTAccountFedRAMP {
 		creds["chatgpt_account_is_fedramp"] = true
 	}

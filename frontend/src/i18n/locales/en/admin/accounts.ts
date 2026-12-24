@@ -1430,7 +1430,21 @@ export default {
           failedToValidateRT: 'Failed to validate refresh token',
           errors: {
             OPENAI_OAUTH_PROXY_REQUIRED:
-              'No proxy is configured and this server could not reach OpenAI directly, so the OpenAI OAuth request failed. Select a proxy that can access OpenAI and retry; if the authorization code has expired, regenerate the authorization URL.'
+              'No proxy is configured and this server could not reach OpenAI directly, so the OpenAI OAuth request failed. Select a proxy that can access OpenAI and retry; if the authorization code has expired, regenerate the authorization URL.',
+            OPENAI_SIWC_CLIENT_ID_REQUIRED:
+              'SIWC requires pasting the complete callback URL including code, state, and the issued client_id — do not paste only the code.',
+            OPENAI_SIWC_CALLBACK_INVALID:
+              'The SIWC callback URL is invalid or does not match the current authorization session. Regenerate the URL and paste the complete http://127.0.0.1:1455/auth/callback?... address.',
+            OPENAI_SIWC_ACCESS_DENIED:
+              'SIWC authorization was declined or consent was not completed. Please re-authorize in your browser.',
+            OPENAI_SIWC_SESSION_CONSUMED:
+              'This SIWC authorization session has already been consumed. Please generate a new authorization URL.',
+            OPENAI_SIWC_JWKS_UNAVAILABLE:
+              'Unable to fetch OpenAI signing keys (JWKS) through the selected proxy. Check proxy connectivity and retry.',
+            OPENAI_SIWC_ID_TOKEN_INVALID:
+              'SIWC ID token signature or nonce verification failed. Please generate a new authorization URL and retry.',
+            OPENAI_SIWC_GRANT_INVALID:
+              'Authorization did not grant ChatGPT plan inference permission (chatgpt.tokens.use.direct). Verify account/workspace eligibility and retry.'
           },
           // Refresh Token auth
           refreshTokenAuth: 'Manual RT Input',
@@ -1462,6 +1476,23 @@ export default {
           codexPatImportAndCreate: 'Validate & Create Codex PAT Account',
           codexPatEmpty: 'Please enter a Codex personal access token',
           codexPatImportFailed: 'Failed to create Codex PAT account',
+          // Sign in with ChatGPT (SIWC)
+          siwcAuth: 'Sign in with ChatGPT (SIWC)',
+          siwcFollowSteps:
+            'Authorize via OpenAI official Sign in with ChatGPT (SIWC) dynamic client flow to call api.openai.com/v1/responses directly (HTTP/SSE + WebSocket).',
+          siwcImportantNotice:
+            'Important: After consenting, your browser redirects to http://127.0.0.1:1455/auth/callback?... (a connection-refused page is normal; port 1455 does not need to be open on the server). Copy the COMPLETE callback URL from the browser address bar including code, state, and the issued client_id.',
+          siwcStep3EnterCallback: 'Paste Complete SIWC Callback URL',
+          siwcCallbackDesc:
+            'Paste the complete http://127.0.0.1:1455/auth/callback?code=...&state=...&client_id=... URL from your browser address bar:',
+          siwcCallbackLabel: 'Complete SIWC Callback URL',
+          siwcCallbackPlaceholder:
+            'http://127.0.0.1:1455/auth/callback?code=...&state=...&client_id=oaiapp_...',
+          siwcCallbackHint:
+            'Keep the full URL intact. The server verifies state, PKCE, nonce, and OpenAI JWKS signatures and persists the issued client_id.',
+          siwcCallbackParsed: 'Complete SIWC callback detected (code + state + issued client_id)',
+          siwcCallbackMissingClientId:
+            'Incomplete SIWC callback URL (missing issued client_id or state). Paste the full address from the browser bar.',
           sessionTokenAuth: 'Manual ST Input',
           sessionTokenDesc: 'Enter your existing Session Token(s). Supports batch input (one per line). The system will automatically validate and create accounts.',
           sessionTokenPlaceholder: 'Paste your Session Token...\nSupports multiple, one per line',

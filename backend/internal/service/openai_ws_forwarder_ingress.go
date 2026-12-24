@@ -1158,7 +1158,14 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		turnStart := time.Now()
 		wroteDownstream := false
 		upstreamPayload := payload
-		if account.UsesOpenAICodexProtocol() {
+		if account.IsOpenAISIWC() {
+			// sub2api-z: SIWC 原生 WS 出站帧清洗（保留 previous_response_id 与 type=response.create，移除不支持参数/stream_id）
+			normalized, normErr := normalizeOpenAISIWCBody(upstreamPayload, true)
+			if normErr != nil {
+				return nil, wrapOpenAIWSIngressTurnError("normalize_siwc_payload", normErr, false)
+			}
+			upstreamPayload = normalized
+		} else if account.UsesOpenAICodexProtocol() {
 			// 与 HTTP 路径 applyCodexOAuthTransform 对齐：codex 后端只收列表形式的 input，
 			// 字符串会被以 "Input must be a list" 拒绝。只改发往原生上游 WS 的副本，
 			// 会话内保存的客户端载荷（跨轮前缀比对、http_bridge 路径）保持原样。
@@ -1386,6 +1393,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				firstTokenMs = &ms
 			}
 			imageCounter.AddSSEData(upstreamMessage)
+
+			// sub2api-z: SIWC WS 屏蔽 response.metadata / codex.response.metadata / responsesapi.websocket_timing 内部事件
+			if account.IsOpenAISIWC() && isOpenAISIWCInternalWSEvent(eventType) {
+				continue
+			}
 
 			if !clientDisconnected {
 				if needModelReplace && len(mappedModelBytes) > 0 && openAIWSEventMayContainModel(eventType) && bytes.Contains(upstreamMessage, mappedModelBytes) {

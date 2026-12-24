@@ -108,6 +108,10 @@ func (r *OpenAITokenRefresher) NeedsRefresh(account *Account, refreshWindow time
 	if account.IsOpenAIPersonalAccessToken() {
 		return false
 	}
+	// sub2api-z: SIWC 尊重 OpenAI earliest_refresh_at，未到最早刷新时间且 AT 仍未过期时不提前刷
+	if siwcShouldDeferRefresh(account, time.Now()) {
+		return false
+	}
 	if strings.TrimSpace(account.GetOpenAIRefreshToken()) == "" {
 		return false
 	}

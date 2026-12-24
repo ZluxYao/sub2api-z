@@ -271,61 +271,74 @@ func (s *BuiltinAccountMonitorService) doNativeOAuthProbe(
 		return nil, fmt.Errorf("marshal probe payload: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatgptCodexAPIURL, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, fmt.Errorf("create probe request: %w", err)
-	}
-	setProbeRequestBody(req, bodyBytes)
-	req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
-	req.Host = "chatgpt.com"
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+authToken)
-	req.Header.Set("Accept", "text/event-stream")
-	req.Header.Set("session-id", probeSessionID)
-	req.Header.Set("thread-id", probeSessionID)
-	req.Header.Set("x-client-request-id", probeSessionID)
-	req.Header.Set("x-codex-window-id", probeSessionID+":0")
-
-	canonical := resolveCodexOutboundIdentity("")
-	req.Header.Set("originator", canonical.originator)
-	if customUA := strings.TrimSpace(account.GetOpenAIUserAgent()); customUA != "" {
-		req.Header.Set("user-agent", customUA)
+	var req *http.Request
+	// sub2api-z: SIWC OAuth 账号走官方 /v1/responses + SIWC 协议清洗体 + 白名单出站头（不走 Codex 伪装）
+	if account.IsOpenAISIWC() {
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, openAISIWCResponsesEndpoint, bytes.NewReader(bodyBytes))
+		if err != nil {
+			return nil, fmt.Errorf("create SIWC probe request: %w", err)
+		}
+		if _, siwcErr := prepareOpenAISIWCHTTPRequest(req, nil, account, bodyBytes, authToken); siwcErr != nil {
+			return nil, siwcErr
+		}
+		req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
 	} else {
-		req.Header.Set("user-agent", canonical.userAgent)
-	}
-	setOpenAIChatGPTAccountHeaders(req.Header, account)
-	applyCodexFingerprintConvergenceHeaders(nil, account, req.Header)
-	applyCodexDeviceWireProfile(nil, account, req.Header, false)
-	overrideUA := account.GetOpenAIUserAgent()
-	if s.openAIGateway != nil {
-		overrideUA = s.openAIGateway.codexIdentityOverrideUA(account)
-	}
-	enforceCodexIdentityHeadersWithUA(req.Header, overrideUA)
-	account.ApplyHeaderOverrides(req.Context(), req.Header)
-	applyOpenAICodexBetaFeatures(nil, account, req.Header)
-	setOpenAICodexRoutingHintFromBody(req.Header, account, bodyBytes)
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, chatgptCodexAPIURL, bytes.NewReader(bodyBytes))
+		if err != nil {
+			return nil, fmt.Errorf("create probe request: %w", err)
+		}
+		setProbeRequestBody(req, bodyBytes)
+		req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
+		req.Host = "chatgpt.com"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+authToken)
+		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("session-id", probeSessionID)
+		req.Header.Set("thread-id", probeSessionID)
+		req.Header.Set("x-client-request-id", probeSessionID)
+		req.Header.Set("x-codex-window-id", probeSessionID+":0")
 
-	if codexOAuth {
-		if updated, metaErr := applyCodexRequestMetadata(req, bodyBytes, account, false); metaErr == nil {
-			bodyBytes = updated
+		canonical := resolveCodexOutboundIdentity("")
+		req.Header.Set("originator", canonical.originator)
+		if customUA := strings.TrimSpace(account.GetOpenAIUserAgent()); customUA != "" {
+			req.Header.Set("user-agent", customUA)
+		} else {
+			req.Header.Set("user-agent", canonical.userAgent)
 		}
-		if updated, wireErr := applyCodexHTTPWireMetadata(req, bodyBytes, account); wireErr == nil {
-			bodyBytes = updated
+		setOpenAIChatGPTAccountHeaders(req.Header, account)
+		applyCodexFingerprintConvergenceHeaders(nil, account, req.Header)
+		applyCodexDeviceWireProfile(nil, account, req.Header, false)
+		overrideUA := account.GetOpenAIUserAgent()
+		if s.openAIGateway != nil {
+			overrideUA = s.openAIGateway.codexIdentityOverrideUA(account)
 		}
-		if synthesized {
-			if reordered, changed := reorderCodexRequestTopLevelJSON(bodyBytes); changed {
-				bodyBytes = reordered
-				setProbeRequestBody(req, bodyBytes)
+		enforceCodexIdentityHeadersWithUA(req.Header, overrideUA)
+		account.ApplyHeaderOverrides(req.Context(), req.Header)
+		applyOpenAICodexBetaFeatures(nil, account, req.Header)
+		setOpenAICodexRoutingHintFromBody(req.Header, account, bodyBytes)
+
+		if codexOAuth {
+			if updated, metaErr := applyCodexRequestMetadata(req, bodyBytes, account, false); metaErr == nil {
+				bodyBytes = updated
 			}
-		}
-		if s.openAIGateway == nil || s.openAIGateway.codexMapOrderJitterEnabled() {
-			if reordered, changed := reorderCodexClientMetadataJSON(bodyBytes); changed {
-				bodyBytes = reordered
-				setProbeRequestBody(req, bodyBytes)
+			if updated, wireErr := applyCodexHTTPWireMetadata(req, bodyBytes, account); wireErr == nil {
+				bodyBytes = updated
 			}
+			if synthesized {
+				if reordered, changed := reorderCodexRequestTopLevelJSON(bodyBytes); changed {
+					bodyBytes = reordered
+					setProbeRequestBody(req, bodyBytes)
+				}
+			}
+			if s.openAIGateway == nil || s.openAIGateway.codexMapOrderJitterEnabled() {
+				if reordered, changed := reorderCodexClientMetadataJSON(bodyBytes); changed {
+					bodyBytes = reordered
+					setProbeRequestBody(req, bodyBytes)
+				}
+			}
+			copyCodexResponseExclusions(nil, account, req.Header)
+			projectCodexOutboundHeaders(req.Header, false)
 		}
-		copyCodexResponseExclusions(nil, account, req.Header)
-		projectCodexOutboundHeaders(req.Header, false)
 	}
 
 	proxyURL, proxyErr := resolveOpenAIBoundProxyURL(ctx, account, nil)

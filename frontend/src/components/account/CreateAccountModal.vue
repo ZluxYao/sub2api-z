@@ -4073,6 +4073,7 @@
         :show-codex-session-import-option="form.platform === 'openai'"
         :show-agent-identity-option="form.platform === 'openai'"
         :show-codex-pat-option="form.platform === 'openai'"
+        :show-siwc-option="form.platform === 'openai'"
         :show-sso-option="form.platform === 'grok'"
         :show-email-password-option="false"
         :show-manual-option="true"
@@ -4088,6 +4089,7 @@
         @import-codex-pat="handleOpenAIImportCodexPAT"
         @import-sso="handleGrokImportSSO"
         @authorize-password="handleGrokAuthorizePassword"
+        @update:input-method="handleOAuthInputMethodChange"
       />
 
     </div>
@@ -4529,6 +4531,7 @@ import OAuthAuthorizationFlow from './OAuthAuthorizationFlow.vue'
 interface OAuthFlowExposed {
   authCode: string
   oauthState: string
+  siwcClientId: string
   projectId: string
   sessionKey: string
   refreshToken: string
@@ -5453,7 +5456,8 @@ const isOAuthFlow = computed(() => {
 const isGrokSSOInputMethod = computed(() => form.platform === 'grok' && oauthFlowRef.value?.inputMethod === 'sso_cookie')
 
 const isManualInputMethod = computed(() => {
-  return oauthFlowRef.value?.inputMethod === 'manual'
+  const method = oauthFlowRef.value?.inputMethod
+  return method === 'manual' || method === 'siwc'
 })
 
 const expiresAtInput = computed({
@@ -6723,9 +6727,16 @@ const goBackToBasicInfo = () => {
   oauthFlowRef.value?.reset()
 }
 
+const handleOAuthInputMethodChange = (method: AuthInputMethod) => {
+  if (form.platform === 'openai' && (method === 'manual' || method === 'siwc')) {
+    openaiOAuth.resetState()
+  }
+}
+
 const handleGenerateUrl = async () => {
   if (form.platform === 'openai') {
-    await openaiOAuth.generateAuthUrl(form.proxy_id)
+    const flow = oauthFlowRef.value?.inputMethod === 'siwc' ? 'siwc' : 'codex'
+    await openaiOAuth.generateAuthUrl(form.proxy_id, undefined, flow)
   } else if (form.platform === 'gemini') {
     await geminiOAuth.generateAuthUrl(
       form.proxy_id,
@@ -7138,7 +7149,8 @@ const handleOpenAIExchange = async (authCode: string) => {
       authCode.trim(),
       oauthClient.sessionId.value,
       stateToUse,
-      form.proxy_id
+      form.proxy_id,
+      oauthFlowRef.value?.siwcClientId
     )
     if (!tokenInfo) return
 

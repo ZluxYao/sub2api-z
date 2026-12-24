@@ -555,7 +555,11 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 	targetURL := openaiPlatformAPIURL
 	switch account.Type {
 	case AccountTypeOAuth:
-		targetURL = chatgptCodexURL
+		if account.IsOpenAISIWC() {
+			targetURL = openAISIWCResponsesEndpoint
+		} else {
+			targetURL = chatgptCodexURL
+		}
 	case AccountTypeSetupToken:
 		if account.IsOpenAIOAuthLike() {
 			targetURL = chatgptCodexURL
@@ -600,6 +604,14 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 		return nil, err
 	}
 	req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
+
+	// sub2api-z: SIWC 透传路径同样按独立协议边界清洗请求体并按白名单重建出站头
+	if account.IsOpenAISIWC() {
+		if _, siwcErr := prepareOpenAISIWCHTTPRequest(req, c, account, body, token); siwcErr != nil {
+			return nil, siwcErr
+		}
+		return req, nil
+	}
 
 	// 透传客户端请求头（安全白名单）。
 	allowTimeoutHeaders := s.isOpenAIPassthroughTimeoutHeadersAllowed()
@@ -1061,6 +1073,10 @@ func (s *OpenAIGatewayService) handleFailoverErrorResponsePassthrough(
 	responseBody []byte,
 ) error {
 	body := s.redactAgentIdentitySensitiveBody(ctx, account, responseBody)
+	// sub2api-z: SIWC 终态资格拒绝不切号、不扣账号健康度
+	if isOpenAISIWCEligibilityRejection(account, resp.StatusCode, body) {
+		return writeOpenAISIWCEligibilityRejection(c, account, resp)
+	}
 
 	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
 	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
@@ -1112,6 +1128,10 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 ) error {
 	MarkResponseCommitted(c)
 	body := s.redactAgentIdentitySensitiveBody(ctx, account, responseBody)
+	// sub2api-z: SIWC 终态资格拒绝输出中性脱敏错误且不冷却账号
+	if isOpenAISIWCEligibilityRejection(account, resp.StatusCode, body) {
+		return writeOpenAISIWCEligibilityRejection(c, account, resp)
+	}
 
 	// cyber_policy 仍按原始 body 打内部标记，供 handler 事后写风控/邮件；面向客户端的
 	// 错误体在下方统一重建。cyber 是上游网络安全策略拦截，不冷却账号，

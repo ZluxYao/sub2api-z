@@ -944,8 +944,12 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			return s.sendErrorAndEnd(c, "No access token available")
 		}
 
-		// OAuth uses ChatGPT internal API
-		apiURL = chatgptCodexAPIURL
+		// sub2api-z: SIWC OAuth 直连官方 /v1/responses，普通 OAuth 走 ChatGPT Codex 内部端点
+		if credentialAccount.IsOpenAISIWC() {
+			apiURL = openai.SIWCResponsesURL
+		} else {
+			apiURL = chatgptCodexAPIURL
+		}
 	} else if credentialAccount.Type == "apikey" {
 		// API Key - use Platform API
 		authToken = credentialAccount.GetOpenAIProtocolAPIKey()
@@ -1023,8 +1027,12 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
 
-	// Set OAuth-specific headers for ChatGPT internal API
-	if isOAuth {
+	// sub2api-z: SIWC 账号连接测试走官方 Responses 清洗体 + 白名单出站头，不附带 Codex 身份头
+	if credentialAccount.IsOpenAISIWC() {
+		if _, siwcErr := prepareOpenAISIWCHTTPRequest(req, nil, credentialAccount, payloadBytes, authToken); siwcErr != nil {
+			return s.sendErrorAndEnd(c, siwcErr.Error())
+		}
+	} else if isOAuth {
 		req.Host = "chatgpt.com"
 		req.Header.Set("accept", "text/event-stream")
 		req.Header.Set("OpenAI-Beta", "responses=experimental")
@@ -1073,6 +1081,10 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			}
 			c.Request = c.Request.WithContext(markAgentIdentityTaskRecoveryTried(ctx))
 			return s.testOpenAIAccountConnection(c, account, modelID, prompt, mode)
+		}
+		// sub2api-z: SIWC 终态资格拒绝直接返回明确说明，不标记账号错误或扣分
+		if isOpenAISIWCEligibilityRejection(credentialAccount, resp.StatusCode, body) {
+			return s.sendErrorAndEnd(c, siwcNotEligibleMessage)
 		}
 		if resp.StatusCode == http.StatusTooManyRequests {
 			s.reconcileOpenAI429State(ctx, account, resp.Header, body)

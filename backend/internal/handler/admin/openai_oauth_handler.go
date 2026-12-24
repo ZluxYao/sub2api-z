@@ -109,6 +109,8 @@ func NewOpenAIOAuthHandler(
 type OpenAIGenerateAuthURLRequest struct {
 	ProxyID     *int64 `json:"proxy_id"`
 	RedirectURI string `json:"redirect_uri"`
+	Flow        string `json:"flow"`       // sub2api-z: 可选 "siwc" 启用 Sign in with ChatGPT 动态客户端授权
+	AccountID   *int64 `json:"account_id"` // sub2api-z: SIWC 重新授权时复用原账号 host_id/client_id/id_token_hint
 }
 
 // GenerateAuthURL generates OpenAI OAuth authorization URL
@@ -120,11 +122,20 @@ func (h *OpenAIOAuthHandler) GenerateAuthURL(c *gin.Context) {
 		req = OpenAIGenerateAuthURLRequest{}
 	}
 
-	result, err := h.openaiOAuthService.GenerateAuthURL(
+	var existingAccount *service.Account
+	if req.AccountID != nil && *req.AccountID > 0 {
+		if acc, err := h.adminService.GetAccount(c.Request.Context(), *req.AccountID); err == nil {
+			existingAccount = acc
+		}
+	}
+
+	result, err := h.openaiOAuthService.GenerateAuthURLWithFlow(
 		c.Request.Context(),
 		req.ProxyID,
 		req.RedirectURI,
 		oauthPlatformFromPath(c),
+		req.Flow,
+		existingAccount,
 	)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -138,7 +149,8 @@ func (h *OpenAIOAuthHandler) GenerateAuthURL(c *gin.Context) {
 type OpenAIExchangeCodeRequest struct {
 	SessionID   string `json:"session_id" binding:"required"`
 	Code        string `json:"code" binding:"required"`
-	State       string `json:"state" binding:"required"`
+	State       string `json:"state"`     // sub2api-z: SIWC 传完整回调 URL 时可由后端自动提取 state/client_id
+	ClientID    string `json:"client_id"` // sub2api-z: SIWC 显式传入动态签发的 client_id
 	RedirectURI string `json:"redirect_uri"`
 	ProxyID     *int64 `json:"proxy_id"`
 }
@@ -156,6 +168,7 @@ func (h *OpenAIOAuthHandler) ExchangeCode(c *gin.Context) {
 		SessionID:   req.SessionID,
 		Code:        req.Code,
 		State:       req.State,
+		ClientID:    req.ClientID,
 		RedirectURI: req.RedirectURI,
 		ProxyID:     req.ProxyID,
 	})
@@ -317,7 +330,8 @@ func (h *OpenAIOAuthHandler) CreateAccountFromOAuth(c *gin.Context) {
 	var req struct {
 		SessionID   string  `json:"session_id" binding:"required"`
 		Code        string  `json:"code" binding:"required"`
-		State       string  `json:"state" binding:"required"`
+		State       string  `json:"state"`
+		ClientID    string  `json:"client_id"`
 		RedirectURI string  `json:"redirect_uri"`
 		ProxyID     *int64  `json:"proxy_id"`
 		Name        string  `json:"name"`
@@ -335,6 +349,7 @@ func (h *OpenAIOAuthHandler) CreateAccountFromOAuth(c *gin.Context) {
 		SessionID:   req.SessionID,
 		Code:        req.Code,
 		State:       req.State,
+		ClientID:    req.ClientID,
 		RedirectURI: req.RedirectURI,
 		ProxyID:     req.ProxyID,
 	})
