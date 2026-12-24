@@ -184,6 +184,7 @@ export default {
     accounts: 'Accounts',
     accountLifecycle: 'Account Lifecycle',
     accountMonitor: 'Degradation Monitor',
+    costYield: 'Cost & Yield',
     plugins: 'Plugins',
     proxies: 'Proxies',
     redeemCodes: 'Redeem Codes',

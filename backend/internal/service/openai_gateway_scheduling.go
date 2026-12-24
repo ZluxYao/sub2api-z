@@ -1655,33 +1655,58 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	}
 
 	// ============ Layer 3: Fallback wait ============
-	sortAccountsByPriorityAndLastUsed(candidates, false)
-	if rateOrder.enabled {
-		sort.SliceStable(candidates, func(i, j int) bool {
-			return rateOrder.compare(candidates[i], candidates[j]) < 0
-		})
+	tryBuildLayer3WaitPlan := func(pool []*Account, poolRateOrder openAILegacyUpstreamRateOrder) (*AccountSelectionResult, error) {
+		if len(pool) == 0 {
+			return nil, nil
+		}
+		ordered := append([]*Account(nil), pool...)
+		sortAccountsByPriorityAndLastUsed(ordered, false)
+		if poolRateOrder.enabled {
+			sort.SliceStable(ordered, func(i, j int) bool {
+				return poolRateOrder.compare(ordered[i], ordered[j]) < 0
+			})
+		}
+		if requireCompact {
+			ordered = prioritizeOpenAICompactAccounts(ordered)
+		}
+		for _, acc := range ordered {
+			fresh := s.resolveFreshSchedulableOpenAIAccount(ctx, acc, platform, requestedModel, false, requiredCapability)
+			if fresh == nil {
+				continue
+			}
+			fresh = s.recheckSelectedOpenAIAccountFromDB(ctx, fresh, groupID, platform, requestedModel, requireCompact, requiredCapability)
+			if fresh == nil {
+				continue
+			}
+			if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, fresh, requestedModel, requireCompact) {
+				continue
+			}
+			return s.newSelectionResult(ctx, groupID, fresh, false, nil, &AccountWaitPlan{
+				AccountID:      fresh.ID,
+				MaxConcurrency: fresh.Concurrency,
+				Timeout:        cfg.FallbackWaitTimeout,
+				MaxWaiting:     cfg.FallbackMaxWaiting,
+			})
+		}
+		return nil, nil
 	}
-	if requireCompact {
-		candidates = prioritizeOpenAICompactAccounts(candidates)
+
+	if selection, selectErr := tryBuildLayer3WaitPlan(candidates, rateOrder); selectErr != nil {
+		return nil, selectErr
+	} else if selection != nil {
+		return selection, nil
 	}
-	for _, acc := range candidates {
-		fresh := s.resolveFreshSchedulableOpenAIAccount(ctx, acc, platform, requestedModel, false, requiredCapability)
-		if fresh == nil {
-			continue
+	// sub2api-z: 清爽池在 Layer 3 经 DB 复检全部失效时，回退到 softSpillover 建立排队计划，避免仍有可用号却误报无可用账号
+	if len(softSpillover) > 0 {
+		spillRateOrder := openAILegacyUpstreamRateOrder{}
+		if preferLowUpstreamRate {
+			spillRateOrder = newOpenAILegacyUpstreamRateOrder(softSpillover, time.Now(), s.openAIOAuthSchedulingRateMultiplier(ctx))
 		}
-		fresh = s.recheckSelectedOpenAIAccountFromDB(ctx, fresh, groupID, platform, requestedModel, requireCompact, requiredCapability)
-		if fresh == nil {
-			continue
+		if selection, selectErr := tryBuildLayer3WaitPlan(softSpillover, spillRateOrder); selectErr != nil {
+			return nil, selectErr
+		} else if selection != nil {
+			return selection, nil
 		}
-		if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, fresh, requestedModel, requireCompact) {
-			continue
-		}
-		return s.newSelectionResult(ctx, groupID, fresh, false, nil, &AccountWaitPlan{
-			AccountID:      fresh.ID,
-			MaxConcurrency: fresh.Concurrency,
-			Timeout:        cfg.FallbackWaitTimeout,
-			MaxWaiting:     cfg.FallbackMaxWaiting,
-		})
 	}
 
 	if requireCompact && baseCandidateCount > 0 {

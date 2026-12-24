@@ -98,6 +98,11 @@ func isClientCanceledTransportError(ctx context.Context, err error) bool {
 //
 // passthrough tags the Ops error event for the OpenAI passthrough forward path.
 func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Context, c *gin.Context, account *Account, err error, passthrough bool) error {
+	// sub2api-z: 本地 OpenAI OAuth 严格 RPM 硬闸属于主动限流保护而非上游传输故障，
+	// 统一转为可切换账号的 429 failover，避免 /v1/messages、透传、ChatCompletions、WS-HTTP Bridge 误报 502 或污染传输错误日志。
+	if errors.Is(err, ErrOpenAIOAuthRPMExhausted) {
+		return NewOpenAIOAuthRPMFailoverError()
+	}
 	if isClientCanceledTransportError(ctx, err) {
 		return err
 	}

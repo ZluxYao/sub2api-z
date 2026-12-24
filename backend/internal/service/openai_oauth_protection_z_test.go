@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -819,4 +820,231 @@ func TestOpenAIOAuthSticky_ReturningSessionPreservedAndEncryptedReasoningSuppres
 	require.Equal(t, int64(9101), selHeld.Account.ID, "with encrypted_content, busy sticky must hold WaitPlan on 9101 instead of immediate escape")
 	require.NotNil(t, selHeld.WaitPlan)
 	require.Equal(t, int64(9101), selHeld.WaitPlan.AccountID)
+}
+
+func TestOpenAIOAuthRPMExhausted_TransportErrorReturns429FailoverWithoutOpsError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+	svc := &OpenAIGatewayService{}
+	acc := &Account{ID: 9201, Name: "plus-1", Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	err := svc.handleOpenAIUpstreamTransportError(context.Background(), c, acc, errors.Join(ErrOpenAIOAuthRPMExhausted, errors.New("account=9201 rpm=20/20")), true)
+
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
+	require.Equal(t, http.StatusTooManyRequests, failoverErr.ClientStatusCode)
+	_, hasOpsErr := c.Get(OpsUpstreamErrorMessageKey)
+	require.False(t, hasOpsErr, "local RPM hard cap must not record a fake upstream transport error")
+}
+
+func TestOpenAIOAuthRPMHardLimit_PreviousResponseLayerSkipsWithoutDeletingBinding(t *testing.T) {
+	ctx := context.Background()
+	groupID := int64(77)
+	accounts := []Account{
+		{
+			ID:          9301,
+			Name:        "plus-pinned",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 1,
+			Priority:    1,
+			GroupIDs:    []int64{groupID},
+			Credentials: map[string]any{"plan_type": "plus"},
+			Extra:       map[string]any{"responses_websockets_v2_enabled": true, "openai_ws_mode": "ctx_pool"},
+		},
+		{
+			ID:          9302,
+			Name:        "plus-healthy",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 1,
+			Priority:    1,
+			GroupIDs:    []int64{groupID},
+			Credentials: map[string]any{"plan_type": "plus"},
+			Extra:       map[string]any{"responses_websockets_v2_enabled": true, "openai_ws_mode": "ctx_pool"},
+		},
+	}
+
+	cfg := &config.Config{}
+	cfg.Gateway.Scheduling.LoadBatchEnabled = true
+	cfg.Gateway.OpenAIWS.Enabled = true
+	cfg.Gateway.OpenAIWS.OAuthEnabled = true
+	cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+
+	rpmCache := newStubStrictRPMCache()
+	rpmCache.counts[9301] = 20 // 100% of Plus BaseRPM (20)
+
+	svc := &OpenAIGatewayService{
+		accountRepo:        schedulerTestOpenAIAccountRepo{accounts: accounts},
+		cfg:                cfg,
+		concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{}),
+	}
+	svc.SetProtectionCaches(newStubSessionLimitCache(), rpmCache)
+	store := svc.getOpenAIWSStateStore()
+	require.NoError(t, store.BindResponseAccount(ctx, groupID, "resp_rpm_hard_1", 9301, time.Hour))
+
+	// At 100% RPM: previous_response_id layer skips 9301 without deleting the binding, falling through to healthy 9302.
+	sel, decision, err := svc.SelectAccountWithScheduler(ctx, &groupID, "resp_rpm_hard_1", "sess-prev-1", "gpt-5.4", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.NotNil(t, sel)
+	require.Equal(t, int64(9302), sel.Account.ID)
+	require.False(t, decision.StickyPreviousHit)
+
+	// Binding must still exist so once RPM window resets, 9301 can be reused again.
+	boundID, err := store.GetResponseAccount(ctx, groupID, "resp_rpm_hard_1")
+	require.NoError(t, err)
+	require.Equal(t, int64(9301), boundID, "transient 100% RPM skip must preserve previous_response_id binding")
+
+	rpmCache.counts[9301] = 5
+	selRecovered, decisionRecovered, err := svc.SelectAccountWithScheduler(ctx, &groupID, "resp_rpm_hard_1", "sess-prev-1", "gpt-5.4", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.NotNil(t, selRecovered)
+	require.Equal(t, int64(9301), selRecovered.Account.ID)
+	require.True(t, decisionRecovered.StickyPreviousHit)
+}
+
+type flakyRecheckOpenAIAccountRepo struct {
+	schedulerTestOpenAIAccountRepo
+	getByIDOverride map[int64]*Account
+}
+
+func (r flakyRecheckOpenAIAccountRepo) GetByID(ctx context.Context, id int64) (*Account, error) {
+	if acc, ok := r.getByIDOverride[id]; ok {
+		return acc, nil
+	}
+	return r.schedulerTestOpenAIAccountRepo.GetByID(ctx, id)
+}
+
+func TestOpenAIOAuthLegacyScheduler_Layer3FallsBackToSoftSpilloverWhenCleanPoolInvalidated(t *testing.T) {
+	ctx := context.Background()
+	groupID := int64(88)
+	cleanAcc := Account{
+		ID:          9401,
+		Name:        "plus-clean-stale",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 1,
+		Priority:    1,
+		GroupIDs:    []int64{groupID},
+		Credentials: map[string]any{"plan_type": "plus"},
+	}
+	spillAcc := Account{
+		ID:          9402,
+		Name:        "plus-spill-busy",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 1,
+		Priority:    1,
+		GroupIDs:    []int64{groupID},
+		Credentials: map[string]any{"plan_type": "plus"},
+	}
+
+	// Mark cleanAcc as rate-limited in DB (simulating snapshot stale vs DB recheck), while both accounts are concurrency-full.
+	limitedClean := cleanAcc
+	future := time.Now().Add(5 * time.Minute)
+	limitedClean.RateLimitResetAt = &future
+
+	repo := flakyRecheckOpenAIAccountRepo{
+		schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{cleanAcc, spillAcc}},
+		getByIDOverride: map[int64]*Account{
+			cleanAcc.ID: &limitedClean,
+		},
+	}
+
+	cfg := &config.Config{}
+	cfg.Gateway.Scheduling.LoadBatchEnabled = true
+	cfg.Gateway.Scheduling.FallbackWaitTimeout = 10 * time.Second
+	cfg.Gateway.Scheduling.FallbackMaxWaiting = 5
+
+	concCache := schedulerTestConcurrencyCache{
+		loadMap: map[int64]*AccountLoadInfo{
+			cleanAcc.ID: {AccountID: cleanAcc.ID, CurrentConcurrency: 1, LoadRate: 100},
+			spillAcc.ID: {AccountID: spillAcc.ID, CurrentConcurrency: 1, LoadRate: 100},
+		},
+		acquireResults: map[int64]bool{
+			cleanAcc.ID: false,
+			spillAcc.ID: false,
+		},
+	}
+	sessCache := newStubSessionLimitCache()
+	rpmCache := newStubStrictRPMCache()
+	svc := &OpenAIGatewayService{
+		accountRepo:        repo,
+		cfg:                cfg,
+		concurrencyService: NewConcurrencyService(concCache),
+		schedulerSnapshot:  &SchedulerSnapshotService{accountRepo: repo},
+	}
+	svc.SetProtectionCaches(sessCache, rpmCache)
+	// Make spillAcc full on active sessions (1/1) so it lands in softSpillover while cleanAcc stays in candidates.
+	_, _ = svc.RegisterOpenAIOAuthSession(ctx, &spillAcc, "sess-existing-on-9402")
+
+	sel, err := svc.SelectAccountWithLoadAwareness(ctx, &groupID, "sess-new-layer3", "gpt-5.4", nil)
+	require.NoError(t, err)
+	require.NotNil(t, sel)
+	require.Equal(t, spillAcc.ID, sel.Account.ID, "when clean pool candidates fail DB recheck in Layer 3, must fall back to softSpillover WaitPlan")
+	require.NotNil(t, sel.WaitPlan)
+	require.Equal(t, spillAcc.ID, sel.WaitPlan.AccountID)
+}
+
+func TestOpenAIOAuthRPMExhausted_WSHTTPBridgeReturns429And1013InsteadOf502(t *testing.T) {
+	rpmCache := newStubStrictRPMCache()
+	rpmCache.counts[9501] = 20 // 100% of Plus BaseRPM (20)
+
+	svc := &OpenAIGatewayService{httpUpstream: &httpUpstreamRecorder{}}
+	svc.SetProtectionCaches(newStubSessionLimitCache(), rpmCache)
+	account := &Account{
+		ID:          9501,
+		Name:        "plus-ws-bridge",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Concurrency: 1,
+		Credentials: map[string]any{"plan_type": "plus"},
+	}
+
+	// turn == 1: returns 429 failover error so handler switches accounts.
+	var turn1Written [][]byte
+	_, err := svc.proxyOpenAIWSHTTPBridgeTurn(
+		context.Background(), nil, account, "token",
+		[]byte(`{"type":"response.create","model":"gpt-5.4","input":"hi"}`),
+		64, "gpt-5.4", "", "", "", "cache-id", 1,
+		nil,
+		func(msg []byte) error {
+			turn1Written = append(turn1Written, append([]byte(nil), msg...))
+			return nil
+		},
+	)
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
+	require.Empty(t, turn1Written)
+
+	// turn == 2: writes 429 client error event and returns 1013 StatusTryAgainLater close error (not 502).
+	var turn2Written [][]byte
+	_, err = svc.proxyOpenAIWSHTTPBridgeTurn(
+		context.Background(), nil, account, "token",
+		[]byte(`{"type":"response.create","model":"gpt-5.4","input":"next"}`),
+		64, "gpt-5.4", "", "", "", "cache-id", 2,
+		nil,
+		func(msg []byte) error {
+			turn2Written = append(turn2Written, append([]byte(nil), msg...))
+			return nil
+		},
+	)
+	var closeErr *OpenAIWSClientCloseError
+	require.ErrorAs(t, err, &closeErr)
+	require.Equal(t, coderws.StatusTryAgainLater, closeErr.statusCode)
+	require.Len(t, turn2Written, 1)
+	require.Contains(t, string(turn2Written[0]), `"status":429`)
+	require.NotContains(t, string(turn2Written[0]), `"status":502`)
 }

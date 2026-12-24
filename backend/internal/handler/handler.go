@@ -47,6 +47,8 @@ type AdminHandlers struct {
 	AccountLifecycle       *admin.AccountLifecycleHandler
 	// sub2api-z: 原生账号智商监控与健康分组调度
 	AccountMonitor         *admin.AccountMonitorHandler
+	// sub2api-z: 成本与产出台账
+	CostYield              *admin.CostYieldHandler
 }
 
 // Handlers contains all HTTP handlers

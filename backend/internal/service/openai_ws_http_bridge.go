@@ -15,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
+	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -631,6 +632,21 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 		if err != nil {
+			// sub2api-z: WS-HTTP Bridge 触发本地 OpenAI OAuth 严格 RPM 硬闸时：首轮转 429 切号，后续轮次发 429 事件并以 1013 引导重连（不误报 502）
+			if errors.Is(err, ErrOpenAIOAuthRPMExhausted) {
+				if turn == 1 {
+					return nil, NewOpenAIOAuthRPMFailoverError()
+				}
+				clientError := buildOpenAIWSHTTPBridgeErrorEvent(http.StatusTooManyRequests, "OpenAI OAuth account RPM protection limit reached, please retry later")
+				if writeErr := writeClientMessage(clientError); writeErr == nil {
+					markOpenAIWSClientVisibleFailure(c, "error", clientError)
+				}
+				return nil, NewOpenAIWSClientCloseError(
+					coderws.StatusTryAgainLater,
+					"account RPM protection limit reached, please retry later",
+					err,
+				)
+			}
 			if turn == 1 {
 				return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)
 			}

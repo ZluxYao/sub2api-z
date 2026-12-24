@@ -138,6 +138,9 @@ func RegisterAdminRoutes(
 
 		// sub2api-z: 原生账号智商监控与健康分组调度
 		registerAccountMonitorRoutes(admin, h)
+
+		// sub2api-z: 成本与产出月度台账
+		registerCostYieldRoutes(admin, h)
 	}
 }
 
@@ -215,6 +218,22 @@ func registerAccountMonitorRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		monitor.GET("/dispatch-logs", h.Admin.AccountMonitor.ListDispatchLogs)
 		monitor.GET("/legacy-plugin/preview", h.Admin.AccountMonitor.PreviewLegacyImport)
 		monitor.POST("/legacy-plugin/import", h.Admin.AccountMonitor.ImportFromLegacyPlugin)
+	}
+}
+
+// sub2api-z: 注册成本与产出路由。
+func registerCostYieldRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	if h == nil || h.Admin == nil || h.Admin.CostYield == nil {
+		return
+	}
+	cy := admin.Group("/cost-yield")
+	{
+		cy.GET("/overview", h.Admin.CostYield.GetOverview)
+		cy.GET("/targets", h.Admin.CostYield.SearchTargets)
+		cy.PUT("/settings", h.Admin.CostYield.UpdateSettings)
+		cy.POST("/entries", h.Admin.CostYield.CreateEntry)
+		cy.PUT("/entries/:id", h.Admin.CostYield.UpdateEntry)
+		cy.DELETE("/entries/:id", h.Admin.CostYield.DeleteEntry)
 	}
 }
 

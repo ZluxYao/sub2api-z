@@ -1810,6 +1810,42 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			return
 		}
 
+		// sub2api-z: /v1/messages 转 OpenAI OAuth 同步登记活跃会话与严格 RPM 预扣，防止绕过会话计数并在超限时直接 429 切号
+		msgSessionAllowed, msgSessionNewlyRegistered := h.gatewayService.RegisterOpenAIOAuthSession(c.Request.Context(), account, sessionHash)
+		if !msgSessionAllowed {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			failedAccountIDs[account.ID] = struct{}{}
+			lastFailoverErr = &service.UpstreamFailoverError{
+				StatusCode:       http.StatusTooManyRequests,
+				ClientStatusCode: http.StatusTooManyRequests,
+				ClientMessage:    "OpenAI OAuth account active session limit reached, please retry later",
+			}
+			if switchCount < maxAccountSwitches {
+				switchCount++
+				continue
+			}
+			h.handleAnthropicFailoverExhausted(c, lastFailoverErr, streamStarted)
+			return
+		}
+		if rpmErr := h.gatewayService.TryAcquireOpenAIOAuthRPMForSend(c.Request.Context(), account); rpmErr != nil {
+			if msgSessionNewlyRegistered {
+				h.gatewayService.UnregisterOpenAIOAuthSession(c.Request.Context(), account, sessionHash)
+			}
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			failedAccountIDs[account.ID] = struct{}{}
+			lastFailoverErr = service.NewOpenAIOAuthRPMFailoverError()
+			if switchCount < maxAccountSwitches {
+				switchCount++
+				continue
+			}
+			h.handleAnthropicFailoverExhausted(c, lastFailoverErr, streamStarted)
+			return
+		}
+
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
 		forwardStart := time.Now()
 
@@ -1830,8 +1866,14 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			if isPoolAttemptMsg {
 				forwardCtx = attemptPolicyMsg.AttemptCtx
 			}
+			// sub2api-z: 标记本轮尝试已预扣 RPM，避免 doOpenAIUpstreamOnce 首跳双扣
+			forwardCtx = service.WithOpenAIOAuthRPMReservation(forwardCtx, account)
 			return h.gatewayService.ForwardAsAnthropic(forwardCtx, c, account, forwardBody, promptCacheKey, defaultMappedModel)
 		}()
+		// sub2api-z: 若新登记的活跃会话在任何响应写出前即失败，释放该会话槽位避免泄漏占坑
+		if err != nil && msgSessionNewlyRegistered && service.OpenAICompactKeepaliveAdjustedWrittenSize(c) == writerSizeBeforeForward {
+			h.gatewayService.UnregisterOpenAIOAuthSession(c.Request.Context(), account, sessionHash)
+		}
 		var cyberBlockBodyMsg []byte
 		if service.GetOpsCyberPolicy(c) != nil {
 			cyberBlockBodyMsg = body
@@ -3726,7 +3768,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				ClientStatusCode: http.StatusTooManyRequests,
 				ClientMessage:    "OpenAI OAuth account active session limit reached, please retry later",
 			}
-			if switchCount < maxAccountSwitches {
+			if !strictPreviousResponseAffinity && switchCount < maxAccountSwitches {
 				switchCount++
 				continue
 			}
@@ -3740,7 +3782,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			releaseAccountSlot()
 			failedAccountIDs[account.ID] = struct{}{}
 			lastFailoverErr = service.NewOpenAIOAuthRPMFailoverError()
-			if switchCount < maxAccountSwitches {
+			if !strictPreviousResponseAffinity && switchCount < maxAccountSwitches {
 				switchCount++
 				continue
 			}

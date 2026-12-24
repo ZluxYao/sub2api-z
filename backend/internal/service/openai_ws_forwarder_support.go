@@ -656,6 +656,10 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 	if vetoed, _ := openAIProfitControlVetoReason(ctx, account); vetoed {
 		return 0, nil, "", nil
 	}
+	// sub2api-z: OpenAI OAuth 100% 严格 RPM 硬顶属于分钟级瞬态状态，前置跳过本次复用而不删绑定，避免抢槽后又被发包前 RPM 闸门打回。
+	if !s.isOpenAIOAuthRPMHardAllowed(ctx, account) {
+		return 0, nil, "", nil
+	}
 	if s.schedulerSnapshot != nil && s.accountRepo != nil {
 		latest, latestErr := s.accountRepo.GetByID(ctx, account.ID)
 		if errors.Is(latestErr, ErrAccountNotFound) {

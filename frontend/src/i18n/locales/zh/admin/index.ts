@@ -9,6 +9,7 @@ import promptAudit from './promptAudit'
 import plugins from './plugins'
 import accountLifecycle from './accountLifecycle'
 import accountMonitor from './accountMonitor'
+import costYield from './costYield'
 
 export default {
   ...overview,
@@ -22,4 +23,5 @@ export default {
   ...plugins,
   ...accountLifecycle,
   ...accountMonitor,
+  ...costYield,
 }

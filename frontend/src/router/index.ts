@@ -574,6 +574,19 @@ const routes: RouteRecordRaw[] = [
       descriptionKey: 'admin.accountMonitor.description'
     }
   },
+  // sub2api-z: 成本与产出月度台账页面
+  {
+    path: '/admin/cost-yield',
+    name: 'AdminCostYield',
+    component: () => import('@/views/admin/CostYieldView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Cost & Yield',
+      titleKey: 'admin.costYield.title',
+      descriptionKey: 'admin.costYield.description'
+    }
+  },
   {
     path: '/admin/plugins',
     name: 'AdminPlugins',

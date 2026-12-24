@@ -4,6 +4,161 @@
 
 ---
 
+## 2026-12-24 · 拉取 `CLIProxyAPI`（CPA `v8.1.37`）并源码对比换号对话标识处理策略
+
+- **问题与需求**：拉取 `router-for-me/CLIProxyAPI` 最新代码至参考目录，核查 CPA 最新版在换号（跨账号 failover）时是否会清理对话标识，并与 `sub2api-z`（`v0.2.32-z.19`）当前处理机制逐项对比。
+- **操作与核查范围**（纯只读拉取与源码核查）：
+  - 浅克隆（`--depth=50`）`https://github.com/router-for-me/CLIProxyAPI.git` 至 [refs/CLIProxyAPI](file:///Users/zlux/subPlugin/refs/CLIProxyAPI)（HEAD `8dbe34f` / `v8.1.37`，2026-12-23）；
+  - 核查 CPA 调度与各 Executor：`sdk/cliproxy/auth/{selector,conductor_execution,conductor_home_execution,home_session_alias,conductor_claude_thread}.go`、`internal/runtime/executor/{antigravity_executor,antigravity_executor_request,claude_executor_cloaking,claude_executor_request,codex_executor_execute,codex_executor_request,codex_websockets_execute,codex_websockets_request,openai_responses_signature}.go`、`internal/runtime/executor/helps/{antigravity_agent_envelope,antigravity_signature_scrub,claude_credential_identity,derived_session}.go`、`sdk/api/handlers/openai/openai_responses_websocket.go`；
+  - 核查 `sub2api-z` 对应实现：`backend/internal/service/{openai_codex_account_identity,openai_codex_fingerprint,openai_codex_turn_state,openai_ws_state_store,openai_oauth_protection_z,openai_gateway_forward,openai_gateway_passthrough,identity_service,gateway_upstream_request,antigravity_gateway_gemini}.go`、`backend/internal/handler/openai_gateway_handler.go`、`backend/internal/pkg/antigravity/request_transformer.go`。
+- **核心核查结论**：
+  1. **CPA `v8.1.37` 并非全平台统一清理，而是按上游分三套策略**：
+     - **Antigravity（唯一消费 `CrossAccountFailoverMetadataKey` 的 Executor）**：换号时按 `authID` 重哈希 `request.sessionId`、重映射 Agent `cascade_id`/`trajectory_id`/`prompt_id`、轮换非 Agent `requestId`/`labels.request_id`，并主动清洗跨号 `thoughtSignature`；
+     - **Claude**：非原生/伪装流量通过 `ClaudeAgentSessionUUIDForRequestWithCredential`（与 `de9cd27` 新增的 `deriveClaudeDeterministicPromptID`）按「凭据 + 会话」重派生 `session_id` 与 `cc_prompt_id`/`X-Claude-Code-Prompt-Id`，换号自然变化；原生 Claude Code 保留 `session_id` 仅重写 `device_id`/`account_uuid`；Claude Thread 强锁原号不可用即返 `404 thread_not_found`；
+     - **Codex / OpenAI**：**未**消费 `CrossAccountFailoverMetadataKey`，`prompt_cache_key` / `Session-Id` / `Conversation_id` 不带账号维度，`X-Codex-Turn-State` / `X-Codex-Window-Id` / `Thread-Id` 原样透传，同属 GPT/Codex 换号也不预剥离 `encrypted_content`（仅 HTTP 路径及 WS 失配时删除 `previous_response_id`）。
+  2. **`sub2api-z` 当前处理**：
+     - **OpenAI / Codex（显著严于 CPA）**：默认 `codex_fingerprint_mode=full` + 账号命名空间对 `session-id`/`thread-id`/`x-codex-window-id`/`turn_id`/`prompt_cache_key`/`client_metadata` 等全量按「目标账号 + API Key」确定性重派生（换号即换全新自洽身份）；出站 3 处挂齐 `guardOpenAICodexTurnStateEcho`/`Payload` 按溯源表精准剥离旧号 `x-codex-turn-state` 且 WS `stateStore` 按 `accountID` 隔离；HTTP/WS 跨号发包前主动调用 `StripOpenAIEncryptedReasoningForCrossAccount` 净化旧号密文；
+     - **Claude**：通过 `RewriteUserIDWithMasking` 按 `SHA256(accountID::sessionUUID)`（或 15m 账号随机伪装 ID）重写 `metadata.user_id` 并同步覆盖 `X-Claude-Code-Session-Id`；
+     - **Antigravity（弱于 CPA）**：`SessionID` 未混入 `accountID`，无换号轮换 `requestId`/`cascade_id`，`thoughtSignature` 为上游报 400 后被动清理重试。
+- **改动**：仅新增只读参考仓 `refs/CLIProxyAPI` 并登记本条调研日志；未修改任何自研业务代码、版本或构建产物。
+- **验证方法与结果**：纯源码静态核查，未执行编译或运行时测试。
+- **状态**：已完成拉取与对比交付。
+
+---
+
+## 2026-12-24 · `v0.2.32-z.20` 发版：Z-10「成本与产出」月度台账与数据总览（含调度 3 处边界收口）
+
+- **需求**：在 `sub2api-z` 管理后台左侧新增独立「成本与产出」页面（`/admin/cost-yield`），支持顶部切换「全部汇总 / 指定账号 / 指定 API Key」，按自然月展示 1 号至月底每天的 Token 总数与标准金额（USD），支持记录一级总账（如一次性运营拨款）与可选二级拆分明细（未拆分余量自动默认归入「账号」，可随时拆出代理 IP / 服务器 / 外部渠道 / 其他并填写备注），同步记录人民币（CNY）与美刀（USD）且支持设置全局默认汇率，并自动联动核算折算成本（每产 $1 标准额度花费多少元与进货倍率），先本地启动带模拟数据展示供确认。
+- **具体改动与涉及文件**：
+  1. **数据库独立迁移（零改动官方表）**：
+     - [259_cost_yield_ledger.sql](file:///Users/zlux/subPlugin/sub2api-z/backend/migrations/259_cost_yield_ledger.sql) 与 [cost_yield_migration_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/migrations/cost_yield_migration_test.go)：新增 `cost_yield_settings`（全局默认汇率 `default_usd_to_cny`）、`cost_ledger_entries`（一级总账，同时存 `amount_cny` / `amount_usd` / `exchange_rate` / `default_category` / 可选 `scope_type`+`scope_id`）及 `cost_ledger_items`（二级拆分明细，外键级联删除，支持单条绑定账号或 API Key）。
+  2. **后端仓储、服务、处理器与路由注入**：
+     - [cost_yield_service_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/cost_yield_service_z.go) 与 [cost_yield_service_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/cost_yield_service_z_test.go)：实现自然月 1..N 日完整补零序列、双币种自动折算、未拆分余量自动归入默认分类（默认 `account`）、拆分超额拦截、范围联动成本归集与 `CNY/$1` 折算成本及进货倍率计算；
+     - [cost_yield_repo_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/cost_yield_repo_z.go)：实现 PostgreSQL 事务 CRUD、`usage_logs` 按 `Asia/Shanghai` 自然日聚合（并在账号/全盘历史月份自动融合 `account_lifecycle_daily_stats` 归档数据），以及账号（含已归档）与 API Key 检索；
+     - [cost_yield_handler_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/admin/cost_yield_handler_z.go) 与 [cost_yield_handler_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/admin/cost_yield_handler_z_test.go)：提供 `GET /overview`、`GET /targets`、`PUT /settings`、`POST /entries`、`PUT /entries/:id`、`DELETE /entries/:id`；
+     - 挂载点：[repository/wire.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/wire.go)、[service/wire.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/wire.go)、[handler/handler.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/handler.go)、[handler/wire.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/wire.go)、[cmd/server/wire_gen.go](file:///Users/zlux/subPlugin/sub2api-z/backend/cmd/server/wire_gen.go)、[routes/admin.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/server/routes/admin.go)。
+  3. **前端页面、弹窗、路由、侧边栏与中英双语 i18n**：
+     - [costYield.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/api/admin/costYield.ts)、[CostLedgerEntryModal.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/components/admin/costYield/CostLedgerEntryModal.vue)、[CostYieldView.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/views/admin/CostYieldView.vue) 及 [CostYieldView.spec.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/views/admin/__tests__/CostYieldView.spec.ts)：完整实现顶部范围切换 + 搜索下拉 + 自然月切换 + 默认汇率设置弹窗 + 4 项 KPI 卡片 + Chart.js 双轴每日趋势图（双轴/USD/Token 切换）+ 一二级成本台账（占比色条、显式绿色「未拆分余量 · 默认归入账号」行、编辑/拆分弹窗与带影响提示的删除确认）+ 1..N 每日明细表（含仅看有产出天与 CSV 导出）；
+     - 挂载与双语：[api/admin/index.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/api/admin/index.ts)、[router/index.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/router/index.ts)、[AppSidebar.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/components/layout/AppSidebar.vue)、[zh/admin/costYield.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/zh/admin/costYield.ts)、[en/admin/costYield.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/en/admin/costYield.ts)、[zh/admin/index.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/zh/admin/index.ts)、[en/admin/index.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/en/admin/index.ts)、[zh/common.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/zh/common.ts)、[en/common.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/en/common.ts)。
+  4. **本地单端口模拟预览服务**：
+     - [cmd/cost-yield-preview/main.go](file:///Users/zlux/subPlugin/sub2api-z/backend/cmd/cost-yield-preview/main.go)：直接复用生产版 `CostYieldService` + `CostYieldHandler`，内置近 3 个月 6 个账号与 5 把 API Key 的模拟每日产出与示例一二级台账数据，单端口（`http://127.0.0.1:18080/preview`）同时托管已构建前端与 API。
+- **验证方法与结果**（本机自动化单测、静态检查、完整构建与浏览器交互实测）：
+  - 后端：`go test -v -tags=unit ./migrations -run TestCostYield`、`go test -v -race -tags=unit ./internal/service -run TestCostYield`、`go test -v -race -tags=unit ./internal/handler/admin -run TestCostYield`、`go vet ./internal/service/... ./internal/repository/... ./internal/handler/... ./cmd/server/...`、`go build -tags embed -o /dev/null ./cmd/server` **全部通过**；
+  - 前端：`pnpm run check:i18n`（3/3）、`vue-tsc -b`、`pnpm run build`、`pnpm vitest run src/views/admin/__tests__/CostYieldView.spec.ts` **全部通过**；
+  - 浏览器实测（单端口预览 `http://127.0.0.1:18080/preview`）：实测桌面端（`1440×900`）、平板（`768×1024`）与手机窄屏（`390×844`），走通「全部汇总 → 指定账号（`pro-us-01`）→ 指定 API Key（`生产主站 Key`）→ 新建一级+二级拆分记录保存 → 核对 KPI 与余量自动归账号 → 删除确认还原 → 默认汇率弹窗取消」全流程；并根据初轮实测修复了 390px 窄屏台账卡片标题换行挤压、~1280px 顶栏副标题过长以及预览壳层杂项 404 日志问题，已重编前端与预览服务。
+- **2026-12-24 交互调整（顶部分拆「成本录入」与「Token 产出」双标签）**：
+  - 按用户预览反馈，将 [CostYieldView.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/views/admin/CostYieldView.vue) 顶部拆分为两个独立主标签：
+    1. **「成本录入」**：顶部展示当月总投入成本、账号成本（含未拆分）、非账号拆分（IP/服务器等）与全盘进货倍率 4 张成本卡，下方专注展示一二级成本台账与分类占比色条；
+    2. **「Token 产出」**：在标签内顶部放置「全部汇总 / 指定账号 / 指定 API Key」切换与搜索下拉，下方展示月度 Token/标准金额/联动成本/折算倍率 4 卡、每日双轴趋势图与 1..N 每日明细表（支持导出 CSV）；
+  - 同步更新双语 [zh/admin/costYield.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/zh/admin/costYield.ts)、[en/admin/costYield.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/en/admin/costYield.ts) 与单测 [CostYieldView.spec.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/views/admin/__tests__/CostYieldView.spec.ts)；
+  - **本次验证**：`pnpm run check:i18n`、`vue-tsc -b`、`pnpm run build` 与 `CostYieldView.spec.ts` 全部通过；本轮浏览器二次自动巡检因内置浏览器子代理返回地域前置条件错误未能完成，已由本地单端口服务 `http://127.0.0.1:18080/admin/cost-yield` 实时托管最新构建产物待用户直接刷新查看。
+- **2026-12-24 交互二轮调整（「指定用户」替换「指定账号」+ 自定义日期筛选 + 汇率归位「成本录入」）**：
+  - 按用户截图反馈完成 3 项调整：① `Token 产出` 范围筛选与成本录入弹窗绑定对象改为「全部汇总 / **指定用户（`user_id`）** / 指定 API Key」，后端 `cost_yield_service_z.go`、`cost_yield_repo_z.go`、`cost_yield_handler_z.go` 与预览服务同步补齐 `users` 表检索、`usage_logs.user_id` 聚合与用户模拟数据；② 顶部日期筛选新增「按月 / **自定义日期**」切换，后端 `GET /overview` 支持 `start_date` + `end_date`（最长 366 天，自动按 `entry_date` 过滤区间成本并补齐逐日序列，图表自定义区间 X 轴改显 `MM-DD`）；③ 「默认汇率 `1 USD = ¥7.25`」按钮仅在「成本录入」标签内显示，「Token 产出」标签不再重复透出。
+  - **本次验证**：`go test -v -race -tags=unit ./internal/service -run TestCostYield`（含自定义日期区间用例）、`go test -v -race -tags=unit ./internal/handler/admin -run TestCostYield`、`go vet`、`go build -tags embed ./cmd/server`、`pnpm run check:i18n`、`vue-tsc -b`、`pnpm run build` 与 `CostYieldView.spec.ts` 全部通过；已重启本地预览服务 `http://127.0.0.1:18080`。
+- **2026-12-24 交互三轮精简（产出页去记账入口 + 二级台账默认收起点击展开）**：
+  - 按用户截图反馈进一步精简页面：① 「Token 产出」页彻底移除「为当前对象记一笔」等记账入口及每日明细表中的「当日入账成本」列，KPI 聚焦「Token 总数 / 标准金额(USD) / Token 结构拆分 / 折算参考」；② 「成本录入」页的成本台账改为紧凑一行式一级列表，去掉卡片内重复的「记录成本」按钮与「全盘」冗余标签，无二级拆分的条目不再渲染重复的绿色余量行，有二级拆分的条目**默认收起**，点击行或 `N 项拆分` 箭头后才展开二级明细与剩余归属行。
+  - **本次验证**：`pnpm run check:i18n`、`vue-tsc -b`、`pnpm run build` 与 `CostYieldView.spec.ts`（新增默认折叠与点击展开断言 + 产出页无记账按钮断言）全部通过。
+- **2026-12-24 交互四轮精简（成本录入弹窗移除「归属范围 / 绑定对象」）**：
+  - 按用户截图反馈，移除 [CostLedgerEntryModal.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/components/admin/costYield/CostLedgerEntryModal.vue) 一级总账的「归属范围（可选联动）」下拉与二级拆分的「绑定对象」列，二级拆分收紧为单行录入（分类 / 明细说明 / 币种与金额 / 备注 / 移除），成本记录统一记为全局运营成本；同步清理预览默认种子数据的单对象绑定示例。
+- **2026-12-24 新增顶部首位「数据总览」标签（按周/按月/自定义/累计全部 + 美元/人民币切换 + 产出收益预估）**：
+  - 后端（[259_cost_yield_ledger.sql](file:///Users/zlux/subPlugin/sub2api-z/backend/migrations/259_cost_yield_ledger.sql)、[cost_yield_service_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/cost_yield_service_z.go)、[cost_yield_repo_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/cost_yield_repo_z.go)、[cost_yield_handler_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/admin/cost_yield_handler_z.go)）：`cost_yield_settings` 补齐 `default_discount_zhe`（默认 `3.00` 折 = `30%`，`PUT /settings` 支持局部更新汇率或折扣）；`GET /overview` 新增 `all_time=true` 全历史累计模式、全历史累计账目数与成本、每百万 Token 美元/人民币成本、`queried_at` 与 `latest_data_at`。
+  - 前端（新增 [CostYieldOverviewPanel.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/components/admin/costYield/CostYieldOverviewPanel.vue)，挂载为 [CostYieldView.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/views/admin/CostYieldView.vue) 顶部首位「数据总览」标签）：支持「按周 / 按月 / 自定义日期 / 累计全部」周期切换、「美元 \$ / 人民币 ¥」口径切换、6 张 3×2 核心产出成本卡（高亮「每 \$1 标准产出成本」）、Token 拆分与查询时间戳注脚、「产出收益预估」折扣输入与持久化保存（实时计算预估收入 / 同期净成本 / 预估利润 / 预估 ROI）及总表/计算结果 CSV 导出；同步调优预览模拟用量量级使单价与 ROI 贴近线上实景。
+  - **本次验证**：`go test -tags=unit ./migrations -run TestCostYield`、`go test -race -tags=unit ./internal/service -run TestCostYield`（含 `all_time=true` 与折扣保存用例）、`go test -race -tags=unit ./internal/handler/admin -run TestCostYield`、`go vet`、`go build -tags embed ./cmd/server`、`pnpm run check:i18n`、`vue-tsc -b`、`pnpm run build` 与 `CostYieldView.spec.ts` 全部通过；已重启本地预览服务 `http://127.0.0.1:18080`。
+- **已知限制 / 未验证项**：
+  - 本次本地交叉编译产物为 [sub2api_0.2.32-z.20_linux_amd64](file:///Users/zlux/subPlugin/sub2api-z/dist/sub2api_0.2.32-z.20_linux_amd64)（`131M`，SHA-256：`4c7df5b4110e36b5eb9f89f9bb896f0d86f4c60d3f8e291a7db0d1fed654d166`），线上正式 Release 包同步由 GitHub Actions `v0.2.32-z.20` 标签自动构建发布；
+  - 预览阶段基于内存模拟仓储完成交互与计算验证，尚未在真实 PostgreSQL 实例执行 `259_cost_yield_ledger.sql` 迁移与生产 `usage_logs` 实查，待升级至线上后验收。
+- **版本与交付状态**：`backend/cmd/server/VERSION` 已更新为 `0.2.32-z.20`，在 `main-z` 提交并打 annotated tag `v0.2.32-z.20` 推送至 `origin` 触发 GitHub Release 构建。
+
+---
+
+## 2026-12-24 · 咨询：输出 `public` 模式下 5 张核心表完整数据字典
+
+- **用户需求**：整理 `sub2api` 数据库 `public` 模式下 `usage_logs`、`account_lifecycle_daily_stats`、`account_lifecycle_events`、`account_lifecycle_profiles`、`account_monitor_account_state` 五张表的完整字段解析数据字典。
+- **核查范围**（纯只读代码与迁移核查）：
+  - SQL 迁移：`backend/migrations/001_init.sql` 至 `250_openai_cache_write_ttl.sql`（逐条核对 `usage_logs` 全部 `ADD/DROP COLUMN`、`CHECK` 约束与索引）、[255_account_lifecycle.sql](file:///Users/zlux/subPlugin/sub2api-z/backend/migrations/255_account_lifecycle.sql)、[256_account_monitor.sql](file:///Users/zlux/subPlugin/sub2api-z/backend/migrations/256_account_monitor.sql)；
+  - Schema 与业务源码：[usage_log.go](file:///Users/zlux/subPlugin/sub2api-z/backend/ent/schema/usage_log.go)、[usage_log.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/usage_log.go)、[usage_log_repo_insert.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/usage_log_repo_insert.go)、[account_lifecycle_service_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/account_lifecycle_service_z.go)、[account_lifecycle_repo_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/account_lifecycle_repo_z.go)、[account_monitor_types_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/account_monitor_types_z.go)、[account_monitor_repo_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/account_monitor_repo_z.go)、[account_monitor_service_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/account_monitor_service_z.go)、[builtin_account_monitor_service_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/builtin_account_monitor_service_z.go)。
+- **改动**：仅生成本次会话数据字典交付文档并记录本条咨询日志，未改动任何业务代码、数据库迁移、版本号或构建产物。
+- **验证方法与结果**：使用脚本交叉比对全部 258 个迁移文件与 `usageLogInsertArgTypes`（确认 `usage_logs` 有效列 65 列 + 3 个已删历史列，`account_lifecycle_profiles` 25 列、`account_lifecycle_daily_stats` 24 列、`account_lifecycle_events` 10 列、`account_monitor_account_state` 20 列）；未连接线上 PostgreSQL 实例做实库 `\d+` 核对。
+- **状态**：已完成交付。
+
+---
+
+## 2026-12-24 · `v0.2.32-z.19` 调度深度体检 3 处边界遗漏修复（RPM 429 统一收口、`previous_response_id` 100% RPM 前置跳过、Legacy Layer 3 溢出兜底）
+
+- **需求**：按本轮多方调度对比体检结果，在推送 `v0.2.32-z.19` 前修复 3 处边界遗漏（非 Responses 路径撞 100% RPM 误报 502、`previous_response_id` 归属层漏拦 100% RPM、Legacy Layer 3 兜底未回退 `softSpillover`）。
+- **具体改动与涉及文件**：
+  1. **非 Responses 路径与 WS-HTTP Bridge 严格 RPM 统一转 429，`/v1/messages` 补齐会话/RPM 登记，WS 严格续链防误报 `previous_response_not_found`**：
+     - [openai_upstream_transport_error.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_upstream_transport_error.go)：`handleOpenAIUpstreamTransportError` 顶部优先识别 `errors.Is(err, ErrOpenAIOAuthRPMExhausted)` 返回 `NewOpenAIOAuthRPMFailoverError()`（429 可切号），不再误报 `502` 或记录 `OpsUpstreamErrorEvent` / 触发传输冷却；
+     - [openai_ws_http_bridge.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_ws_http_bridge.go)：`ErrOpenAIOAuthRPMExhausted` 在 `turn == 1` 返回 429 failover，在 `turn > 1` 写出 `429` 客户端错误事件并以 `1013`（`StatusTryAgainLater`）引导重连（取代原 `502`）；
+     - [openai_gateway_handler.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/openai_gateway_handler.go)：`/v1/messages` 入口补齐 `RegisterOpenAIOAuthSession`、`TryAcquireOpenAIOAuthRPMForSend`、`WithOpenAIOAuthRPMReservation` 及写首字节前失败自动 `UnregisterOpenAIOAuthSession`；WS Ingress 命中会话/RPM 限流时增加 `!strictPreviousResponseAffinity` 守卫，防止严格 `previous_response_id` 续链重入循环误报 `1008 previous_response_not_found`。
+  2. **`previous_response_id` 归属层前置跳过 100% 严格 RPM 硬顶**：
+     - [openai_ws_forwarder_support.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_ws_forwarder_support.go)：在公共解析函数 `resolveAccountByPreviousResponseIDForCapability`（同时覆盖高级调度、Legacy 调度与粘性加权）中新增 `!s.isOpenAIOAuthRPMHardAllowed(ctx, account)` 瞬态跳过，不删除 `previous_response_id` 绑定，待下一分钟窗口恢复后可继续复用。
+  3. **Legacy Layer 3 排队兜底回退 `softSpillover`**：
+     - [openai_gateway_scheduling.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_gateway_scheduling.go)：抽离 `tryBuildLayer3WaitPlan`，当清爽池 `candidates` 在 Layer 3 经 DB 复检全部失效时，自动回退到 `softSpillover` 构建排队等待计划。
+  4. **新增回归单元测试**：
+     - [openai_oauth_protection_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_oauth_protection_z_test.go)：新增 `TestOpenAIOAuthRPMExhausted_TransportErrorReturns429FailoverWithoutOpsError`、`TestOpenAIOAuthRPMHardLimit_PreviousResponseLayerSkipsWithoutDeletingBinding`、`TestOpenAIOAuthLegacyScheduler_Layer3FallsBackToSoftSpilloverWhenCleanPoolInvalidated`、`TestOpenAIOAuthRPMExhausted_WSHTTPBridgeReturns429And1013InsteadOf502`。
+- **验证方法与结果**（本机自动化测试、竞态检测、静态检查与嵌入编译）：
+  - `go test -v -race -tags=unit -count=1 ./internal/service -run "TestResolveOpenAIOAuthProtection|TestOpenAIOAuthRPM|TestOpenAIOAuthSession|TestOpenAIOAuthScheduler|TestOpenAIOAuthLegacyScheduler|TestOpenAIOAuthSticky|TestIsCodexSubagent|TestStripOpenAIEncrypted|TestOpenAICodexTurnStateSeed|TestOpenAIWSStateStore|TestOpenAIWSHTTPBridgeGrok429PersistsRateLimit"`：**全部通过（`7.308s`）**；
+  - `go test -race -tags=unit -count=1 ./internal/handler -run "TestClassifySelectionFailureError|TestAcquireAccountSlotForWSWithWait"`：**全部通过（`3.135s`）**；
+  - `go vet ./...`：**通过（0 警告）**；
+  - `go build -tags embed -o /dev/null ./cmd/server`：**编译通过**；
+  - **未验证项**：依赖本机回环监听端口的既有 `httptest.Server` 测试（如 `TestOpenAIOAuthService_ValidateCodexPersonalAccessToken`、端到端 WS Bridge socket 用例）因沙盒禁止连接 `127.0.0.1` 未运行；亦未在真实 Redis/PostgreSQL 实机压测。
+- **状态**：已修复并随本地 `v0.2.32-z.19` 工作区通过后端全量编译与单测，待提交并推送发版。
+
+---
+
+## 2026-12-24 · 源码级深度对比：`sub2api-no2api` / `open-webui-chatgpt-siwc` / `sub2api-ranxi2001` / `sub2api-zuchengchen` 四方 SIWC 模块
+
+- **问题与需求**：将 `lutzkind/open-webui-chatgpt-siwc` 与 `DR-lin-eng/sub2api-no2api` 拉取到本地统一参考目录 `refs/`，评估根目录现有参考仓归拢可行性，并对四方 SIWC 实现做源码级深度对比。
+- **操作与核查范围**：
+  - 浅克隆外部仓至工作区 [refs/open-webui-chatgpt-siwc](file:///Users/zlux/subPlugin/refs/open-webui-chatgpt-siwc) 与 [refs/sub2api-no2api](file:///Users/zlux/subPlugin/refs/sub2api-no2api)；
+  - 扫描 `sub2api-z`、`audit-gateway`、`sub2api/plugins/account-monitor` 确认对根目录 7 个外部参考仓（`sub2api-ranxi2001`、`sub2api-zuchengchen`、`codex`、`codex-proxy-rs`、`rust-g`、`vm2`、`vm2api`）无代码或构建硬编码依赖，可安全归拢进 `refs/`（待用户确认后执行移动）；
+  - 源码通读对比：`refs/sub2api-no2api`（`shared/openai/{oauth,siwc}.go`、`domain/openai_siwc.go`、`repository/openai_siwc.go`、`upstream/openai/openai_siwc.go`、`gateway/openai_siwc_{gateway,probe}.go`、`openai_ws_forwarder_payload.go`、`openai_quota_siwc_test.go`）、`refs/open-webui-chatgpt-siwc`（`app/{main,ws_transport,continuation,caching,store,connect}.py`、`tools/oauth_flow.mjs`）、`sub2api-ranxi2001`（`pkg/openai/siwc.go`、`service/openai_siwc*.go`、`repository/openai_siwc_oauth.go`）及 `sub2api-zuchengchen`（`internal/siwc/*`、`openai_siwc_gateway_credentials.go`）。
+- **核心发现**：
+  - `sub2api-no2api` 账号模型最轻（`credentials.auth_mode=siwc` 零新表）且原生支持 `wss://api.openai.com/v1/responses` 与 WHAM 额度查询，但缺少 JWKS 验签、兑换前原子消费 session、完整请求体字段清洗与 `subscription_sharing_user_not_eligible` 专判；
+  - `open-webui-chatgpt-siwc` 协议实战细节最深：实测指出 SIWC 仅同连接 WS 续链命中 `cached_tokens`（HTTP 不命中）、WS 拒绝 `stream_id`、需过滤 `response.metadata`/`codex.response.metadata`/`responsesapi.websocket_timing` 内部事件、需从 `response.output_item.done` 兜底恢复偶发空的 `response.completed.output`，并尊重 `earliest_refresh_at`；
+  - `sub2api-ranxi2001` / `zuchengchen` 在多实例安全与隔离上最严谨（JWKS 验签、先消费一次性加密会话、进程锁 + Redis 租约 + SQL CAS、白名单重构 Header、工具 namespace 分组、`subscription_sharing_user_not_eligible` 终态隔离、发包前二次复检），但禁用了 WS 且表结构/迁移最重。
+- **改动**：仅新增 `refs/` 下两个外部只读参考仓并更新本条调研日志；未修改任何自研项目代码、版本或构建产物，亦未移动既有根目录文件夹。
+- **验证方法与结果**：纯源码静态阅读与依赖扫描；未对参考仓执行编译或线上实测。
+- **状态**：已完成拉取与源码级对比；待用户确认是否将根目录其余 7 个外部参考仓统一移入 `refs/`，以及是否基于「黄金组合」为 `sub2api-z` 设计 SIWC 方案。
+
+---
+
+## 2026-12-24 · 横向调研：开源生态中带 SIWC（Sign in with ChatGPT）模块的项目与架构对比
+
+- **问题与需求**：调研除本地已有参考仓库（`sub2api-ranxi2001`、`sub2api-zuchengchen`）之外，开源社区中实现 SIWC（Sign in with ChatGPT）模块的其他项目，对比其账号模型、授权流程、传输协议、刷新并发控制与对 `sub2api-z` 的参考价值。
+- **调研范围（只读本地核查 + Web 检索）**：
+  - 本地基线核查：`sub2api-ranxi2001`（[docs/openai-siwc.md](file:///Users/zlux/subPlugin/sub2api-ranxi2001/docs/openai-siwc.md)、[docs/openai-auth-connections.md](file:///Users/zlux/subPlugin/sub2api-ranxi2001/docs/openai-auth-connections.md)、`backend/internal/pkg/openai/siwc.go`、`openai_siwc_gateway.go`）、`sub2api-zuchengchen`（[docs/openai-siwc.md](file:///Users/zlux/subPlugin/sub2api-zuchengchen/docs/openai-siwc.md)、`backend/internal/siwc/*`），以及确认 `sub2api-z` / 官方 `sub2api` / `vm2api` / `codex-proxy-rs` / `rust-g` 本地暂无 SIWC 实现；
+  - 外部开源生态：`DR-lin-eng/sub2api-no2api`、`router-for-me/CLIProxyAPI`（含 `CLIProxyAPIPlus`）、`openai/sign-in-with-chatgpt-devkit`、`d-nyamkhuu/siwc-proxy`、`lutzkind/open-webui-chatgpt-siwc`、`EvanZhouDev/openai-oauth`、`opencoredev/login-with-chatgpt`、`openclaw/openclaw`、`opencode-ai/opencode`、`web-infra-dev/midscene-action` 与 `QuantumNous/new-api`（Issue #8700）。
+- **核心结论**：
+  - 与 `sub2api-z` 架构最接近、最值得重点参考的两条外部路线为 **`DR-lin-eng/sub2api-no2api`**（轻量级 `credentials.auth_mode=siwc` 账号模式 + 支持 HTTP/WS 上游与 WHAM 额度查询）和 **`router-for-me/CLIProxyAPI`**（`internal/auth/codex/siwc_auth.go` 侧挂 `use_siwc` 分区 + 休眠/抖动刷新保护）；
+  - 协议规范与最小实现对照建议参考 **`openai/sign-in-with-chatgpt-devkit`**、**`d-nyamkhuu/siwc-proxy`**（文件锁防 RT 并发损坏、错误映射）与 **`lutzkind/open-webui-chatgpt-siwc`**（Responses HTTP/WS 双传输）；
+  - 如未来在 `sub2api-z` 落地 SIWC，可优先采用 `sub2api-no2api` 的低侵入账号模型，同时吸收 `ranxi2001` 的 OIDC JWKS/nonce 强校验、Redis 一次性加密会话、Rotating RT 并发租约/CAS 与 `subscription_sharing_user_not_eligible` 终态隔离设计。
+- **改动**：仅补充本条调研记录，未修改任何代码、版本或构建产物。
+- **验证方法与结果**：本地文件只读核查 + 公开仓库与官方文档检索（未拉取外部仓库源码做本地编译验证）。
+- **状态**：调研完成；如需进一步拉取指定外部仓库（如 `sub2api-no2api` 或 `CLIProxyAPI`）做源码级拆解或规划 `sub2api-z` 落地方案，待用户指定。
+
+---
+
+## 2026-12-24 · 调度代码复核与多方全维度对比咨询（`sub2api-z` 本地 `v0.2.32-z.19` vs 官方 `sub2api` / `zuchengchen` / `ranxi2001` / `vm2api`）
+
+- **问题与需求**：复核当前 `sub2api-z` 工作区（未提交的 `v0.2.32-z.19`）调度实现是否有遗漏或隐藏缺陷，并与官方 `sub2api`（`main`）、`sub2api-zuchengchen`（`czc-v2026.12.19.3`）、`sub2api-ranxi2001`（`production`）、`vm2api`（`dev`）及 `codex-proxy-rs`/`rust-g` 进行源码级横向对比。
+- **核对范围**（纯只读源码核查）：
+  - `sub2api-z`：[openai_oauth_protection_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_oauth_protection_z.go)、[openai_account_scheduler.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_account_scheduler.go)、[openai_gateway_scheduling.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_gateway_scheduling.go)、[openai_sticky_compat.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_sticky_compat.go)、[openai_plugin_transport.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_plugin_transport.go)、[openai_upstream_transport_error.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_upstream_transport_error.go)、[openai_gateway_forward.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_gateway_forward.go)、[openai_gateway_messages.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_gateway_messages.go)、[openai_gateway_passthrough.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_gateway_passthrough.go)、[openai_gateway_chat_completions.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_gateway_chat_completions.go)、[openai_ws_http_bridge.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_ws_http_bridge.go)、[openai_account_runtime_block_fastpath.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_account_runtime_block_fastpath.go)、[gateway_helper.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/gateway_helper.go)、[openai_gateway_handler.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/openai_gateway_handler.go)、[rpm_cache.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/rpm_cache.go)、[session_limit_cache.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/session_limit_cache.go)；
+  - 其余仓库：官方 `sub2api`、`sub2api-zuchengchen`、`sub2api-ranxi2001`、`vm2api`（`crates/scheduler` + `attempt_prep.rs` + `ws_session.rs`）及 `codex-proxy-rs`/`rust-g` 范围核对。
+- **关键核查结论**：
+  1. **确认此前 4 项体检问题已在当前 `v0.2.32-z.19` 工作区落地**（Legacy 满并发立即平滑溢出 `softSpillover`、`shuffleOpenAIAccountsWithinSortGroups` 保留会话/RPM 偏序、`concurrency_full` 粘性逃逸补 `encrypted_content` 保护与 `tryFallbackToWeightedSticky` 100% RPM 拦截、Layer 1 粘性不再因 5m 会话窗过期踢老会话），已同步更新 `TASKS.md` 勾选状态。
+  2. **新发现 3 处边界遗漏（建议在推送 `v0.2.32-z.19` 前顺手收口）**：
+     - **高优 · 非 Responses 转发路径撞 100% RPM 被当成 502 传输错**：`doOpenAIUpstreamOnce` 返回的 `ErrOpenAIOAuthRPMExhausted` 仅在 `openai_gateway_forward.go:1326` 转 429 failover；`/v1/messages`（`openai_gateway_messages.go:513`）、透传（`openai_gateway_passthrough.go:391`）、ChatCompletions（`openai_gateway_chat_completions.go:497`）与 WS-HTTP Bridge（`openai_ws_http_bridge.go:634-643`）全部落入 `handleOpenAIUpstreamTransportError` 返 502 并记录 `request_error`（且 `/v1/messages` 入口漏接 `RegisterOpenAIOAuthSession`）；
+     - **中优 · `previous_response_id` 归属层未前置拦截 100% RPM 硬顶**：`attemptPreviousResponseLayer`（`openai_account_scheduler.go:388-436`）与 `selectLegacyAccountByPreviousResponse`（`openai_account_scheduler.go:2452-2500`）未查 `isOpenAIOAuthRPMHardAllowed`，会先选中抢槽再被发包前 RPM 闸门打回；
+     - **中低优 · Legacy Layer 3 兜底与 `LoadBatchEnabled=false` 路径**：Legacy Layer 3 在 `candidates` 全部 DB recheck 失效时未回退 `softSpillover`；另 `openai_sticky_compat.go` 仍为无 CAS 覆写。
+  3. **多方对比要点**：`sub2api-z` 是三家 `sub2api` 分支中唯一同时具备「OpenAI OAuth 软隔离 `max_sessions` + 80%/100% 严格 RPM + 速刷自动免限 + WS Ingress 短等槽（8s）+ 跨号发包前主动净化 `encrypted_content`」的版本；`zuchengchen` 强在 7d reset 权重(3.0)、临限排干（95%-100%）、排队探替补号、过载公平闸、WS 边缘 403 退避/Delta 链与后台健康自愈；`ranxi2001` 强在 Redis Lua CAS 粘性、严格会话亲和、Priority Scheduling 多目标评分、effort 维度反馈、成本优先与跨区同步；`vm2api`（Rust）则是架构级代差（无锁热路径、`SessionGate` 单会话严格 FIFO、`pinned+stand_in+held_seat`、`sticky_generation` 世代净化、反雪崩+毒请求回滚、O(1) oneshot 队列交接与逐 turn WS 解耦）。
+- **改动**：纯只读核查与对比分析，仅同步更新 [TASKS.md](TASKS.md) 与本条日志，未修改任何业务代码、版本或构建产物。
+- **验证方法与结果**：纯源码静态核查，未运行测试或编译。
+- **状态**：核查与对比完成，待用户确认是否顺手修复上述 3 处遗漏后再推送 `v0.2.32-z.19`。
+
+---
+
 ## 2026-12-24 · 问题排查：`v0.2.32-z.17` 号池仍有并发但 WebSocket `/v1/responses` 返回 `429`（`upstream_ws_failover_exhausted`）
 
 - **用户问题**：线上当前运行 `v0.2.32-z.17`，监控面板显示对应模型仍有剩余并发，但单条 WebSocket `/v1/responses` 请求返回 `429`（`code: upstream_ws_failover_exhausted`、`message: upstream rate limit exceeded, please retry later`，详情页「上游状态码」显示 `—`）。
