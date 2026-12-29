@@ -5,9 +5,9 @@ export default {
     tabs: {
       paid_active: 'Paid Active',
       expired_free: 'Expired / Free',
-      active: 'Active',
-      archived: 'Deleted / Archived',
-      all: 'All'
+      active: 'Currently Active',
+      archived: 'Deleted · Ended',
+      all: 'All Records'
     },
     ranges: {
       today: 'Today',
@@ -28,7 +28,28 @@ export default {
       cancel: 'Cancel',
       applyCustomRange: 'Apply',
       wecomReport: 'WeCom Daily',
-      panorama: 'Pool Panorama'
+      panorama: 'Pool Panorama',
+      exportMigration: 'Export Migration',
+      exporting: 'Exporting...'
+    },
+    archivedNotice: 'These accounts have been removed from the active pool and their lifecycle has ended. Historical output, plan evolution, notes, and IQ timelines remain permanently archived for review or migration export.',
+    exportModal: {
+      title: 'Export Lifecycle Migration Data',
+      subtitle: 'Generates a credential-free JSON bundle (compatible with CPR Sentinel sentinel-migration-v1) to carry over historical output and timelines.',
+      scopeLabel: 'Export Scope',
+      scopeAll: 'All Records (Active + Deleted)',
+      scopeAllDesc: 'Recommended: includes both live accounts and all deleted/ended historical archives',
+      scopeActive: 'Currently Active Accounts Only',
+      scopeActiveDesc: 'Only accounts still present in sub2api',
+      scopeArchived: 'Deleted / Ended Accounts Only',
+      scopeArchivedDesc: 'Only archived accounts whose lifecycle has ended',
+      platformLabel: 'Platform Filter',
+      platformOpenAI: 'OpenAI (CPR Sentinel Compatible)',
+      platformAll: 'All Platforms',
+      securityHint: 'Security note: exports usage stats, plan history, IQ timelines, and notes only — zero OAuth tokens, API keys, or secrets.',
+      confirm: 'Download JSON',
+      success: 'Migration bundle exported: {filename}',
+      failed: 'Failed to export migration bundle'
     },
     meta: {
       lastSynced: 'Last rollup: {time}',

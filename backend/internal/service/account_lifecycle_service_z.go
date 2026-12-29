@@ -390,6 +390,7 @@ type AccountLifecycleRepository interface {
 	GetRecentAccountErrorCounts(ctx context.Context, accountID int64, since time.Time) (count403 int64, count401 int64, err error)
 	GetWeComDailyReportData(ctx context.Context, reportDate time.Time, expiringDays, upgradeStreakDays int) (*WeComDailyReportData, error)
 	GetPanoramaData(ctx context.Context, days int) (*AccountLifecyclePanoramaData, error)
+	ExportMigrationAccounts(ctx context.Context, filter LifecycleMigrationExportFilter) ([]LifecycleMigratedAccount, error)
 }
 
 // AccountLifecycleService coordinates lifecycle rollups, event recording, and queries.

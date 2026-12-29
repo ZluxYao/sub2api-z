@@ -469,6 +469,30 @@ export async function getPanoramaPngBlob(days = 30): Promise<Blob> {
   return resp.data as Blob
 }
 
+export interface LifecycleMigrationExportParams {
+  scope?: AccountLifecycleStage
+  platform?: string
+}
+
+export async function exportMigrationBundle(
+  params?: LifecycleMigrationExportParams
+): Promise<{ blob: Blob; filename: string }> {
+  const resp = await apiClient.get('/admin/account-lifecycle/export-migration', {
+    params: {
+      scope: params?.scope || 'all',
+      platform: params?.platform || 'openai'
+    },
+    responseType: 'blob'
+  })
+  const disposition = String(resp.headers?.['content-disposition'] || '')
+  const match = disposition.match(/filename="([^"]+)"/)
+  const fallbackName = `sub2api-lifecycle-migration-${params?.scope || 'all'}.json`
+  return {
+    blob: resp.data as Blob,
+    filename: match?.[1] || fallbackName
+  }
+}
+
 export const accountLifecycleAPI = {
   list,
   getDetail,
@@ -479,7 +503,8 @@ export const accountLifecycleAPI = {
   updateWeComReportConfig,
   testWeComReport,
   getPanorama,
-  getPanoramaPngBlob
+  getPanoramaPngBlob,
+  exportMigrationBundle
 }
 
 export default accountLifecycleAPI

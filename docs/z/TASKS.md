@@ -1,6 +1,6 @@
 # sub2api-z · 任务与交接清单
 
-维护时区：Asia/Shanghai。最后更新：2026-12-24。
+维护时区：Asia/Shanghai。最后更新：2026-12-29。
 开发约定见 [AGENTS.md](../../AGENTS.md)，项目全景与二开索引见 [PROJECT.md](PROJECT.md)，完整开发与验证日志见 [DEVELOPMENT_LOG.md](DEVELOPMENT_LOG.md)。
 
 > 本文件供新开对话窗口快速接续，**严禁写入密码、API Key、DSN 凭据或真实敏感内容**。
@@ -9,10 +9,10 @@
 
 ## 1. 当前快照
 
-- **所在分支**：`main-z`（当前版本 `v0.2.32-z.27`，已提交推送发版）
+- **所在分支**：`main-z`（当前版本 `v0.2.32-z.28`，本地已提交打标，待推送发版）
 - **官方基线**：`v0.2.32`（commit `998890b2d`）
 - **远端配置**：`origin` 已绑定 `https://github.com/ZluxYao/sub2api-z.git`；`upstream` 已绑定 `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推）
-- **当前阶段**：已发版 `v0.2.32-z.27`（修复 SIWC 网关转发工具请求报 `Missing required parameter: 'tools[i].description'`：取消强行包裹无 `description` 的合成 `namespace:functions`，原样保留扁平 `function`/`custom` 工具并为缺失 `description` 的 `namespace`/`function`/`custom` 工具自动补齐描述）
+- **当前阶段**：已完成 `v0.2.32-z.28`（账号生命周期清晰分离「当前在用」vs「历史已删 · 已结束」归档 + 无凭据 `sentinel-migration-v1` 一键迁移导出）
 
 ---
 
@@ -54,11 +54,13 @@
 - [x] **2026-12-24 · `v0.2.32-z.26`（修复「验证 SIWC」硬编码 `gpt-5.4` 报 400 `model_not_found`）**：① `VerifyOpenAISIWC` 改为先拿 `siwc_access_token` 调 `GET https://api.openai.com/v1/models` 动态发现该账号当前可用模型（过滤生图/语音等非 Responses 模型，辅以账号支持模型/映射及 `gpt-6.3-astra`/`gpt-6.2-sol`/`gpt-6.1-sol` 兜底），遇到 400 `model_not_found` 自动顺延试下一候选（最多 3 个）；② 改直连 `httpUpstream.Do` 绕过 `doOpenAIAccountTestUpstream` 的 Codex OAuth 插件拦截；③ 返回并展示实际验证通过的模型名；新增内存 HTTP 桩竞态单测 `TestVerifyOpenAISIWC_ModelDiscoveryFallbackAnd403`。
 
 - [x] **2026-12-25 · `v0.2.32-z.27`（修复 SIWC 工具调用报 `Missing required parameter: 'tools[i].description'`）**：① 取消 [openai_siwc_gateway_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_siwc_gateway_z.go) 中从 `ranxi2001` 继承的「强行包裹 `namespace:functions`（且漏填必填 `description`）」逻辑，原样保留扁平 `function`/`custom` 工具声明（对齐 `open-webui-chatgpt-siwc` 与 `sub2api-no2api`）；② 新增 `normalizeSIWCLocalTool` 自动拍平嵌套 Chat Completions `function` 字段，并为缺失 `description` 的 `namespace` / `function` / `custom` 工具补齐非空描述；放行 `web_search_preview_2025_03_11` 与 `tool_search`。
+- [x] **2026-12-29 · `v0.2.32-z.28`（账号生命周期分栏清晰化 + 无凭据迁移导出）**：① 账号删除时生命周期档案与每日统计/降智历史/事件流保持永久沉淀不删除，前端「账号生命周期」页将顶部视图标签用视觉分隔清晰拆分为现役池（「在役付费」/「当前在用」`stage=active`/「已到期 / 免费」）与已结束归档（「历史已删 · 已结束」`stage=archived` + 永久保留提示横幅 /「全部沉淀」）；② 新增 `GET /api/v1/admin/account-lifecycle/export-migration` 与「导出迁移数据」弹窗，支持按范围（全部沉淀 / 仅当前在用 / 仅历史已删）与平台导出不含任何 Token/凭据的 `sentinel-migration-v1` JSON（可直接导入 CPR Sentinel）。
 
 ---
 
 ## 3. 进行中 / 下一步待办
 
+- [ ] **P0 候选 · 防对话串与防降智专项加固 + 同步官方 `v0.2.33`**：① 修复 `StripOpenAIEncryptedReasoningForCrossAccount`（补齐 `compaction`/`compaction_summary`/`context_compaction` 整项删除、耦合服务端 `id`/`encrypted_function_args`/嵌套密文清理）；② 移植 `vm2api` 风格 `encrypted_content` 铸造账号所有权 LRU 表（事前零破绽剥离）；③ 合并官方 `v0.2.33`（PR #9618/#9708/#9672/#9658），并堵住 `ctx_pool` 空闲连接跨用户复用、`GenerateSessionHash` 补 `APIKeyID` 与 WS 入口 `previous_response_id` 跨用户归属校验；④ 评估接入 `vm2api` 零探针被动降智观测与 CPR 风格 `follow_only` 子线程锁原号。
 - [ ] **部署后实机验收 `v0.2.32-z.24`**：推送发版并升级线上后，实测新授权 SIWC 显示 `OpenClaw`、授权完默认停留在「SIWC 待验证」、点「验证 SIWC」能准确识别 200（解锁启用）与 403（标红 `SIWC 403无资格` 并阻止误启用）。
 
 - [ ] **部署后实机验收 `v0.2.32-z.22`**：线上升级后在 `/account-monitor/` 与原版「系统设置 → 网关」实测桌面/窄屏排版、一键开关、修改全局阈值后保存重开、重启持久化恢复，以及 Team 无上限与 API Key 账号实时活跃会话 / RPM 观测曲线。

@@ -4,33 +4,40 @@
       <!-- Top Controls: Stage Tabs + Range Pills + Sync Actions -->
       <div class="card p-4">
         <div class="flex flex-wrap items-center justify-between gap-3">
-          <!-- Stage Tabs -->
-          <div class="inline-flex rounded-xl bg-gray-100 p-1 dark:bg-dark-800">
-            <button
-              v-for="tab in stageTabs"
-              :key="tab.value"
-              type="button"
-              :class="[
-                'flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-sm font-medium transition',
-                stage === tab.value
-                  ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
-                  : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
-              ]"
-              @click="switchStage(tab.value)"
-            >
-              <span>{{ tab.label }}</span>
+          <!-- Stage Tabs: Active Pool vs Deleted/Ended Archive -->
+          <div class="inline-flex flex-wrap items-center gap-1 rounded-xl bg-gray-100 p-1 dark:bg-dark-800">
+            <template v-for="tab in stageTabs" :key="tab.value">
               <span
-                v-if="tab.count !== null"
+                v-if="tab.dividerBefore"
+                class="mx-0.5 hidden h-4 w-px bg-gray-300 dark:bg-dark-600 sm:inline-block"
+                aria-hidden="true"
+              />
+              <button
+                type="button"
                 :class="[
-                  'rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none',
+                  'flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition',
                   stage === tab.value
-                    ? 'bg-primary-100 text-primary-700 dark:bg-primary-900/40 dark:text-primary-300'
-                    : 'bg-gray-200/80 text-gray-600 dark:bg-dark-600 dark:text-gray-300'
+                    ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
+                    : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
                 ]"
+                @click="switchStage(tab.value)"
               >
-                {{ formatNumber(tab.count) }}
-              </span>
-            </button>
+                <span>{{ tab.label }}</span>
+                <span
+                  v-if="tab.count !== null"
+                  :class="[
+                    'rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none',
+                    stage === tab.value
+                      ? tab.ended
+                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                        : 'bg-primary-100 text-primary-700 dark:bg-primary-900/40 dark:text-primary-300'
+                      : 'bg-gray-200/80 text-gray-600 dark:bg-dark-600 dark:text-gray-300'
+                  ]"
+                >
+                  {{ formatNumber(tab.count) }}
+                </span>
+              </button>
+            </template>
           </div>
 
           <!-- Range Pills + Sync Buttons -->
@@ -92,6 +99,13 @@
             >
               {{ t('admin.accountLifecycle.actions.wecomReport') }}
             </button>
+            <button
+              type="button"
+              class="btn btn-primary h-8 px-3 text-xs"
+              @click="openExportModal"
+            >
+              {{ t('admin.accountLifecycle.actions.exportMigration') }}
+            </button>
           </div>
         </div>
 
@@ -104,6 +118,13 @@
                 : t('admin.accountLifecycle.meta.notSyncedYet')
             }}
           </span>
+        </div>
+
+        <div
+          v-if="stage === 'archived'"
+          class="mt-3 flex items-center gap-2 rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-xs text-amber-800 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-200"
+        >
+          <span>{{ t('admin.accountLifecycle.archivedNotice') }}</span>
         </div>
       </div>
 
@@ -638,6 +659,100 @@
       @close="showPanoramaModal = false"
       @select-account="handleSelectPanoramaAccount"
     />
+
+    <!-- Migration Export Modal -->
+    <div
+      v-if="showExportModal"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      @click.self="!exporting && (showExportModal = false)"
+    >
+      <div class="card w-full max-w-lg p-5 shadow-xl">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h3 class="text-base font-semibold text-gray-900 dark:text-white">
+              {{ t('admin.accountLifecycle.exportModal.title') }}
+            </h3>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accountLifecycle.exportModal.subtitle') }}
+            </p>
+          </div>
+          <button
+            type="button"
+            class="rounded-lg p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-dark-700 dark:hover:text-gray-200"
+            :disabled="exporting"
+            @click="showExportModal = false"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div class="mt-4 space-y-4">
+          <div>
+            <div class="mb-2 text-xs font-medium text-gray-700 dark:text-gray-300">
+              {{ t('admin.accountLifecycle.exportModal.scopeLabel') }}
+            </div>
+            <div class="space-y-2">
+              <button
+                v-for="opt in exportScopeOptions"
+                :key="opt.value"
+                type="button"
+                :class="[
+                  'flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition',
+                  exportScope === opt.value
+                    ? 'border-primary-500 bg-primary-50/70 dark:border-primary-500 dark:bg-primary-900/20'
+                    : 'border-gray-200 hover:border-gray-300 dark:border-dark-700 dark:hover:border-dark-600'
+                ]"
+                @click="exportScope = opt.value"
+              >
+                <div>
+                  <div class="text-sm font-medium text-gray-900 dark:text-white">{{ opt.label }}</div>
+                  <div class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{{ opt.desc }}</div>
+                </div>
+                <span
+                  v-if="opt.count !== null"
+                  class="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-semibold text-gray-700 dark:bg-dark-700 dark:text-gray-200"
+                >
+                  {{ formatNumber(opt.count) }}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label class="mb-1.5 block text-xs font-medium text-gray-700 dark:text-gray-300">
+              {{ t('admin.accountLifecycle.exportModal.platformLabel') }}
+            </label>
+            <select v-model="exportPlatform" class="input h-9 w-full py-1 text-sm">
+              <option value="openai">{{ t('admin.accountLifecycle.exportModal.platformOpenAI') }}</option>
+              <option value="all">{{ t('admin.accountLifecycle.exportModal.platformAll') }}</option>
+            </select>
+          </div>
+
+          <div class="rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-600 dark:bg-dark-800 dark:text-gray-300">
+            {{ t('admin.accountLifecycle.exportModal.securityHint') }}
+          </div>
+        </div>
+
+        <div class="mt-5 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            class="btn btn-secondary h-9 px-4 text-sm"
+            :disabled="exporting"
+            @click="showExportModal = false"
+          >
+            {{ t('admin.accountLifecycle.actions.cancel') }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary h-9 px-4 text-sm"
+            :disabled="exporting"
+            @click="handleExportMigration"
+          >
+            {{ exporting ? t('admin.accountLifecycle.actions.exporting') : t('admin.accountLifecycle.exportModal.confirm') }}
+          </button>
+        </div>
+      </div>
+    </div>
   </AppLayout>
 </template>
 
@@ -693,27 +808,67 @@ const showDetail = ref(false)
 const detailAccountId = ref<number | null>(null)
 const showWeComModal = ref(false)
 const showPanoramaModal = ref(false)
+const showExportModal = ref(false)
+const exporting = ref(false)
+const exportScope = ref<AccountLifecycleStage>('all')
+const exportPlatform = ref('openai')
 
 const stageTabs = computed(() => [
   {
     value: 'paid_active' as const,
     label: t('admin.accountLifecycle.tabs.paid_active'),
-    count: overview.value?.paid_active_accounts ?? null
+    count: overview.value?.paid_active_accounts ?? null,
+    dividerBefore: false,
+    ended: false
+  },
+  {
+    value: 'active' as const,
+    label: t('admin.accountLifecycle.tabs.active'),
+    count: overview.value?.active_accounts ?? null,
+    dividerBefore: false,
+    ended: false
   },
   {
     value: 'expired_free' as const,
     label: t('admin.accountLifecycle.tabs.expired_free'),
-    count: overview.value?.expired_free_accounts ?? null
+    count: overview.value?.expired_free_accounts ?? null,
+    dividerBefore: false,
+    ended: false
   },
   {
     value: 'archived' as const,
     label: t('admin.accountLifecycle.tabs.archived'),
-    count: overview.value?.archived_accounts ?? null
+    count: overview.value?.archived_accounts ?? null,
+    dividerBefore: true,
+    ended: true
   },
   {
     value: 'all' as const,
     label: t('admin.accountLifecycle.tabs.all'),
+    count: overview.value?.all_accounts ?? null,
+    dividerBefore: false,
+    ended: false
+  }
+])
+
+const exportScopeOptions = computed(() => [
+  {
+    value: 'all' as const,
+    label: t('admin.accountLifecycle.exportModal.scopeAll'),
+    desc: t('admin.accountLifecycle.exportModal.scopeAllDesc'),
     count: overview.value?.all_accounts ?? null
+  },
+  {
+    value: 'active' as const,
+    label: t('admin.accountLifecycle.exportModal.scopeActive'),
+    desc: t('admin.accountLifecycle.exportModal.scopeActiveDesc'),
+    count: overview.value?.active_accounts ?? null
+  },
+  {
+    value: 'archived' as const,
+    label: t('admin.accountLifecycle.exportModal.scopeArchived'),
+    desc: t('admin.accountLifecycle.exportModal.scopeArchivedDesc'),
+    count: overview.value?.archived_accounts ?? null
   }
 ])
 
@@ -847,6 +1002,36 @@ async function handleSync(fullBackfill: boolean) {
     appStore.showError(err?.message || t('admin.accountLifecycle.actions.syncFailed'))
   } finally {
     syncing.value = false
+  }
+}
+
+function openExportModal() {
+  exportScope.value = stage.value === 'archived' ? 'archived' : stage.value === 'active' ? 'active' : 'all'
+  exportPlatform.value = filters.platform === '' ? 'openai' : filters.platform
+  showExportModal.value = true
+}
+
+async function handleExportMigration() {
+  exporting.value = true
+  try {
+    const { blob, filename } = await accountLifecycleAPI.exportMigrationBundle({
+      scope: exportScope.value,
+      platform: exportPlatform.value
+    })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    showExportModal.value = false
+    appStore.showSuccess(t('admin.accountLifecycle.exportModal.success', { filename }))
+  } catch (err: any) {
+    appStore.showError(err?.message || t('admin.accountLifecycle.exportModal.failed'))
+  } finally {
+    exporting.value = false
   }
 }
 

@@ -56,7 +56,8 @@ vi.mock('@/components/account/AccountLifecyclePanoramaModal.vue', () => ({
 vi.mock('@/api/admin/accountLifecycle', () => ({
   accountLifecycleAPI: {
     list: vi.fn(),
-    triggerSync: vi.fn()
+    triggerSync: vi.fn(),
+    exportMigrationBundle: vi.fn()
   }
 }))
 
@@ -214,6 +215,10 @@ describe('AccountLifecycleView', () => {
       synced_at: '2026-12-22T06:05:00Z',
       duration_ms: 42
     })
+    vi.mocked(accountLifecycleAPI.exportMigrationBundle).mockResolvedValue({
+      blob: new Blob(['{"format":"sentinel-migration-v1","version":1,"accounts":[]}'], { type: 'application/json' }),
+      filename: 'sub2api-lifecycle-migration-all.json'
+    })
   })
 
   it('loads active accounts, switches to historical tab, changes range, and opens detail modal', async () => {
@@ -230,12 +235,41 @@ describe('AccountLifecycleView', () => {
     expect(wrapper.text()).toContain('4.4x')
     expect(wrapper.text()).toContain('降智 3 次 · 通过率 70.00%')
 
-    // Switch to historical accounts tab
+    // Switch to all active accounts tab (currently in sub2api)
+    const activeTab = wrapper.findAll('button').find((b) => b.text().includes('当前在用'))
+    expect(activeTab).toBeTruthy()
+    await activeTab!.trigger('click')
+    await flushPromises()
+    expect(accountLifecycleAPI.list).toHaveBeenLastCalledWith(expect.objectContaining({ stage: 'active' }))
+
+    // Switch to historical accounts tab (deleted / lifecycle ended)
     const archivedTab = wrapper.findAll('button').find((b) => b.text().includes('历史已删'))
     expect(archivedTab).toBeTruthy()
     await archivedTab!.trigger('click')
     await flushPromises()
     expect(accountLifecycleAPI.list).toHaveBeenLastCalledWith(expect.objectContaining({ stage: 'archived' }))
+    expect(wrapper.text()).toContain('生命周期已结束')
+
+    // Open export modal and download migration bundle
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    URL.createObjectURL = vi.fn(() => 'blob:mock-export')
+    URL.revokeObjectURL = vi.fn()
+    const exportBtn = wrapper.findAll('button').find((b) => b.text().trim() === '导出迁移数据')
+    expect(exportBtn).toBeTruthy()
+    await exportBtn!.trigger('click')
+    await flushPromises()
+    const downloadBtn = wrapper.findAll('button').find((b) => b.text().trim() === '下载迁移 JSON')
+    expect(downloadBtn).toBeTruthy()
+    await downloadBtn!.trigger('click')
+    await flushPromises()
+    expect(accountLifecycleAPI.exportMigrationBundle).toHaveBeenCalledWith({
+      scope: 'archived',
+      platform: 'openai'
+    })
+    expect(showSuccessMock).toHaveBeenCalled()
+    URL.createObjectURL = origCreateObjectURL
+    URL.revokeObjectURL = origRevokeObjectURL
 
     // Switch to 30d range
     const range30d = wrapper.findAll('button').find((b) => b.text().trim() === '近 30 天')

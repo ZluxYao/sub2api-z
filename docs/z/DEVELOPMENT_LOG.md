@@ -4,6 +4,65 @@
 
 ---
 
+## 2026-12-29 · `v0.2.32-z.28`（账号生命周期清晰分离「当前在用 / 历史已删·已结束」+ 无凭据迁移导出）
+
+- **需求**：
+  1. 删除账号后，账号生命周期档案、每日统计、降智时间轴与事件流水永久保留不被删除，且页面清晰区分「当前仍在 `sub2api` 使用的账号」与「已删除、生命周期已结束的归档账号」；
+  2. 新增一键迁移导出功能，将 `sub2api-z` 沉淀的生命周期数据（不含任何 Token、密钥或账号凭据）导出为兼容 CPR Sentinel（`sentinel-migration-v1`）的 JSON，支持按范围（全部沉淀 / 仅当前在用 / 仅历史已删）与平台筛选导出。
+- **具体改动与涉及文件**：
+  1. **后端迁移导出接口（仅新增独立 `*_z.go` 文件与最小挂载点）**：
+     - [account_lifecycle_export_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/account_lifecycle_export_z.go)：定义 `LifecycleMigrationBundle`、`LifecycleMigratedAccount`、`NormalizeLifecycleMigrationFilter` 与 `ExportMigrationBundle`，输出与 `cpr-sentinel` `POST api/migration/preview` / `import` 完全对齐的 `sentinel-migration-v1` JSON（Unix 毫秒时间戳、零凭据字段）；
+     - [account_lifecycle_export_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/account_lifecycle_export_z.go)：实现 `ExportMigrationAccounts`，关联 `account_lifecycle_profiles`、`accounts`（仅读非敏感元数据列）、`account_lifecycle_daily_stats` 与 `account_monitor_account_state`（账单地区），支持 `scope = all | active | paid_active | expired_free | archived` 与 `platform = openai | all | <具体平台>`；
+     - [account_lifecycle_service_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/account_lifecycle_service_z.go)、[account_lifecycle_handler_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/admin/account_lifecycle_handler_z.go)、[admin.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/server/routes/admin.go)：注册 `GET /api/v1/admin/account-lifecycle/export-migration`，返回 `Content-Disposition: attachment; filename="sub2api-lifecycle-migration-<scope>-<ts>.json"` 与 `Cache-Control: no-store`；
+     - [account_lifecycle_service_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/account_lifecycle_service_z_test.go)、[account_lifecycle_handler_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/admin/account_lifecycle_handler_z_test.go)：新增 `TestAccountLifecycleExportMigrationBundle` 与 Handler 导出端点单测。
+  2. **前端分栏优化与导出弹窗**：
+     - [accountLifecycle.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/api/admin/accountLifecycle.ts)：新增 `exportMigrationBundle` 下载封装；
+     - [AccountLifecycleView.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/views/admin/AccountLifecycleView.vue)：顶部视图标签以视觉分隔清晰区分现役池（「在役付费」/ 新增「当前在用」`stage=active` /「已到期 / 免费」）与已结束归档（「历史已删 · 已结束」`stage=archived` 琥珀徽章 + 顶部永久沉淀说明横幅 /「全部沉淀」`all`）；右上角新增「导出迁移数据」按钮与范围/平台选择弹窗（附零凭据安全提示）；
+     - [zh/admin/accountLifecycle.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/zh/admin/accountLifecycle.ts)、[en/admin/accountLifecycle.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/en/admin/accountLifecycle.ts) 与 [AccountLifecycleView.spec.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/views/admin/__tests__/AccountLifecycleView.spec.ts)：补齐双语 i18n 与「当前在用」切换、归档横幅及迁移导出弹窗单测；
+  3. **版本与文档**：[VERSION](file:///Users/zlux/subPlugin/sub2api-z/backend/cmd/server/VERSION) 递增为 `0.2.32-z.28`，同步更新 [PROJECT.md](file:///Users/zlux/subPlugin/sub2api-z/docs/z/PROJECT.md) 与 [TASKS.md](file:///Users/zlux/subPlugin/sub2api-z/docs/z/TASKS.md)。
+- **验证方法与结果**：
+  - 后端竞态单测：`go test -v -race -tags=unit -count=1 ./internal/service -run "TestAccountLifecycle"`（3/3 通过）、`go test -v -race -tags=unit -count=1 ./internal/handler/admin -run "TestAccountLifecycle"`（通过）；
+  - 后端静态检查与嵌入式构建：`go vet ./internal/service ./internal/repository ./internal/handler/admin ./internal/server/routes` 与 `go build -tags embed -o /dev/null ./cmd/server`：**全部通过**；
+  - 前端单测与全量构建：`pnpm exec vitest run src/views/admin/__tests__/AccountLifecycleView.spec.ts`（2/2 通过）、`pnpm run build`（含 `check:i18n` 3/3、`vue-tsc -b` 与 Vite 构建至 `backend/internal/web/dist`）：**全部通过**；
+  - **未验证项**：未在真实线上 PostgreSQL 与实时浏览器中打开「账号生命周期」页走查导出 JSON 并导入 CPR Sentinel，待推送升级后在生产环境实测。
+- **交付状态**：已在 `main-z` 提交并本地打 annotated tag `v0.2.32-z.28`（待用户确认推送后触发 GitHub Actions 发版）。
+
+---
+
+## 2026-12-28 · 深度调研咨询：防止 OpenAI 对话串与防降智机制跨仓对比（CPR / 官方 `sub2api v0.2.33` / `sub2api-z` / `codex` / `vm2api` / `ranxi2001` / `rust-g`）
+
+- **需求**：删除误拉的 `Max-109/codex-proxy-rs` 目录，拉取最新 `zyycn/codex-proxy-rs`（`v3.70.1-rc.1` / `e11c7f26b`）与官方 `Wei-Shaw/sub2api`（`v0.2.33` / `9440458c1`），系统研究各大代理与 OpenAI 官方 Codex 客户端在「防止对话串（多用户/多会话串号、切号带旧密文/旧状态）→ 避免触发 OpenAI 风控降智」上的源码级实现与差异。
+- **核心发现（仅静态源码分析，未改业务代码）**：
+  1. **OpenAI 官方 Codex（`openai/codex`）暴露给服务端的 4 类可检测串号信号**：
+     - 强加密/状态铁证：`input[]` 账号绑定密文（除 `reasoning` 外还包括 `compaction`/`compaction_summary`/`context_compaction` 及 `output.encrypted_content` 下的 `message`/`function_call`/`encrypted_function_args` 等）、`x-codex-turn-state`（只允许同 turn 回带且 WS 严禁放握手头、只能放帧内 `client_metadata`）、`previous_response_id`、耦合服务端 `item.id`；
+     - 会话/设备拓扑冲突：`session-id`/`thread-id`/`x-client-request-id`/`x-codex-window-id`/`prompt_cache_key`/`x-codex-installation-id` 跨号重合或同号多设备并发；
+     - 底层传输与路由状态串线：WS 连接跨用户复用、H2 连接池合并、Cookie（`__cf_bm`/`__cflb`/`__oailb`）串号；
+     - 多人拼车并发/RPM 形态异常。
+  2. **CPR（`refs/codex-proxy-rs-zyycn` `v3.70.1-rc.1`）**：防串最严密——新增 `correlationScope=client_account`（迁移 `0068`）+ UUIDv7 保真 + `Drop` 可逆投影；`AccountAffinity::Strict` + `follow_only` 子线程锁原号 + `RotateForClientReplay` 切号强制客户端重放；**13 维 WS 池键** + 3 条 HTTP Lane 最长公共前缀匹配 + 集群 Relay `generation` 校验；按 `oauth_identity_key` 严格隔离的 CF Cookie 与 Guardian 路由 Cookie（`__oailb`/`__cflb`）；账号级 60s 滑动窗口 RPM 与 29/17 精确 Wire 头序。
+  3. **官方 `sub2api`（`v0.2.33`）进步与源码缺口**：
+     - 进步：新增 PR #9618（按报错 `item_id` 精准失效密文谱系）、PR #9708（`openai_account_bound_history.go` 400 自包含剥离重试）、PR #9672（旁路模型保留主会话粘性）、PR #9658（WS bridge 剔除已消费 `compaction_trigger`）。
+     - 源码缺口：① 默认 `ctx_pool` + `codex_fingerprint_mode=off` 下空闲 WS 连接会跨用户复用；② WS 握手未调 `guardOpenAICodexTurnStateEcho` 且 `stateStore.sessionToTurnState` 键不含 `accountID`；③ `GenerateSessionHash` 不含 `APIKeyID`/`UserID` 且 WS 入口缺 `previous_response_id` 跨用户归属校验；④ OAuth A→B 切号不事前剥离 `encrypted_content`（等 B 报 400 再重试，首跳已暴露密文）。
+  4. **参考仓库亮点**：`vm2api` 拥有 **`encrypted_content` 铸造账号所有权 LRU 表**（事前零破绽剥离，覆盖粘性过期与外部历史）、`SessionGateTable` 同会话 FIFO 串行门禁、以及零探针被动降智识别（前沿模型缺 `x-codex-safety-buffering-enabled` + `top_p == 0.98` 连续 3 次）；`rust-g` 实现按 `(account, proxy)` 独立 `reqwest::Client` 杜绝 H2 复用；`ranxi2001` 含 Agent Message 归属追踪与 RPM/WindowCost 粘性缓冲黄区。
+  5. **`sub2api-z`（`v0.2.32-z.27`）待补缺口**：
+     - `StripOpenAIEncryptedReasoningForCrossAccount` 未整项删除 `compaction`/`compaction_summary`/`context_compaction`、未清理耦合服务端 `id`/`encrypted_function_args`/嵌套密文；
+     - 缺少 `vm2api` 风格的 `encrypted_content` 铸造账号所有权表（粘性过期或外部历史会漏网）；
+     - 尚未合入官方 `v0.2.33` 上述 4 项补丁，且继承了官方 `ctx_pool` 空闲跨用户复用风险、`GenerateSessionHash` 缺 `APIKeyID` 与 WS 入口缺 `previous_response_id` 跨用户归属校验；
+     - 主网关 `codexwire` 转发链路尚未接入 per-account 隔离的 CF + `__oailb`/`__cflb` 基础设施 Cookie Jar（当前仅 `builtinmonitor` 探针有）。
+- **验证方法与结果**：仅拉取参考仓库与只读静态源码核查；无业务代码改动、无版本变更与构建。
+
+---
+
+## 2026-12-25 · 问题排查咨询：`/v1/responses` 报错 `408 Timed out reading request body`
+
+- **问题**：用户反馈线上 `sub2api-z` 运维日志中出现 `/v1/responses` 返回 `HTTP 408`、`invalid_request_error`、`Timed out reading request body`（模型、上游状态码与上游错误均为空）。
+- **排查定位（源码静态核查，未改业务代码）**：
+  - [http.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/server/http.go#L163) 为网关挂载了官方 `v0.2.32` 原生中间件 [WithBodyReadTimeout](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/pkg/httputil/read_timeout.go#L15-L38)，对每次请求体 socket 读取设置单次读超时（[config.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/config/config.go#L2718) 默认 `gateway.request_body_read_timeout_seconds: 120`）。
+  - [openai_gateway_handler.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/openai_gateway_handler.go#L460-L468) 在读入请求体阶段捕获读超时后，经 [body_read_error.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/pkg/httputil/body_read_error.go#L93-L95) 归类为 `read_timeout` 并直接返回 `408`。
+  - **结论**：属于客户端/链路侧上传请求体卡死或半开连接超时（发生在选号与请求上游之前，不触达 OpenAI、不扣费、不损伤账号）；偶发无需处理，若高频出现可结合 `journalctl -u sub2api` 中 `error_kind=read_timeout` 的 `bytes_read`/`content_length`/`read_ms` 排查弱网大包或前置反代 `proxy_request_buffering` / `client_body_timeout` 配置。
+- **验证方法与结果**：仅静态核查源码、Git 历史与部署文档，无代码改动、无版本变更与打包。
+
+---
+
 ## 2026-12-25 · `v0.2.32-z.27`（修复 SIWC 转发带工具请求报 `Missing required parameter: 'tools[4].description'`）
 
 - **问题**：真实流量经 SIWC 通道发送带工具请求时，OpenAI 返回 `[ObjectParam] [tools[4].description] [missing_required_parameter] Missing required parameter: 'tools[4].description'.`。

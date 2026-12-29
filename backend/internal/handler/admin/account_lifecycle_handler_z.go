@@ -327,6 +327,27 @@ func (h *AccountLifecycleHandler) GetPanoramaPNG(c *gin.Context) {
 	c.Data(http.StatusOK, "image/png", pngBytes)
 }
 
+// ExportMigration handles GET /api/v1/admin/account-lifecycle/export-migration
+func (h *AccountLifecycleHandler) ExportMigration(c *gin.Context) {
+	if h == nil || h.lifecycleService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Account lifecycle service unavailable")
+		return
+	}
+	filter := service.NormalizeLifecycleMigrationFilter(service.LifecycleMigrationExportFilter{
+		Scope:    c.DefaultQuery("scope", service.LifecycleStageAll),
+		Platform: c.DefaultQuery("platform", service.PlatformOpenAI),
+	})
+	bundle, err := h.lifecycleService.ExportMigrationBundle(c.Request.Context(), filter)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	filename := "sub2api-lifecycle-migration-" + filter.Scope + "-" + time.Now().In(timezone.Location()).Format("20060102-150405") + ".json"
+	c.Header("Cache-Control", "no-store")
+	c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
+	c.JSON(http.StatusOK, bundle)
+}
+
 func parseLifecycleDateBounds(startStr, endStr string) (*time.Time, *time.Time, error) {
 	startStr = strings.TrimSpace(startStr)
 	endStr = strings.TrimSpace(endStr)

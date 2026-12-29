@@ -85,6 +85,27 @@ func (r *handlerTestLifecycleRepo) GetWeComDailyReportData(_ context.Context, re
 func (r *handlerTestLifecycleRepo) GetPanoramaData(_ context.Context, days int) (*service.AccountLifecyclePanoramaData, error) {
 	return service.BuildPanoramaData(nil, nil, days, time.Now().UTC()), nil
 }
+func (r *handlerTestLifecycleRepo) ExportMigrationAccounts(_ context.Context, filter service.LifecycleMigrationExportFilter) ([]service.LifecycleMigratedAccount, error) {
+	email := "demo@example.com"
+	return []service.LifecycleMigratedAccount{
+		{
+			LegacyID:            "21",
+			Email:               &email,
+			AccountName:         "demo-acct",
+			Platform:            filter.Platform,
+			Stage:               service.LifecycleStageArchived,
+			ArchiveReason:       service.ArchiveReasonManual,
+			MonthlyCostCurrency: "CNY",
+			PlanHistory:         []service.LifecycleMigrationPlanStep{},
+			Segments:            []service.LifecycleMigrationSegment{},
+			MigratedUSD:         66.5,
+			TimelineRuns:        []any{},
+			Bars:                map[string][]any{},
+			BarNames:            map[string]string{},
+			Events:              []service.LifecycleMigrationEvent{},
+		},
+	}, nil
+}
 
 func TestAccountLifecycleHandlerEndpoints(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -99,6 +120,7 @@ func TestAccountLifecycleHandlerEndpoints(t *testing.T) {
 	grp.GET("/:id", h.GetDetail)
 	grp.GET("/:id/events", h.ListEvents)
 	grp.PATCH("/:id/profile", h.UpdateProfile)
+	grp.GET("/export-migration", h.ExportMigration)
 
 	// 1. List active accounts
 	w := httptest.NewRecorder()
@@ -138,4 +160,18 @@ func TestAccountLifecycleHandlerEndpoints(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code)
+
+	// 6. ExportMigration
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/admin/account-lifecycle/export-migration?scope=archived&platform=openai", nil)
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Header().Get("Content-Disposition"), "sub2api-lifecycle-migration-archived-")
+	var exported service.LifecycleMigrationBundle
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &exported))
+	require.Equal(t, service.LifecycleMigrationFormat, exported.Format)
+	require.Equal(t, uint32(service.LifecycleMigrationVersion), exported.Version)
+	require.Equal(t, service.LifecycleStageArchived, exported.Scope)
+	require.Len(t, exported.Accounts, 1)
+	require.Equal(t, "21", exported.Accounts[0].LegacyID)
 }

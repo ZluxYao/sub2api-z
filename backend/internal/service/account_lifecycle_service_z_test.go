@@ -230,6 +230,88 @@ func (r *stubAccountLifecycleRepo) GetPanoramaData(_ context.Context, days int) 
 	}, nil, days, now), nil
 }
 
+func (r *stubAccountLifecycleRepo) ExportMigrationAccounts(_ context.Context, filter LifecycleMigrationExportFilter) ([]LifecycleMigratedAccount, error) {
+	email1 := "active@example.com"
+	email2 := "archived@example.com"
+	plan1 := "pro200"
+	plan2 := "plus"
+	all := []LifecycleMigratedAccount{
+		{
+			LegacyID:            "10",
+			Email:               &email1,
+			AccountName:         "0-2-pro200-active",
+			Platform:            PlatformOpenAI,
+			CurrentPlan:         &plan1,
+			Stage:               LifecycleStageActive,
+			MonthlyCostCurrency: "CNY",
+			PlanHistory:         []LifecycleMigrationPlanStep{},
+			Segments:            []LifecycleMigrationSegment{},
+			MigratedUSD:         120.5,
+			MigratedTokens:      1500000,
+			MigratedRequests:    42,
+			TimelineRuns:        []any{},
+			Bars:                map[string][]any{},
+			BarNames:            map[string]string{},
+			Events:              []LifecycleMigrationEvent{},
+		},
+		{
+			LegacyID:            "11",
+			Email:               &email2,
+			AccountName:         "2-4-plus-archived",
+			Platform:            PlatformOpenAI,
+			CurrentPlan:         &plan2,
+			Stage:               LifecycleStageArchived,
+			ArchiveReason:       ArchiveReasonManual,
+			MonthlyCostCurrency: "CNY",
+			PlanHistory:         []LifecycleMigrationPlanStep{},
+			Segments:            []LifecycleMigrationSegment{},
+			MigratedUSD:         48.25,
+			MigratedTokens:      620000,
+			MigratedRequests:    18,
+			TimelineRuns:        []any{},
+			Bars:                map[string][]any{},
+			BarNames:            map[string]string{},
+			Events:              []LifecycleMigrationEvent{},
+		},
+	}
+	out := make([]LifecycleMigratedAccount, 0, len(all))
+	for _, a := range all {
+		if filter.Scope == LifecycleStageActive && a.Stage != LifecycleStageActive {
+			continue
+		}
+		if filter.Scope == LifecycleStageArchived && a.Stage != LifecycleStageArchived {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+func TestAccountLifecycleExportMigrationBundle(t *testing.T) {
+	svc := NewAccountLifecycleService(&stubAccountLifecycleRepo{}, nil)
+
+	// Default / invalid scope falls back to all + openai
+	allBundle, err := svc.ExportMigrationBundle(context.Background(), LifecycleMigrationExportFilter{Scope: "unknown"})
+	require.NoError(t, err)
+	require.Equal(t, LifecycleMigrationFormat, allBundle.Format)
+	require.Equal(t, uint32(LifecycleMigrationVersion), allBundle.Version)
+	require.Equal(t, LifecycleStageAll, allBundle.Scope)
+	require.Equal(t, PlatformOpenAI, allBundle.Platform)
+	require.Len(t, allBundle.Accounts, 2)
+
+	// Active-only scope separates live accounts in sub2api from deleted/ended ones
+	activeBundle, err := svc.ExportMigrationBundle(context.Background(), LifecycleMigrationExportFilter{Scope: LifecycleStageActive})
+	require.NoError(t, err)
+	require.Len(t, activeBundle.Accounts, 1)
+	require.Equal(t, LifecycleStageActive, activeBundle.Accounts[0].Stage)
+
+	// Archived-only scope returns deleted/ended accounts only
+	archivedBundle, err := svc.ExportMigrationBundle(context.Background(), LifecycleMigrationExportFilter{Scope: LifecycleStageArchived})
+	require.NoError(t, err)
+	require.Len(t, archivedBundle.Accounts, 1)
+	require.Equal(t, LifecycleStageArchived, archivedBundle.Accounts[0].Stage)
+}
+
 func TestComputeLifecycleDerivedMetrics(t *testing.T) {
 	monthly := 20.0
 	m := &AccountLifecycleMetrics{

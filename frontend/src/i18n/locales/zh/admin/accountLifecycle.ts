@@ -5,9 +5,9 @@ export default {
     tabs: {
       paid_active: '在役付费',
       expired_free: '已到期 / 免费',
-      active: '当前使用',
-      archived: '历史已删',
-      all: '全部'
+      active: '当前在用',
+      archived: '历史已删 · 已结束',
+      all: '全部沉淀'
     },
     ranges: {
       today: '今日',
@@ -28,7 +28,28 @@ export default {
       cancel: '取消',
       applyCustomRange: '应用',
       wecomReport: '企微日报',
-      panorama: '全池全景图'
+      panorama: '全池全景图',
+      exportMigration: '导出迁移数据',
+      exporting: '导出中...'
+    },
+    archivedNotice: '以下账号已从账号池删除，生命周期已结束；其历史产额、套餐演进、备注与监控轨迹永久沉淀保留，可随时复盘或导出迁移。',
+    exportModal: {
+      title: '导出生命周期迁移数据',
+      subtitle: '生成脱敏 JSON（兼容 CPR 哨兵 sentinel-migration-v1 格式），可直接导入恢复历史产额与轨迹。',
+      scopeLabel: '选择导出范围',
+      scopeAll: '全部沉淀（当前在用 + 历史已删）',
+      scopeAllDesc: '推荐：同时导出当前账号与所有已删除结束的历史账号档案',
+      scopeActive: '仅当前在用账号',
+      scopeActiveDesc: '仅导出当前仍在 sub2api 中的在役账号',
+      scopeArchived: '仅历史已删（生命周期已结束）',
+      scopeArchivedDesc: '仅导出已删除归档的历史账号沉淀档案',
+      platformLabel: '平台筛选',
+      platformOpenAI: 'OpenAI（兼容 CPR 哨兵）',
+      platformAll: '全部平台',
+      securityHint: '安全说明：仅导出产额、Token、套餐历程、监控轨迹与备注，绝不包含任何 OAuth Token、API Key 或密码。',
+      confirm: '下载迁移 JSON',
+      success: '迁移数据已导出：{filename}',
+      failed: '导出迁移数据失败'
     },
     meta: {
       lastSynced: '最近聚合：{time}',
