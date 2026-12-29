@@ -4,6 +4,41 @@
 
 ---
 
+## 2026-12-30 · `v0.2.32-z.29`（Z-12 供应商支持「独立 API / 自营号池（免登录）」与融合调度一键切档位）
+
+- **需求**：
+  1. 用户自有账号迁至 CPR（`codex-proxy-rs`）后，以本地 OpenAI API Key 账号接入 `sub2api-z`，希望能在「账号管理 → 供应商」页免登录将其纳管为独立/自营号池供应商（同时兼容非 `sub2api` 的第三方纯 Key 上游）；
+  2. 融合调度支持为通道提供多档位选择（默认自有基准档 P10，可一键切至先用档 P5、兜底档 P20、按规则自动排位或手动固定）。
+- **具体改动与涉及文件**：
+  1. **后端独立供应商、本地采集、原生探针、利润隔离与档位切换**：
+     - 新增 [supplier_standalone_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_standalone_z.go)：定义 `standalone` 供应商与 `mix_mode`（`ahead`/`own`/`behind`/`auto`/`manual`），实现独立供应商校验、本地免登录同步（今日本地缓存率、1h/1d 首字与 TPS、近 1 小时上游报错率、本地钱包+订阅收入，外部纯 Key 按官方价×固定成本倍率估算成本/毛利）、`keep` 无损解绑（保留原账号及调度状态），以及 `setChannelMixMode`（持久化 `mix_mode` 并对固定档位即时写入原版账号优先级）；
+     - 最小侵入挂载：[service.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/service.go)、[supplier_client.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_client.go)、[supplier_detect.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_detect.go)、[probe.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/probe.go)（独立通道直走进程内 `DoNativeAPIKeyProbe`）、[supplier_monitor.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_monitor.go)（新增 `POST /suppliers/mix-mode` 与独立同步分发）、[supplier_routing.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_routing.go)（放行本机/内网/HTTP 地址与本地分组变动、自营号池跳过余额不足熔断）、[supplier_accounts.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_accounts.go)、[supplier_mix.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_mix.go)（固定档位评估、自营号池自动排位免价格线限制）、[supplier_compare.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_compare.go) 与 [profit.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/profit.go)（自营号池排除外部采购成本、保留在自有产出中）；
+     - 新增竞态单测 [supplier_standalone_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_standalone_z_test.go)。
+  2. **供应商前端 UI（`/account-monitor/`）**：
+     - [standalone.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/standalone.js)：转发 `suppliers.mix-mode`；
+     - [supplier-editor.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/supplier-editor.js)：新建供应商顶部新增「登录 sub2api 站点 / 独立 API / 自营号池（免登录）」模式切换；独立表单支持勾选已有本地 OpenAI API Key 账号（含已占用防冲突提示）、勾选「标记为自有号池（自营，如 CPR）」、外部纯 Key 默认/单通道固定成本倍率、融合调度默认档位与检测策略，解绑默认「仅解除供应商绑定（保留原账号与调度状态）」；
+     - [suppliers.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/suppliers.js)、[supplier-mix.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/supplier-mix.js)、[styles.css](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/styles.css)：顶部「自有号池」卡片自动汇总自营号池通道实时流量与分组；概览 4 卡与卡片头部区分自营号池与外部通道；通道行与明细弹窗新增 5 档融合调度一键选择器并修复紧凑 `<select>` 右侧内边距避免文字压住下拉箭头。
+  3. **版本与文档**：[VERSION](file:///Users/zlux/subPlugin/sub2api-z/backend/cmd/server/VERSION) 递增为 `0.2.32-z.29`，同步更新 [PROJECT.md](file:///Users/zlux/subPlugin/sub2api-z/docs/z/PROJECT.md) 与 [TASKS.md](file:///Users/zlux/subPlugin/sub2api-z/docs/z/TASKS.md)。
+- **验证方法与结果**：
+  - JS 语法检查：`node --check` 校验 `standalone.js`、`supplier-mix.js`、`suppliers.js`、`supplier-editor.js`：**全部通过**；
+  - 后端竞态单测与静态检查：`go test -v -race -tags=unit -count=1 ./internal/builtinmonitor/...`（9/9 通过，0 竞态）、`go vet ./internal/builtinmonitor/...`：**全部通过**；
+  - 嵌入式单二进制编译：`go build -tags embed -o /dev/null ./cmd/server`：**通过**；
+  - 浏览器本地模拟实测（本地模拟后端 `127.0.0.1:18923` 加载真实 UI 资源）：完整走查新建自营号池 `CPR 自有号池`（绑定 `#101`）、顶部「自有号池」卡片实时点亮、行内一键切档位（`基准档 P10` → `先用档 P5` 优先级即时更新且融合调度移入先用档）、新建外部纯 Key 供应商 `第三方纯Key站`（固定成本倍率 `0.35×`、防冲突灰态禁用 `#101`、混合概览与成本毛利核算）、通道明细弹窗与 `390×844` 窄屏排版：**全部功能通过，0 JS 控制台报错**，并据此顺手修复了 `.sp-mix-mode` 右侧 `padding-right`；
+  - **未验证项**：尚未在真实线上环境与生产 CPR 实例中实测智商探针及真实流量同步，待推送升级后在生产环境核验。
+- **交付状态**：已提交至 `main-z` 并打 annotated tag `v0.2.32-z.29` 推送至 `origin` 触发 GitHub Actions 发版。
+
+---
+
+## 2026-12-30 · 产品与架构咨询：将自有 CPR 号池纳入「供应商」页作为独立/自营供应商
+
+- **问题**：用户自有账号已迁移至 CPR（`codex-proxy-rs`），目前 `sub2api-z`「供应商」页（`builtinmonitor`）的「自有 OAuth 号池」显示 `0 个`，而「接入供应商」强制要求登录另一台公网 `sub2api`（账密或 `rt_` Refresh Token），导致自有 CPR 号池或非 `sub2api` 独立 API 渠道无法以供应商形式纳管。
+- **源码核查与设计建议（仅咨询与方案讨论，未改业务代码）**：
+  - 核查 [supplier_client.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_client.go)、[supplier_monitor.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_monitor.go)、[supplier_traffic.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_traffic.go)、[supplier_mix.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_mix.go)、[suppliers.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/suppliers.js) 与 [supplier-editor.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/supplier-editor.js)：当前供应商指标中缓存率、首字 TTFT、输出 TPS、上游报错率、智商检测、熔断恢复与融合调度均高度依赖本地账号与本地日志，仅余额/账单/拉 Key 依赖上游 `sub2api` 登录态。
+  - 建议新增「独立 API / 自营号池供应商（免登录）」类型：支持直接绑定已有本地 OpenAI API Key 账号（含内网/本机 CPR 地址）或新建托管通道，按「自营号池（归入自有号池汇总与融合调度基准档，不混入外部采购余额成本）」或「外部纯 Key 供应商（可选手工固定成本倍率参与毛利与融合调度）」区分。
+- **验证方法与结果**：仅只读代码核查与方案输出；无业务代码改动、无版本变更与构建。
+
+---
+
 ## 2026-12-29 · `v0.2.32-z.28`（账号生命周期清晰分离「当前在用 / 历史已删·已结束」+ 无凭据迁移导出）
 
 - **需求**：

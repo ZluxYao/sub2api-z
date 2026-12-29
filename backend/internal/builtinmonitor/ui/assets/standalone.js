@@ -1167,7 +1167,7 @@
     if(type==="suppliers.traffic")return trafficStats(values);
     if(type==="suppliers.site-ops")return siteOps(values);
     if (type === "suppliers.load") return api("/suppliers", {raw:true, local:true});
-    if (["suppliers.site-key","suppliers.apply","suppliers.detach","suppliers.connect", "suppliers.catalog", "suppliers.refresh", "suppliers.recover", "suppliers.mix-hold", "suppliers.compare", "suppliers.profit", "suppliers.models", "suppliers.account"].includes(type)) {
+    if (["suppliers.site-key","suppliers.apply","suppliers.detach","suppliers.connect", "suppliers.catalog", "suppliers.refresh", "suppliers.recover", "suppliers.mix-hold", "suppliers.mix-mode", "suppliers.compare", "suppliers.profit", "suppliers.models", "suppliers.account"].includes(type)) {
       return api("/suppliers/" + type.split(".")[1], {method:"POST", body:values, raw:true, local:true});
     }
     if (type === "suppliers.policy") {

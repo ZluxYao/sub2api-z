@@ -28,8 +28,252 @@
     u.hostname=u.hostname.replace(/\.$/,"");
     return u.origin+u.pathname.replace(/\/+$/,"");
   }
+  function randomHex32(){
+    const b=new Uint8Array(16);
+    crypto.getRandomValues(b);
+    return [...b].map(x=>x.toString(16).padStart(2,"0")).join("");
+  }
+  function openStandalone(ctx,previous,switchToSub2API){
+    const intro=previous?"独立 API / 自营号池供应商仅纳管本地 OpenAI API Key 账号，不覆盖原账号密钥、代理与模型设置。":"免登录直接勾选已有本地 OpenAI API Key 账号（如自建 CPR 号池、New-API 或第三方纯 Key 上游）。";
+    const {dialog,body,foot,fail,busy}=pop(previous?"独立供应商设置":"接入供应商",intro,"sp-edit");
+    const {channelPolicy,breakerRules}=window.monitorSuppliers;
+    const cfg=ctx.getConfig(), groups=ctx.groups||[];
+    const mixOpts=(window.monitorSupplierMix?.modeOptions||((m)=>[["ahead","先用档 · P"+(m?.ahead??5)],["own","基准档 · P"+(m?.own??10)],["behind","兜底档 · P"+(m?.behind??20)],["auto","自动排位"],["manual","手动固定"]]))(ctx.mixSettings?.());
+    const localAccounts=(ctx.accounts||[]).filter(a=>a.platform==="openai");
+    const accountOf=id=>localAccounts.find(a=>a.id===id);
+    const groupName=id=>groups.find(g=>g.id===id)?.name||"#"+id;
+    const occupied=new Map();
+    for(const s of cfg.suppliers||[]){
+      if(previous&&s.id===previous.id)continue;
+      for(const ch of s.channels||[])if(ch.account_id)occupied.set(ch.account_id,s.name);
+    }
+    let pending=false;
+    const run=async(fn)=>{
+      if(pending)return;
+      pending=true;busy(true);fail("");
+      try{await fn();}catch(err){fail(err.message);}
+      finally{pending=false;busy(false);}
+    };
+    dialog.addEventListener("cancel",ev=>{if(pending)ev.preventDefault();});
+
+    let ownPool=previous?!!previous.own_pool:true;
+    let paused=!!previous?.paused;
+    const id=previous?.id||randomHex32();
+    const name=input(previous?.name,"例如 CPR 自有号池");
+    const origin=input(previous?.origin||"","可选，如 http://127.0.0.1:8317 或 CPR 机房号池");
+    origin.maxLength=256;
+    const interval=input(previous?.interval??10,"5–1440","number");
+    const localRate=input(previous?.local_rate||"",ctx.native?.rate?"自动 · "+ctx.native.rate:"自动读取","number");
+    const costRate=input(previous?.cost_rate||"","留空不估算，如 0.35","number");
+    const costRateField=field("默认固定成本倍率（元/$1 官方价）",costRate);
+    const ownNote=hint("");
+    const errorLimit=input(previous?.error_limit??20,"1–100","number"), cacheFloor=input(previous?.cache_floor||"","不检查","number");
+    const recoverRounds=input(previous?.recover??3,"1–20","number");
+    errorLimit.min=1;errorLimit.max=100;cacheFloor.min=0;cacheFloor.max=100;recoverRounds.min=1;recoverRounds.max=20;recoverRounds.step=1;
+
+    const select=(values,chosen)=>{
+      const box=e("select");for(const [val,label] of values)box.append(new Option(label,val));box.value=String(chosen);return box;
+    };
+    const drafts=new Map((previous?.channels||[]).map(ch=>[ch.account_id,{
+      selected:true,account_id:ch.account_id,name:ch.name,policy_id:ch.policy_id||"",
+      mix_mode:ch.mix_mode||(ownPool?"own":"auto"),mixTouched:!!ch.mix_mode,
+      cost_rate:ch.cost_rate||"",missing:!accountOf(ch.account_id)
+    }]));
+    const channelRefs=[];
+    function syncOwnPoolUI(){
+      costRateField.hidden=ownPool;
+      ownNote.textContent=ownPool
+        ?"自营号池将自动汇总进顶部「自有号池」卡片与「真实利润」的自有产出，不计入外部采购余额成本、不触发余额不足停调；融合调度默认放基准档（可随时切到先用 / 兜底 / 自动排位）。"
+        :"外部纯 Key 上游按普通外部渠道统计；填写固定成本倍率后，将按「官方价 × 固定成本倍率」估算成本与毛利并参与融合调度价格线。";
+      for(const ref of channelRefs){
+        ref.costField.hidden=ownPool;
+        if(!ref.draft.mixTouched){
+          ref.draft.mix_mode=ownPool?"own":"auto";
+          ref.modeSelect.value=ref.draft.mix_mode;
+        }
+      }
+    }
+    const ownToggle=check("标记为自有号池（自营，如 CPR）",ownPool,on=>{ownPool=on;syncOwnPoolUI();});
+    const rules=wrap("");
+    const showRules=()=>rules.replaceChildren(breakerRules({error_limit:errorLimit.valueAsNumber||20,cache_floor:cacheFloor.valueAsNumber||0,recover:recoverRounds.valueAsNumber||3}));
+    for(const el of [errorLimit,cacheFloor,recoverRounds])el.addEventListener("input",showRules);
+    showRules();
+
+    const config=wrap("sp-section",
+      wrap("sp-form sp-duo",field("供应商名称",name),field("地址或备注（可选，支持内网/本机）",origin)),
+      wrap("sp-form",field("同步间隔（分钟）",interval),field("本地充值倍率",localRate),costRateField),
+      ownToggle,ownNote,
+      wrap("sp-subhead",e("h3","熔断")),
+      wrap("sp-form",field("上游报错率熔断线 %",errorLimit),field("缓存率下限 %",cacheFloor),field("恢复需连续正常轮数",recoverRounds)),
+      rules,
+      wrap("sp-spread",check("暂停同步、测题和熔断管理",paused,v=>paused=v)));
+
+    const search=input("","按本地账号名、ID、地址搜索","search");
+    search.setAttribute("aria-label","搜索本地 OpenAI API Key 账号");
+    const editor=wrap("sp-choices");
+    search.addEventListener("input",()=>{
+      const q=search.value.toLowerCase().trim();
+      for(const row of editor.children)row.hidden=!row.dataset.search.includes(q);
+    });
+
+    const items=[];
+    for(const a of localAccounts)items.push({id:a.id,account:a,missing:false});
+    for(const ch of previous?.channels||[]){
+      if(!accountOf(ch.account_id))items.push({id:ch.account_id,account:null,missing:true});
+    }
+    items.sort((x,y)=>Number(!!drafts.get(y.id)?.selected)-Number(!!drafts.get(x.id)?.selected)||x.id-y.id);
+    search.hidden=items.length<5;
+
+    for(const item of items){
+      const a=item.account, busyBy=occupied.get(item.id);
+      const d=drafts.get(item.id)||{
+        selected:false,account_id:item.id,name:a?.name||("账号 #"+item.id),policy_id:"",
+        mix_mode:ownPool?"own":"auto",mixTouched:false,cost_rate:"",missing:item.missing
+      };
+      drafts.set(item.id,d);
+      const fields=wrap("sp-channel-body");
+      const label="#"+item.id+" · "+(a?.name||d.name);
+      const expand=button("",()=>{fields.hidden=!fields.hidden;setOpen();},"sp-link");
+      function setOpen(){expand.hidden=!d.selected;expand.textContent=fields.hidden?"展开":"收起";expand.setAttribute("aria-expanded",String(!fields.hidden));}
+      const toggle=check(label,d.selected,on=>{d.selected=on;fields.hidden=!on;box.classList.toggle("sp-selected",on);setOpen();});
+      if((busyBy||item.missing)&&!d.selected)toggle.querySelector("input").disabled=true;
+      const statusTag=busyBy?badge("已绑定 "+busyBy,"amber")
+        :item.missing?badge("原账号已删除","red")
+        :a?.schedulable===false?badge("原版停调","amber")
+        :badge((Number.isSafeInteger(a?.priority)?"P"+a.priority+" · ":"")+"并发 "+(a?.max??"—"),"teal");
+      const box=wrap("sp-choice"+(d.selected?" sp-selected":""),wrap("sp-spread",toggle,statusTag,expand),fields);
+      box.dataset.search=[item.id,a?.name,a?.url,d.name].join(" ").toLowerCase();
+      box.dataset.key=String(item.id);
+      fields.hidden=!d.selected||(!!ctx.focusKey&&ctx.focusKey!==item.id);
+      setOpen();
+
+      const chName=input(d.name,"通道显示名称（不改原版账号名）");
+      chName.addEventListener("input",()=>{d.name=chName.value.trim();});
+      const modeSelect=select(mixOpts,d.mix_mode);
+      modeSelect.addEventListener("change",()=>{d.mix_mode=modeSelect.value;d.mixTouched=true;});
+      const policySelect=select([["","跟随分组策略"],["off","不检测"],...(cfg.policies||[]).map(v=>[v.id,v.name])],d.policy_id);
+      const planHint=hint("");
+      const updatePlan=()=>{planHint.textContent=channelPolicy(cfg,{policy_id:d.policy_id,account_id:item.id,groups:a?.group_ids||[]}).description;};
+      policySelect.addEventListener("change",()=>{d.policy_id=policySelect.value;updatePlan();});
+      updatePlan();
+      const chCost=input(d.cost_rate,"留空沿用默认","number");
+      chCost.addEventListener("input",()=>{d.cost_rate=chCost.value.trim();});
+      const costField=field("单通道成本倍率（可选）",chCost);
+      channelRefs.push({draft:d,modeSelect,costField});
+
+      const metaText=item.missing
+        ?"原版已找不到本地账号 #"+item.id+"，请取消勾选解除绑定。"
+        :"地址："+(a.url||"默认 OpenAI")+" · 分组："+((a.group_ids||[]).map(groupName).join("、")||"未分配")+" · 并发 "+(a.max??"—")+(Number.isSafeInteger(a.priority)?" · 当前优先级 "+a.priority:"")+"。仅纳管监控、智商检测、熔断与排位，不覆盖原账号密钥与模型设置。";
+      fields.append(
+        wrap("sp-form sp-duo",field("通道显示名称",chName),field("融合调度档位",modeSelect)),
+        wrap("sp-form sp-duo",field("检测策略",policySelect),costField),
+        planHint,
+        e("div",metaText,"sp-standalone-meta"));
+      editor.append(box);
+    }
+    if(!items.length)editor.append(hint("当前没有可绑定的本地 OpenAI API Key 账号。请先在账号管理中添加你的 CPR 或外部 API Key 账号，再回到此处纳管。"));
+    syncOwnPoolUI();
+
+    const channels=wrap("sp-section",e("h3","绑定本地 OpenAI API Key 账号"),hint("支持绑定本机 / 内网地址（如 CPR）或公网 API Key 账号；一个供应商下可勾选多个通道。"),search,editor);
+
+    function askStandaloneRemoval(rows){
+      return new Promise(resolve=>{
+        const panel=pop("解除独立通道绑定","默认仅解除供应商纳管，保持原版账号及其当前调度状态不变。","sp-detail");
+        const actions=new Map();
+        for(const c of rows){
+          const a=accountOf(c.account_id);
+          const missing=!a;
+          const choice=missing
+            ?select([["unlink","账号已不存在，仅解除绑定"]],"unlink")
+            :select([["keep","仅解除供应商绑定（保留原账号与调度状态）"],["stop","保留账号并停止调度"],["delete","删除原版账号"]],"keep");
+          choice.disabled=missing;
+          actions.set(c.key_id,choice);
+          panel.body.append(wrap("sp-section",e("b",c.name+" · #"+c.account_id+(a?.name&&a.name!==c.name?" · "+a.name:"")),
+            hint("本地分组 · "+((a?.group_ids||c.groups||[]).map(groupName).join("、")||"未分配")),
+            field("解绑方式",choice)));
+        }
+        panel.foot.append(wrap("",button("取消",()=>panel.dialog.close()),button("确认解绑",()=>{
+          resolve(new Map([...actions].map(([k,el])=>[k,el.value])));panel.dialog.close();
+        },"primary")));
+        panel.dialog.addEventListener("close",()=>resolve(null));
+        panel.dialog.showModal();
+      });
+    }
+
+    async function submit(removing){
+      const draft={
+        id,kind:"standalone",own_pool:ownPool,origin:origin.value.trim(),name:name.value.trim(),
+        interval:Number(interval.value),paused,local_rate:Number(localRate.value)||0,
+        error_limit:errorLimit.valueAsNumber,recover:recoverRounds.valueAsNumber,channels:[]
+      };
+      if(cacheFloor.value)draft.cache_floor=cacheFloor.valueAsNumber;
+      if(!ownPool&&costRate.value.trim()){
+        if(costRate.validity.badInput||!(costRate.valueAsNumber>0))throw Error("默认固定成本倍率须为正数，或留空。");
+        draft.cost_rate=costRate.valueAsNumber;
+      }
+      if(!removing){
+        if(!draft.name||draft.name.length>60)throw Error("请填写 1–60 字的供应商名称。");
+        if(draft.origin.length>256)throw Error("地址或备注不能超过 256 字。");
+        if(!Number.isInteger(draft.interval)||draft.interval<5||draft.interval>1440)throw Error("同步间隔须为 5–1440 分钟的整数。");
+        if(!(draft.error_limit>=1&&draft.error_limit<=100)||cacheFloor.value&&!(draft.cache_floor>=0&&draft.cache_floor<=100)||!Number.isInteger(draft.recover)||draft.recover<1||draft.recover>20)
+          throw Error("请核对熔断设置：报错率 1–100%，缓存率 0–100% 或留空，恢复轮数 1–20。");
+        if(localRate.validity.badInput||localRate.value&&!(localRate.valueAsNumber>0))throw Error("本地充值倍率须大于 0，或留空自动读取。");
+        for(const d of drafts.values()){
+          if(!d.selected)continue;
+          if(d.missing)throw Error(d.name+" 的本地账号 #"+d.account_id+" 已不存在，请取消勾选后再保存。");
+          if(!d.name||d.name.length>100)throw Error("请为账号 #"+d.account_id+" 填写 1–100 字的通道名称。");
+          const a=accountOf(d.account_id);
+          const ch={key_id:d.account_id,group_id:0,name:d.name,account_id:d.account_id,groups:a?.group_ids||[],policy_id:d.policy_id,mix_mode:d.mix_mode};
+          if(!ownPool&&d.cost_rate!==""){
+            const n=Number(d.cost_rate);
+            if(!(Number.isFinite(n)&&n>0&&n<=1e6))throw Error(d.name+" 的单通道成本倍率须为正数，或留空。");
+            ch.cost_rate=n;
+          }
+          draft.channels.push(ch);
+        }
+        if(!draft.channels.length)throw Error("请至少勾选一个本地 OpenAI API Key 账号。");
+        if(draft.channels.length>100)throw Error("最多支持 100 个通道。");
+      }
+      const removed=(previous?.channels||[]).filter(c=>c.account_id&&!draft.channels.some(d=>d.account_id===c.account_id));
+      const actions=removed.length?await askStandaloneRemoval(removed):new Map();
+      if(!actions)return;
+      if(removing&&!removed.length&&!window.confirm("移除独立供应商「"+previous.name+"」？"))return;
+      const commit=async()=>{
+        for(const ch of removed){
+          const action=actions.get(ch.key_id)||"keep";
+          const res=await ctx.bridge.request("suppliers.detach",{supplier:{...previous,channels:[ch]},admin_key:"",action,secret:""});
+          if(res.error)throw Error(ch.name+" 解绑失败："+res.error);
+        }
+      };
+      saveBtn.textContent="正在保存…";
+      try{
+        await ctx.save(previous,removing?null:draft,"",commit);
+        dialog.close();
+      }finally{saveBtn.textContent="保存并完成";}
+    }
+
+    if(!previous&&switchToSub2API){
+      const subBtn=button("登录 sub2api 站点",()=>{dialog.close();switchToSub2API();});
+      const soloBtn=button("独立 API / 自营号池（免登录）",()=>{});
+      subBtn.setAttribute("aria-pressed","false");
+      soloBtn.setAttribute("aria-pressed","true");
+      const kindBar=wrap("model-mode sp-kind-switch",subBtn,soloBtn);
+      kindBar.setAttribute("role","group");kindBar.setAttribute("aria-label","供应商接入类型");
+      body.append(kindBar);
+    }
+    const cancelBtn=button("取消",()=>dialog.close());
+    const saveBtn=button("保存并完成",()=>run(()=>submit(false)),"primary");
+    const removeBtn=button("移除供应商",()=>run(()=>submit(true)),"sp-remove");
+    removeBtn.hidden=!previous;
+    const effects=hint("取消会丢弃本次草稿。独立供应商不会修改原账号的密钥、代理或模型配置。");
+    body.append(config,channels,effects);
+    foot.append(removeBtn,wrap("",cancelBtn,saveBtn));
+    dialog.showModal();
+    if(ctx.focusKey)editor.querySelector('[data-key="'+ctx.focusKey+'"]')?.scrollIntoView?.({block:"start"});
+  }
   function open(ctx,previous,verified) {
-    const intro=verified?"已匹配「"+previous.name+"」。保留原通道设置，保存后更新登录会话。":"每个上游 Key 对应一个本地 API Key 账号，检测沿用策略，异常自动熔断。";
+    if(previous?.kind==="standalone"){openStandalone(ctx,previous);return;}
+    const intro=verified?"已匹配「"+previous.name+"」。保留原通道设置，保存后更新登录会话。":"可登录另一台 sub2api 站点，或免登录绑定本地 CPR / 独立 API Key 账号。";
     const {dialog,body,foot,fail,busy}=pop(previous?"供应商设置":"接入供应商",intro,"sp-edit");
     let auth=verified||previous, options=[], pending=false;
     const drafts=new Map((previous?.channels||[]).map(ch=>[ch.key_id,{...structuredClone(ch),selected:true}]));
@@ -580,13 +824,22 @@
       catch(err){throw Error([...messages,err.message].join("\n"));}
       finally{save.textContent="保存并完成";}
     }
+    const kindBar=!previous?(()=>{
+      const subBtn=button("登录 sub2api 站点",()=>{});
+      const soloBtn=button("独立 API / 自营号池（免登录）",()=>{dialog.close();openStandalone(ctx,null,()=>open(ctx,null));});
+      subBtn.setAttribute("aria-pressed","true");
+      soloBtn.setAttribute("aria-pressed","false");
+      const bar=wrap("model-mode sp-kind-switch",subBtn,soloBtn);
+      bar.setAttribute("role","group");bar.setAttribute("aria-label","供应商接入类型");
+      return bar;
+    })():null;
     const cancelled=button("取消",()=>dialog.close());
     const save=button("保存并完成",()=>run(()=>submit(false)),"primary");
     const remove=button("移除供应商",()=>run(()=>submit(true)),"sp-remove");
     const security=hint("请核对网站地址。会话加密保存，可自动续期。");
     const effects=hint("取消会丢弃本次草稿。保存会逐条写入原版账号，已完成的操作无法通过取消撤回。");
     foot.append(security,remove,wrap("",cancelled,connect,save));
-    body.append(title,login,config,channels,effects);
+    body.append(...(kindBar?[kindBar]:[]),title,login,config,channels,effects);
     if(previous){connected();updateKeys(verified?.keys||previous.channels);}else showLogin();
     dialog.showModal();
     if(ctx.focusKey)editor.querySelector('[data-key="'+ctx.focusKey+'"]')?.scrollIntoView?.({block:'start'});

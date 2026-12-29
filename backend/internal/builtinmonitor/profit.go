@@ -354,6 +354,10 @@ func (s *Service) profitSupplier(days []time.Time, r *profitReport, daily map[st
 	var accounts []int64
 	total, known := 0.0, false
 	for _, p := range s.config.Suppliers {
+		if p.isOwnPool() {
+			// sub2api-z: 自营号池（如 CPR）归入自有产出，不计入外部供应商采购成本。
+			continue
+		}
 		report := s.suppliers.last[p.ID]
 		if j := s.suppliers.jobs[p.ID]; j != nil && j.report != nil {
 			report = j.report

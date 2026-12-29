@@ -1,6 +1,6 @@
 # sub2api-z · 任务与交接清单
 
-维护时区：Asia/Shanghai。最后更新：2026-12-29。
+维护时区：Asia/Shanghai。最后更新：2026-12-30。
 开发约定见 [AGENTS.md](../../AGENTS.md)，项目全景与二开索引见 [PROJECT.md](PROJECT.md)，完整开发与验证日志见 [DEVELOPMENT_LOG.md](DEVELOPMENT_LOG.md)。
 
 > 本文件供新开对话窗口快速接续，**严禁写入密码、API Key、DSN 凭据或真实敏感内容**。
@@ -9,10 +9,10 @@
 
 ## 1. 当前快照
 
-- **所在分支**：`main-z`（当前版本 `v0.2.32-z.28`，本地已提交打标，待推送发版）
+- **所在分支**：`main-z`（当前版本 `v0.2.32-z.29`，准备推送发版）
 - **官方基线**：`v0.2.32`（commit `998890b2d`）
 - **远端配置**：`origin` 已绑定 `https://github.com/ZluxYao/sub2api-z.git`；`upstream` 已绑定 `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推）
-- **当前阶段**：已完成 `v0.2.32-z.28`（账号生命周期清晰分离「当前在用」vs「历史已删 · 已结束」归档 + 无凭据 `sentinel-migration-v1` 一键迁移导出）
+- **当前阶段**：已完成 `v0.2.32-z.29`（Z-12 供应商支持「独立 API / 自营号池（免登录）」如 CPR 纳管、外部纯 Key 固定成本倍率与融合调度 5 档一键切换）
 
 ---
 
@@ -55,11 +55,13 @@
 
 - [x] **2026-12-25 · `v0.2.32-z.27`（修复 SIWC 工具调用报 `Missing required parameter: 'tools[i].description'`）**：① 取消 [openai_siwc_gateway_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/openai_siwc_gateway_z.go) 中从 `ranxi2001` 继承的「强行包裹 `namespace:functions`（且漏填必填 `description`）」逻辑，原样保留扁平 `function`/`custom` 工具声明（对齐 `open-webui-chatgpt-siwc` 与 `sub2api-no2api`）；② 新增 `normalizeSIWCLocalTool` 自动拍平嵌套 Chat Completions `function` 字段，并为缺失 `description` 的 `namespace` / `function` / `custom` 工具补齐非空描述；放行 `web_search_preview_2025_03_11` 与 `tool_search`。
 - [x] **2026-12-29 · `v0.2.32-z.28`（账号生命周期分栏清晰化 + 无凭据迁移导出）**：① 账号删除时生命周期档案与每日统计/降智历史/事件流保持永久沉淀不删除，前端「账号生命周期」页将顶部视图标签用视觉分隔清晰拆分为现役池（「在役付费」/「当前在用」`stage=active`/「已到期 / 免费」）与已结束归档（「历史已删 · 已结束」`stage=archived` + 永久保留提示横幅 /「全部沉淀」）；② 新增 `GET /api/v1/admin/account-lifecycle/export-migration` 与「导出迁移数据」弹窗，支持按范围（全部沉淀 / 仅当前在用 / 仅历史已删）与平台导出不含任何 Token/凭据的 `sentinel-migration-v1` JSON（可直接导入 CPR Sentinel）。
+- [x] **2026-12-30 · `v0.2.32-z.29`（Z-12 供应商支持「独立 API / 自营号池（免登录）」与融合调度一键切档位）**：① 接入供应商新增「独立 API / 自营号池（免登录）」模式，直接勾选绑定已有本地 OpenAI API Key 账号（放行本机/内网地址如 CPR，不改写原账号密钥、代理与模型，解绑默认保留原账号）；② 标记「自有号池（自营）」后自动汇总进顶部「自有号池」卡片与「真实利润」自有产出，不计外部采购余额成本、不触发余额不足停调；外部纯 Key 上游可选手填固定成本倍率按官方价折算估算成本/毛利并参与融合调度价格线；③ 独立通道探针直连进程内 `DoNativeAPIKeyProbe`；④ 新增 `POST /account-monitor/api/suppliers/mix-mode` 与通道行/明细 5 档一键切换器（`先用档` / `基准档` / `兜底档` / `自动排位` / `手动固定`），选固定档位立即改写原版优先级并持久化；完成 `-race` 单测、`go vet`、`-tags embed` 构建与浏览器桌面/窄屏实测验收。
 
 ---
 
 ## 3. 进行中 / 下一步待办
 
+- [ ] **部署后实机验收 `v0.2.32-z.29`**：升级线上后在「账号管理 → 供应商」点「接入供应商 → 独立 API / 自营号池（免登录）」绑定本地 CPR OpenAI API Key 账号，核验顶部「自有号池」流量聚合、智商探针、一键切换先用/基准/兜底档与「真实利润」口径。
 - [ ] **P0 候选 · 防对话串与防降智专项加固 + 同步官方 `v0.2.33`**：① 修复 `StripOpenAIEncryptedReasoningForCrossAccount`（补齐 `compaction`/`compaction_summary`/`context_compaction` 整项删除、耦合服务端 `id`/`encrypted_function_args`/嵌套密文清理）；② 移植 `vm2api` 风格 `encrypted_content` 铸造账号所有权 LRU 表（事前零破绽剥离）；③ 合并官方 `v0.2.33`（PR #9618/#9708/#9672/#9658），并堵住 `ctx_pool` 空闲连接跨用户复用、`GenerateSessionHash` 补 `APIKeyID` 与 WS 入口 `previous_response_id` 跨用户归属校验；④ 评估接入 `vm2api` 零探针被动降智观测与 CPR 风格 `follow_only` 子线程锁原号。
 - [ ] **部署后实机验收 `v0.2.32-z.24`**：推送发版并升级线上后，实测新授权 SIWC 显示 `OpenClaw`、授权完默认停留在「SIWC 待验证」、点「验证 SIWC」能准确识别 200（解锁启用）与 403（标红 `SIWC 403无资格` 并阻止误启用）。
 

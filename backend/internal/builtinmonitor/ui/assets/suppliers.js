@@ -30,6 +30,9 @@
   const factor = n => Number.isFinite(n) ? Number(n.toFixed(5)) + "×" : "未知";
   const states = {"调度中":"green","熔断中":"red","余额不足":"red","原版暂停":"amber","待核对":"amber","待接管":"amber","保留原值":"amber","人工停调":"","暂停管理":"","待采样":""};
   const minErrors = 5, minUsers = 2, minCache = 20;
+  const isStandalone = p => p?.kind === "standalone";
+  const isOwnPool = p => isStandalone(p) && !!p?.own_pool;
+  const shortHost = raw => { try { const u = new URL(raw); return u.host + (u.pathname && u.pathname !== "/" ? u.pathname.replace(/\/+$/, "") : ""); } catch { return raw || ""; } };
   function channelPolicy(cfg,ch){
     const picked=ch.policy_id;
     const inherited=window.monitorModel?.policyChoice(cfg,ch.account_id||0,ch.groups||[]);
@@ -215,12 +218,18 @@
   }
   function detail(p,ch,r,row,route,ctx,question,account) {
     const {editAt,recover,cells,bridge}=ctx;
-    const {dialog,body,foot,fail}=pop(ch.name,p.name+" · Key #"+ch.key_id+" · "+(ch.account_id?"本地账号 #"+ch.account_id:"未建号"),"sp-detail");
+    const standalone=isStandalone(p), ownPoolFlag=isOwnPool(p);
+    const subtitle=standalone
+      ?(p.name+(ownPoolFlag?" · 自营号池":" · 独立 API")+" · 本地账号 #"+ch.account_id)
+      :(p.name+" · Key #"+ch.key_id+" · "+(ch.account_id?"本地账号 #"+ch.account_id:"未建号"));
+    const {dialog,body,foot,fail}=pop(ch.name,subtitle,"sp-detail");
     const state=channelState(p,ch,route,null), d=row.bills?.find(v=>v.account_id===ch.account_id);
     const status=wrap("sp-section",e("h3","状态与熔断"));
     status.append(pair("状态",badge(state.state,states[state.state]??"")),...(state.reason?[hint(state.reason)]:[]),
       pair("并发 当前 / 上限",(route?.current??"—")+" / "+(route?.max??ch.limit??"—")),
-      pair("成本倍率",factor(row.cost_rate)),hint((row.source||"等待上游报价")+" · 每 1 美元用量折合人民币"),
+      ...(ownPoolFlag
+        ?[pair("成本口径","自营号池"),hint("月费归入「成本与产出」台账，不计入外部采购余额成本，也不触发余额不足停调")]
+        :[pair(standalone?"固定成本倍率":"成本倍率",factor(row.cost_rate)),hint((row.source||(standalone?"未设固定成本倍率":"等待上游报价"))+" · 每 1 美元官方用量折合人民币")]),
       pair("账号倍率",rateView(route?.settings,row).value),hint(rateView(route?.settings,row).source+" · 原版计费使用的账号倍率"),
       breakerRules(p));
     if(route?.open&&!question.scheduled)status.append(e("p","当前策略未开启定时检测，熔断不会自动恢复。请手动测题或点「恢复调度」。","sp-hint sp-loss"));
@@ -245,40 +254,52 @@
     const cache=cacheView(p,ch,row,ctx.day);
     quality.append(pair("今日本地缓存命中率",cache.note,cache.cls),
       hint("缓存读取 ÷（未缓存输入 + 缓存写入 + 缓存读取）。按本地账号统计，不含探针直连测试。满 "+minCache+" 次请求后才判断是否低于下限。"),
-      ...(d?.day===ctx.day?[pair("上游账单缓存率",pct(d.cache)+" · "+d.requests+" 次（含测试，仅供参考）")]:[]),
+      ...(!standalone&&d?.day===ctx.day?[pair("上游账单缓存率",pct(d.cache)+" · "+d.requests+" 次（含测试，仅供参考）")]:[]),
       ...(row.speed?[pair("平均首字 · 近 1 小时",delay(row.speed.ttft_1h)+" · "+row.speed.ttft_1h_n+" 次"),pair("平均首字 · 近 1 天",delay(row.speed.ttft_1d)+" · "+row.speed.ttft_1d_n+" 次"),
         pair("平均输出 TPS · 近 1 小时 / 1 天",tps(row.speed.tps_1h)+" / "+tps(row.speed.tps_1d)),
         hint("本地账号的真实请求，由原版网关计时（含网络）：首字只统计流式请求；TPS = 输出 Token ÷ 总耗时，按请求平均，与原版运维看板口径一致。每次同步增量读取，按 5 分钟归档，更新于 "+stamp(row.speed.at)+"。"+(row.speed.partial?"近一天有一次读取超过 2000 条上限，部分请求未计入。":""))]
-        :[pair("平均首字 · 上游最近 "+(row.first_count||0)+" 条",delay(row.first)),row.error?.includes("速度读取失败")?e("p","本地首字与输出速度读取失败，下次同步自动重试。","sp-hint sp-loss"):hint(ch.account_id?"等待同步本地请求记录。":"建号后显示本地用户近 1 小时 / 1 天的平均首字和 TPS。")]),
+        :[...(standalone?[hint("等待同步本地首字与输出速度。")]:[pair("平均首字 · 上游最近 "+(row.first_count||0)+" 条",delay(row.first))]),row.error?.includes("速度读取失败")?e("p","本地首字与输出速度读取失败，下次同步自动重试。","sp-hint sp-loss"):hint(ch.account_id?"等待同步本地请求记录。":"建号后显示本地用户近 1 小时 / 1 天的平均首字和 TPS。")]),
       pair("今日平均耗时",delay(d?.duration)),
       pair("上游报错率",err.value,err.cls),hint(err.note+(errors?.errors?" · 5xx "+errors.server+" · 429 "+errors.limited+" · 超时 "+errors.timeout+" · 其他 "+errors.other:"")+"。只统计原版判定为上游责任的报错，含重试。"));
-    const bill=wrap("sp-section",e("h3","成本和毛利"+(d?" · "+d.day:"")));
+    const bill=wrap("sp-section",e("h3",(ownPoolFlag?"本地收入与用量":"成本和毛利")+(d?" · "+d.day:"")));
     if(d) {
-      bill.append(pair("上游实扣 ÷ 充值倍率",money(d.debit,"$")+" ÷ "+(d.up_rate||"—")+" = "+money(d.cost)),
-        pair("本地钱包扣费 ÷ 充值倍率",money(d.sales,"$")+" ÷ "+(d.local_rate||"—")+" = "+money(d.local_rate>0&&Number.isFinite(d.sales)?d.sales/d.local_rate:NaN)),
-        ...(Number.isFinite(d.sub_sales)?[pair("订阅额度消耗 × 套餐单价",money(d.sub_sales,"$")+" → "+money(d.sub_income))]:[]),
-        pair("本地收入",money(d.income)),
-        pair("估算毛利 / 毛利率",money(d.profit)+" / "+pct(d.margin),tone(d.profit)),
-        pair("上游 / 本地请求",d.requests+" / "+(d.local_requests??"—")+(d.sub_requests?" · 订阅 "+d.sub_requests:"")));
-      if(d.warning) bill.append(hint(d.warning));
-      bill.append(hint("更新于 "+stamp(d.at)+"。按北京时间自然日汇总，含测题用量。订阅按该分组最便宜的在售套餐、额度用满折算（价格 ÷ 额度），未计赠额和手续费。"));
+      if(standalone){
+        if(!ownPoolFlag&&Number.isFinite(d.cost))bill.append(pair("估算上游成本（官方价 × 固定倍率）",money(d.debit,"$")+" × "+factor(row.cost_rate)+" = "+money(d.cost)));
+        bill.append(pair("本地钱包扣费 ÷ 充值倍率",money(d.sales,"$")+" ÷ "+(d.local_rate||"—")+" = "+money(d.local_rate>0&&Number.isFinite(d.sales)?d.sales/d.local_rate:NaN)),
+          ...(Number.isFinite(d.sub_sales)?[pair("订阅额度消耗 × 套餐单价",money(d.sub_sales,"$")+" → "+money(d.sub_income))]:[]),
+          pair("本地收入",money(d.income)),
+          ...(!ownPoolFlag&&Number.isFinite(d.profit)?[pair("估算毛利 / 毛利率",money(d.profit)+" / "+pct(d.margin),tone(d.profit))]:[]),
+          pair("本地请求",String(d.requests)+(d.sub_requests?" · 订阅 "+d.sub_requests:"")));
+        if(d.warning)bill.append(hint(d.warning));
+        bill.append(hint("更新于 "+stamp(d.at)+"。按北京时间自然日汇总。"+(ownPoolFlag?"自营号池不计外部按次成本，月费请统一记入「成本与产出」台账。":"估算成本基于本地记录的官方价与手动固定成本倍率折算。")));
+      }else{
+        bill.append(pair("上游实扣 ÷ 充值倍率",money(d.debit,"$")+" ÷ "+(d.up_rate||"—")+" = "+money(d.cost)),
+          pair("本地钱包扣费 ÷ 充值倍率",money(d.sales,"$")+" ÷ "+(d.local_rate||"—")+" = "+money(d.local_rate>0&&Number.isFinite(d.sales)?d.sales/d.local_rate:NaN)),
+          ...(Number.isFinite(d.sub_sales)?[pair("订阅额度消耗 × 套餐单价",money(d.sub_sales,"$")+" → "+money(d.sub_income))]:[]),
+          pair("本地收入",money(d.income)),
+          pair("估算毛利 / 毛利率",money(d.profit)+" / "+pct(d.margin),tone(d.profit)),
+          pair("上游 / 本地请求",d.requests+" / "+(d.local_requests??"—")+(d.sub_requests?" · 订阅 "+d.sub_requests:"")));
+        if(d.warning) bill.append(hint(d.warning));
+        bill.append(hint("更新于 "+stamp(d.at)+"。按北京时间自然日汇总，含测题用量。订阅按该分组最便宜的在售套餐、额度用满折算（价格 ÷ 额度），未计赠额和手续费。"));
+      }
       if(row.bills.length>1){
         const list=e("details");
         list.append(e("summary","每日账单 · "+row.bills.length+" 天"));
-        for(const v of row.bills) list.append(pair(v.day,"成本 "+money(v.cost)+" · 毛利 "+money(v.profit)));
+        for(const v of row.bills) list.append(pair(v.day,ownPoolFlag?"本地收入 "+money(v.income):"成本 "+money(v.cost)+" · 毛利 "+money(v.profit)));
         bill.append(list);
       }
-    }else bill.append(hint("等待上游用量数据。"));
-    body.append(status,...(ctx.mix?[ctx.mix.section(p,ch,route,fail)]:[]),iq,settingsView(route?.settings),quality,bill,changes(row.prices,"通道调价记录"),changes(r.prices,"供应商充值变更"));
+    }else bill.append(hint(standalone?"等待同步本地用量数据。":"等待上游用量数据。"));
+    body.append(status,...(ctx.mix?[ctx.mix.section(p,ch,route,fail)]:[]),iq,settingsView(route?.settings),quality,bill,...(standalone?[]:[changes(row.prices,"通道调价记录"),changes(r.prices,"供应商充值变更")]));
     const test=button("立即检测",()=>{dialog.close();cells.run(ch.account_id,"intelligence");},"primary");
     test.disabled=!cells||!account||p.paused||ch.legacy;
-    const actions=[button("模型对比",()=>{dialog.close();compare(p,ch,bridge);}),button("设置通道",()=>{dialog.close();editAt(ch.key_id);})];
-    actions[0].disabled=ch.legacy;
+    const actions=[];
+    if(!standalone){const cmp=button("模型对比",()=>{dialog.close();compare(p,ch,bridge);});cmp.disabled=ch.legacy;actions.push(cmp);}
+    actions.push(button("设置通道",()=>{dialog.close();editAt(ch.key_id);}));
     if(route?.open)actions.push(button("恢复调度",async()=>{
       fail("");
       try{await recover(p,ch);dialog.close();}catch(err){fail(err.message);}
     }));
-    foot.append(hint(test.disabled?"请先完成通道设置并建号":"检测使用供应商额度"),wrap("",...actions,test));
+    foot.append(hint(test.disabled?"请先完成通道设置并建号":standalone?"检测直连该本地 API Key 账号":"检测使用供应商额度"),wrap("",...actions,test));
     dialog.showModal();
   }
   // One rolling window, fixed to the last completed minute for both cards.
@@ -446,13 +467,14 @@
     }
     return {section,render};
   }
-  // One supplier for our own pool. Never render an individual OAuth identity.
-  function ownPool(ctx,traffic) {
+  // One supplier for our own pool: local OAuth accounts + standalone own_pool channels (e.g. CPR).
+  function ownPool(ctx,traffic,ownPoolChannels) {
     const {poolAccounts,poolReady,cells,getConfig}=ctx;
     const group=e("select"), summary=hint(""), count=badge("","teal"), values=wrap("sp-site-values");
     group.setAttribute("aria-label","自有号池通道");
     const tests=siteTests(ctx,paint);
-    const title=wrap("sp-line",e("h2","自有 OAuth 号池"),count,badge("仅检测"));
+    const heading=e("h2","自有 OAuth 号池"), modeBadge=badge("仅检测");
+    const title=wrap("sp-line",heading,count,modeBadge);
     const card=wrap("sp-card sp-site sp-pool",wrap("sp-card-head",wrap("sp-grow",title,summary),
       wrap("sp-site-controls",hint("流量分组"),group)),values,tests.section);
     let signature="";
@@ -460,7 +482,12 @@
     const matches=a=>!Number(group.value)||a.group_ids?.includes(Number(group.value));
     function paint(){
       if(!poolAccounts){card.hidden=true;return;}
-      const pool=members(),config=getConfig();
+      const oauthPool=members(), config=getConfig();
+      const selfPool=ownPoolChannels?ownPoolChannels():[];
+      const hasSelfVendor=(config.suppliers||[]).some(isOwnPool);
+      const pool=[...oauthPool,...selfPool];
+      heading.textContent=hasSelfVendor?"自有号池":"自有 OAuth 号池";
+      modeBadge.textContent=hasSelfVendor?"含自营通道":"仅检测";
       const ids=[...new Set(pool.flatMap(a=>a.group_ids||[]))].sort((a,b)=>a-b);
       const entries=ids.map(id=>[String(id),cells.groupName(id)]);
       const key=JSON.stringify(entries);
@@ -475,12 +502,18 @@
       if(!cells.busy?.())tests.render();
       values.hidden=!accounts.length;
       const classified=window.monitorModel.statusMode(config)||Object.keys(config.naming?.channels||{}).length;
-      count.textContent=poolReady()?(classified?"正常池可调度 ":"可调度 ")+accounts.length+" 个":"目录未同步";
+      if(!poolReady()&&!selfPool.length){
+        count.textContent="目录未同步";
+      }else if(hasSelfVendor){
+        count.textContent=(oauthPool.length?(classified?"正常池 ":"自有 ")+oauthPool.length+" · ":"")+"自营通道 "+selfPool.length+" 个";
+      }else{
+        count.textContent=(classified?"正常池可调度 ":"可调度 ")+oauthPool.length+" 个";
+      }
       if(!accounts.length){
-        summary.textContent=poolReady()?"暂无正常可用的自有 OAuth 账号。":"账号目录暂时不可用，请刷新重试。";
+        summary.textContent=!poolReady()&&!hasSelfVendor?"账号目录暂时不可用，请刷新重试。":hasSelfVendor?"暂无正常可用的自有账号或自营通道。":"暂无正常可用的自有 OAuth 账号。";
         values.replaceChildren();return;
       }
-      summary.textContent=traffic.label()+" · 仅含当前可调度的自有账号";
+      summary.textContent=traffic.label()+" · "+(selfPool.length&&oauthPool.length?"含自有 OAuth 账号及自营号池通道":selfPool.length?"含当前可调度的自营号池通道":"仅含当前可调度的自有账号");
       traffic.metrics(values,Number(group.value),selected);
     }
     group.addEventListener("change",paint);
@@ -497,12 +530,28 @@
       notice.className=success?"sp-ok":"sp-warning";notice.textContent=msg;notice.hidden=!msg;lastNotice=Date.now();
     };
     const back=button("‹ 账号管理",()=>{clearTimeout(timer);traffic.cancel();page.hidden=true;main.classList.remove("sp-active");open.focus();});
-    const editor=(p,extra={})=>window.monitorSupplierEditor.open({...ctx,save,accounts,groups,native,...extra},p);
+    const editor=(p,extra={})=>window.monitorSupplierEditor.open({...ctx,save,accounts,groups,native,mixSettings:()=>mix?.settings(),...extra},p);
     const reload=button("刷新",()=>load(true));
+    const ownPoolChannels=()=>{
+      const out=[];
+      for(const p of vendors()){
+        if(!isOwnPool(p)||p.paused)continue;
+        for(const ch of p.channels||[]){
+          if(ch.legacy||!ch.account_id)continue;
+          const a=accounts.find(v=>v.id===ch.account_id);
+          const route=data.routes?.[ch.account_id];
+          if(a&&a.available===false)continue;
+          if(route?.open)continue;
+          out.push({id:ch.account_id,name:ch.name,group_ids:a?.group_ids||ch.groups||[]});
+        }
+      }
+      return out;
+    };
     const traffic=trafficWindow(bridge,()=>{if(!page.hidden){site.paint();pool.paint();}});
-    const site=siteCard(ctx,traffic),pool=ownPool(ctx,traffic);
+    const site=siteCard(ctx,traffic),pool=ownPool(ctx,traffic,ownPoolChannels);
     // Own accounts and channels in one order: overview card, settings and per-channel verdict.
-    const mix=window.monitorSupplierMix?.mount({bridge,getConfig,apply,notify:showNotice,settings:()=>getConfig().supplier_mix||data.mix_settings,native:()=>native,refresh:()=>load(false)});
+    const mix=window.monitorSupplierMix?.mount({bridge,getConfig,apply,notify:showNotice,settings:()=>getConfig().supplier_mix||data.mix_settings,native:()=>native,refresh:()=>load(false),
+      onPriority:(id,value)=>{const a=accounts.find(v=>v.id===id);if(a){a.priority=value;edited.set(id,Date.now());}}});
     const profit=window.monitorProfit?button("真实利润",()=>window.monitorProfit.open({bridge,getConfig,apply})):null;
     if(profit)profit.title="实收订单 − 自有账号月费 − 外部通道成本";
     page.append(wrap("sp-heading",wrap("sp-line",back,e("h1","供应商")),wrap("sp-line",reload,profit,button("接入供应商",()=>editor(null),"primary"))),notice,traffic.controls,traffic.notice,site.card,pool.card,metrics,...(mix?[mix.card]:[]),list);
@@ -539,11 +588,21 @@
       const saved=result.config.suppliers?.find(p=>p.id===(next||previous).id);
       if(next?!saved||saved.channels.length!==next.channels.length||next.channels.some(ch=>{
         const row=saved.channels.find(c=>c.key_id===ch.key_id);
-        return !row||row.account_id!==ch.account_id||(row.base_url||saved.origin)!==(ch.base_url||next.origin);
+        if(!row||row.account_id!==ch.account_id)return true;
+        return !isStandalone(next)&&(row.base_url||saved.origin)!==(ch.base_url||next.origin);
       }):!!saved)throw Error("未确认通道绑定或请求地址已保存，请刷新核对。已完成的原版操作会保留。");
       apply(result.config);
+      if(next&&isStandalone(next)){
+        for(const ch of next.channels){
+          const prevCh=previous?.channels?.find(c=>c.key_id===ch.key_id);
+          if((!prevCh||prevCh.mix_mode!==ch.mix_mode)&&["ahead","own","behind","manual"].includes(ch.mix_mode)){
+            await bridge.request("suppliers.mix-mode",{id:next.id,key_id:ch.key_id,mode:ch.mix_mode}).catch(()=>{});
+          }
+        }
+        bridge.request("suppliers.refresh",{id:next.id}).catch(()=>{});
+      }
       showNotice(next?"已保存，后台将自动同步。":"已移除供应商，账号已按选择处理。",true);
-      render();load(true);
+      pool.paint();render();load(true);
     }
     async function sync(p){
       try{
@@ -567,44 +626,59 @@
       lastPool=0;await load(false);
     }
     function render(){
-      const bills=[], cards=[], loads={};
+      const extBills=[], ownBills=[], cards=[], loads={};
       const tally={ahead:[],level:[],behind:[],idle:[],held:[],total:0}, own=mix?.settings()?.own;
-      let total=0, running=0, broken=0, unpaid=0;
+      let extTotal=0, extRunning=0, extBroken=0, extUnpaid=0;
+      let ownTotal=0, ownRunning=0, ownBroken=0;
       for(const p of vendors()){
+        const standalone=isStandalone(p), ownPoolFlag=isOwnPool(p);
         const item=data.items?.[p.id]||{},r=item.report||{},busy=!!item.running;
         const editAt=key=>editor(p,{report:r,focusKey:key});
         const syncButton=button(busy?"同步中…":"同步",()=>sync(p));syncButton.disabled=busy;
-        const title=wrap("sp-line",e("h2",p.name),p.paused?badge("暂停管理"):null);
-        const status=r.error?e("p",r.error,"sp-hint sp-loss"):hint(p.origin+" · "+(valid(r.at)?"更新于 "+stamp(r.at):"等待首次同步"));
-        const wallet=wrap("sp-wallet",wrap("",e("span","余额"),e("strong",money(r.balance,"$"))),wrap("",e("span","充值倍率"),e("strong",String(p.up_rate||r.recharge||"—"))));
+        const kindBadge=standalone?badge(ownPoolFlag?"自营号池":"独立 API",ownPoolFlag?"teal":"blue"):null;
+        const title=wrap("sp-line",e("h2",p.name),kindBadge,p.paused?badge("暂停管理"):null);
+        const originLabel=standalone?(p.origin||(ownPoolFlag?"自营号池 · 绑定本地 OpenAI API Key":"独立 API · 绑定本地 OpenAI API Key")):p.origin;
+        const status=r.error?e("p",r.error,"sp-hint sp-loss"):hint(originLabel+" · "+(valid(r.at)?"更新于 "+stamp(r.at):"等待首次同步"));
+        const wallet=standalone
+          ?wrap("sp-wallet",wrap("",e("span","通道"),e("strong",p.channels.length+" 个")),
+              ownPoolFlag?wrap("",e("span","成本口径"),e("strong","自营台账")):wrap("",e("span","默认成本倍率"),e("strong",p.cost_rate?factor(p.cost_rate):"未设")))
+          :wrap("sp-wallet",wrap("",e("span","余额"),e("strong",money(r.balance,"$"))),wrap("",e("span","充值倍率"),e("strong",String(p.up_rate||r.recharge||"—"))));
         const card=wrap("sp-card",wrap("sp-card-head",wrap("sp-grow",title,status),wallet,wrap("sp-line",syncButton,button("设置",()=>editAt()))));
         const table=e("table",null,"sp-table"),head=e("tr"),tbody=e("tbody");
-        const columns=["通道","账号状态","状态 / 分组","检测策略","智商检测","倍率","缓存 / 报错 / 速度","今日成本 / 毛利","操作"];
+        const columns=["通道","账号状态","状态 / 分组","检测策略","智商检测","倍率","缓存 / 报错 / 速度",ownPoolFlag?"今日收入 / 口径":"今日成本 / 毛利","操作"];
         for(const label of columns)head.append(e("th",label));
         const thead=e("thead");thead.append(head);table.append(thead,tbody);
         for(const ch of p.channels){
-          total++;
           const row=r.channels?.[ch.key_id]||{};
           const route=ch.legacy||p.paused?null:data.routes?.[ch.account_id];
           const a=accounts.find(v=>v.id===ch.account_id);
           const bill=row.bills?.find(v=>v.day===data.day&&v.account_id===ch.account_id);
-          bills.push(bill);
           const policy=channelPolicy(getConfig(),ch), st=channelState(p,ch,route,a);
           if(route?.open&&!policy.scheduled)st.reason+=" · 策略未定时，需手动恢复";
-          if(st.state==="调度中")running++;
-          if(st.state==="熔断中"||st.state==="余额不足")broken++;
-          if(st.state==="余额不足")unpaid++;
+          if(ownPoolFlag){
+            ownTotal++;
+            ownBills.push(bill);
+            if(st.state==="调度中")ownRunning++;
+            if(st.state==="熔断中"||st.state==="余额不足")ownBroken++;
+          }else{
+            extTotal++;
+            extBills.push(bill);
+            if(st.state==="调度中")extRunning++;
+            if(st.state==="熔断中"||st.state==="余额不足")extBroken++;
+            if(st.state==="余额不足")extUnpaid++;
+          }
           const missing=ch.legacy||!ch.account_id;
           // The account row the detection pipeline keeps for this channel.
-          const account=missing?null:{id:ch.account_id,name:ch.name,group_ids:ch.groups||[],tests:[],...(cells?.accounts().find(v=>v.id===ch.account_id)||{})};
+          const account=missing?null:{id:ch.account_id,name:ch.name,group_ids:a?.group_ids||ch.groups||[],tests:[],...(cells?.accounts().find(v=>v.id===ch.account_id)||{})};
           if(account&&typeof a?.schedulable==="boolean")account.schedule_enabled=a.schedulable;
           // The routing pass reads priorities more often than the page; a value just typed here wins.
           if(a&&Number.isSafeInteger(route?.mix?.priority)&&!(Date.now()-edited.get(a.id)<20000))a.priority=route.mix.priority;
           if(!missing)loads[ch.account_id]={current:route?.current??a?.current??0,max:route?.max??a?.max??ch.limit??0,...(Number.isSafeInteger(a?.priority)?{priority:a.priority}:{})};
-          if(!missing&&route?.mix?.held)tally.held.push(ch.name);
+          if(!missing&&route?.mix?.held&&!route?.mix?.fixed)tally.held.push(ch.name);
           if(!missing&&Number.isSafeInteger(own)){
             const at=a?.priority;
-            tally[st.state!=="调度中"||!Number.isSafeInteger(at)?"idle":at<own?"ahead":at===own?"level":"behind"].push(ch.name);tally.total++;
+            const displayName=ownPoolFlag?ch.name+"(自营)":ch.name;
+            tally[st.state!=="调度中"||!Number.isSafeInteger(at)?"idle":at<own?"ahead":at===own?"level":"behind"].push(displayName);tally.total++;
           }
           const more=()=>detail(p,ch,r,row,route,{editAt,recover,cells,bridge,mix,day:data.day},policy,account);
           const err=errorView(p,row.errors), rate=rateView(route?.settings,row);
@@ -613,9 +687,12 @@
           const td=(label,...children)=>{const c=e("td");c.dataset.label=label;c.append(...children.filter(Boolean));return c;};
           const name=button(ch.name,more,"sp-name");name.title="查看通道明细";
           const tr=e("tr");
-          tr.append(td(columns[0],wrap("sp-line",name,row.prices?.changes?.length?badge("调价","amber"):null),
-            e("div",(ch.account_id?"#"+ch.account_id+" · ":"")+"Key #"+ch.key_id+(a?.name&&a.name!==ch.name?" · "+a.name:""),"meta")));
-          // 账号状态: the original schedule switch, live concurrency and priority.
+          const metaLine=standalone
+            ?("#"+ch.account_id+(a?.name&&a.name!==ch.name?" · "+a.name:"")+(a?.url?" · "+shortHost(a.url):""))
+            :((ch.account_id?"#"+ch.account_id+" · ":"")+"Key #"+ch.key_id+(a?.name&&a.name!==ch.name?" · "+a.name:""));
+          tr.append(td(columns[0],wrap("sp-line",name,!standalone&&row.prices?.changes?.length?badge("调价","amber"):null),
+            e("div",metaLine,"meta")));
+          // 账号状态: the original schedule switch, live concurrency, priority and mix tier.
           const status=td(columns[1]);
           if(account&&a){
             const known=typeof a.schedulable==="boolean", toggle=e("button",null,"account-switch");
@@ -627,13 +704,13 @@
             status.append(toggle,e("div",!known?"状态待同步":a.schedulable?"调度开启":route?.open?(route.kind==="funds"?"余额不足停调":"熔断停调"):"手动暂停","meta"),load);
             if(cells){cells.paintLoad(load);status.append(cells.priority(ch.account_id));}
             const tier=mix?.chip(route);if(tier)status.append(tier);
-            const auto=mix?.toggle(p,ch,route);if(auto)status.append(auto);
+            const auto=standalone?mix?.modeControl(p,ch,route):mix?.toggle(p,ch,route);if(auto)status.append(auto);
           }else status.append(e("div",missing?"未建号":"读取中","meta"));
           tr.append(status);
           // 状态 / 分组: the breaker state takes the place of the account channel.
           tr.append(td(columns[2],badge(st.state,states[st.state]??""),st.reason?e("div",st.reason,"meta sp-reason"):null,
-            account&&cells?cells.groups(account):e("div",(ch.groups||[]).map(id=>groups.find(g=>g.id===id)?.name||"#"+id).join("、")||"未选分组","meta")));
-          const choice=account&&window.monitorModel?.policyChoice(getConfig(),ch.account_id,ch.groups||[]);
+            account&&cells?cells.groups(account):e("div",(a?.group_ids||ch.groups||[]).map(id=>groups.find(g=>g.id===id)?.name||"#"+id).join("、")||"未选分组","meta")));
+          const choice=account&&window.monitorModel?.policyChoice(getConfig(),ch.account_id,a?.group_ids||ch.groups||[]);
           const scope=td(columns[3]);scope.classList.add("scope-cell");
           if(choice){
             scope.append(badge(choice.selected?choice.policy?.name||"已删除的策略":"未分配",choice.scheduled?"teal":""),
@@ -643,12 +720,19 @@
           tr.append(scope);
           if(account&&cells){const iq=cells.intelligence(account);iq.dataset.label=columns[4];tr.append(iq);}
           else tr.append(td(columns[4],e("div",missing?"保存通道并建号后开始检测":"读取中","meta")));
-          const check=button("模型对比",()=>compare(p,ch,bridge),"text-button sp-compare-link");check.disabled=ch.legacy;check.title="按模型对比上游标价、官方价和本地实收";
-          tr.append(td(columns[5],e("b",rate.value),hint(rate.source),hint(rate.cost),check),
+          const rateCell=standalone
+            ?td(columns[5],e("b",rate.value),hint(rate.source),hint(ownPoolFlag?"自营号池 · 台账核算":row.cost_rate!=null?"固定成本 "+factor(row.cost_rate):"未设固定成本"))
+            :(()=>{const check=button("模型对比",()=>compare(p,ch,bridge),"text-button sp-compare-link");check.disabled=ch.legacy;check.title="按模型对比上游标价、官方价和本地实收";return td(columns[5],e("b",rate.value),hint(rate.source),hint(rate.cost),check);})();
+          const billCell=ownPoolFlag
+            ?td(columns[7],e("b",bill&&Number.isFinite(bill.income)?money(bill.income):"—"),hint(bill?"本地收入 · 自营":"等待本地用量"))
+            :standalone&&!Number.isFinite(bill?.cost)
+              ?td(columns[7],e("b","未设成本"),hint(bill&&Number.isFinite(bill.income)?"收入 "+money(bill.income):"等待本地用量"))
+              :td(columns[7],e("b",money(bill?.cost)),(()=>{const n=hint(bill?"毛利 "+money(bill.profit):"等待账单");const c=Number.isFinite(bill?.profit)?tone(bill.profit)||"sp-neutral":"";if(c)n.classList.add(c);return n;})());
+          tr.append(rateCell,
             td(columns[6],wrap("sp-kv",e("span","缓存"),cacheValue),wrap("sp-kv",e("span","报错"),e("b",err.value,err.cls)),
               ...(row.speed?[wrap("sp-kv",e("span","首字"),e("b",fast(row.speed.ttft_1h)+" / "+fast(row.speed.ttft_1d))),wrap("sp-kv",e("span","TPS"),e("b",tps(row.speed.tps_1h)+" / "+tps(row.speed.tps_1d)))]:[]),
               hint(err.note+(row.speed?" · 速度 1h / 1d":""))),
-            td(columns[7],e("b",money(bill?.cost)),(()=>{const n=hint(bill?"毛利 "+money(bill.profit):"等待账单");const c=Number.isFinite(bill?.profit)?tone(bill.profit)||"sp-neutral":"";if(c)n.classList.add(c);return n;})()));
+            billCell);
           const actions=wrap("row-actions");
           if(account&&cells){
             for(const [label,mode] of [["连接测试","connection"],["立即检测","intelligence"]]){
@@ -665,15 +749,30 @@
         }
         card.append(wrap("sp-table-wrap",table));cards.push(card);
       }
-      const cost=summary(bills,"cost"), profit=summary(bills,"profit");
+      const total=extTotal+ownTotal, broken=extBroken+ownBroken;
+      const cost=summary(extBills,"cost"), profit=summary(extBills,"profit"), ownIncome=summary(ownBills,"income");
       const lack=n=>n?"，"+n+" 个通道缺数据未计入":"";
-      metrics.replaceChildren(metric("外部通道 · 调度中",running+" / "+total,"个通道正常接单"),
-        metric("外部通道 · 停调中",broken+" 个",!broken?"没有熔断或欠费的通道":unpaid?(broken-unpaid?broken-unpaid+" 个熔断 · ":"")+unpaid+" 个余额不足，充值后自动恢复":"已熔断，继续定时检测",broken?"sp-loss":""),
-        metric("今日上游成本",money(cost.value),"含测题用量"+lack(cost.missing)),
-        metric("今日估算毛利",money(profit.value),(profit.missing?"已计入部分"+lack(profit.missing):"上游成本与本地收入均已计入"),tone(profit.value)));
+      if(ownTotal&&!extTotal){
+        metrics.replaceChildren(
+          metric("自营号池 · 调度中",ownRunning+" / "+ownTotal,"个自营通道正常接单"),
+          metric("自营号池 · 停调中",ownBroken+" 个",ownBroken?"已熔断，继续定时检测":"没有熔断的自营通道",ownBroken?"sp-loss":""),
+          metric("今日自营收入",money(ownIncome.value),"本地钱包 + 订阅折算收入"+lack(ownIncome.missing)),
+          metric("今日外部成本","¥0.00","自营月费归入「成本与产出」台账"));
+      }else if(ownTotal&&extTotal){
+        metrics.replaceChildren(
+          metric("通道 · 调度中",(ownRunning+extRunning)+" / "+total,"自营 "+ownRunning+"/"+ownTotal+" · 外部 "+extRunning+"/"+extTotal),
+          metric("通道 · 停调中",broken+" 个",!broken?"没有熔断或欠费的通道":extUnpaid?(broken-extUnpaid?broken-extUnpaid+" 个熔断 · ":"")+extUnpaid+" 个余额不足，充值后自动恢复":"已熔断，继续定时检测",broken?"sp-loss":""),
+          metric("今日外部成本",money(cost.value),"不含自营号池"+lack(cost.missing)),
+          metric("今日外部毛利",money(profit.value),(profit.missing?"已计入部分"+lack(profit.missing):"仅统计外部通道成本与收入"),tone(profit.value)));
+      }else{
+        metrics.replaceChildren(metric("外部通道 · 调度中",extRunning+" / "+extTotal,"个通道正常接单"),
+          metric("外部通道 · 停调中",extBroken+" 个",!extBroken?"没有熔断或欠费的通道":extUnpaid?(extBroken-extUnpaid?extBroken-extUnpaid+" 个熔断 · ":"")+extUnpaid+" 个余额不足，充值后自动恢复":"已熔断，继续定时检测",extBroken?"sp-loss":""),
+          metric("今日上游成本",money(cost.value),"含测题用量"+lack(cost.missing)),
+          metric("今日估算毛利",money(profit.value),(profit.missing?"已计入部分"+lack(profit.missing):"上游成本与本地收入均已计入"),tone(profit.value)));
+      }
       metrics.hidden=!total;
       mix?.paint(tally,data.mix);
-      if(!cards.length)cards.push(wrap("sp-card sp-empty",e("h2","还没有接入外部供应商"),hint("本站统计可直接查看。要监测上游通道，点右上角「接入供应商」。")));
+      if(!cards.length)cards.push(wrap("sp-card sp-empty",e("h2","还没有接入供应商或自营号池"),hint("本站统计可直接查看。点右上角「接入供应商」，可登录上游 sub2api，也可免登录绑定本地 CPR / 独立 API 账号。")));
       const top=page.scrollTop;
       const offsets=[...list.querySelectorAll(".sp-table-wrap")].map(el=>el.scrollLeft);
       list.replaceChildren(...cards);page.scrollTop=top;
@@ -696,7 +795,7 @@
         }
         data=await bridge.request("suppliers.load");
         if(Date.now()-lastNotice>8000)showNotice("");
-        if(!page.hidden&&!cells?.busy())render();
+        if(!page.hidden&&!cells?.busy()){pool.paint();render();}
       }catch(err){showNotice(err.message+" 请点击刷新重试。");if(!data.items)list.replaceChildren();}
       finally{loading=false;reload.disabled=false;if(!page.hidden)timer=setTimeout(()=>load(false),Object.values(data.items||{}).some(v=>v.running)?2000:6000);}
     }

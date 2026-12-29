@@ -234,8 +234,14 @@ func (s *Service) collectSupplier(ctx context.Context, h pluginv1.HostServiceCli
 		r.Channels[ch.KeyID] = &row
 	}
 	if action == "auto" && p.Paused {
+		if p.isStandalone() {
+			return &r, nil
+		}
 		defer s.lockSupplierSession(p)()
 		return &r, extendSupplierSession(ctx, h, p)
+	}
+	if p.isStandalone() {
+		return s.collectStandaloneSupplier(ctx, h, p, admin, &r)
 	}
 	c, profile, err := s.openSupplier(ctx, h, p)
 	if err != nil {
@@ -540,6 +546,7 @@ func (s *Service) serveSuppliers(w http.ResponseWriter, r *http.Request, path st
 		ID    string `json:"id"`
 		KeyID int64  `json:"key_id"`
 		Held  bool   `json:"held"`
+		Mode  string `json:"mode"`
 	}
 	if !decode(&in) {
 		fail(400, "供应商参数无效")
@@ -554,6 +561,10 @@ func (s *Service) serveSuppliers(w http.ResponseWriter, r *http.Request, path st
 	}
 	if path == "suppliers/catalog" {
 		s.mu.Unlock()
+		if p.isStandalone() {
+			fail(422, "独立供应商无需读取上游 Key 列表")
+			return
+		}
 		c, _, err := s.openSupplier(ctx, h, p)
 		if err != nil {
 			fail(422, err.Error())
@@ -608,11 +619,22 @@ func (s *Service) serveSuppliers(w http.ResponseWriter, r *http.Request, path st
 		reply(map[string]bool{"held": in.Held})
 		return
 	}
+	if path == "suppliers/mix-mode" {
+		s.mu.Unlock()
+		res, err := s.setChannelMixMode(ctx, h, in.ID, in.KeyID, in.Mode)
+		if err != nil {
+			fail(409, err.Error())
+			return
+		}
+		reply(res)
+		return
+	}
 	if path != "suppliers/refresh" {
 		s.mu.Unlock()
 		fail(404, "供应商操作无效")
 		return
 	}
+	s.startRoutingLocked()
 	err := s.queueSupplierLocked(p, time.Now(), "refresh")
 	s.mu.Unlock()
 	if err != nil {

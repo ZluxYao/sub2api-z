@@ -54,6 +54,10 @@ func (a supplyAccount) usable(now time.Time) bool {
 	return true
 }
 func (a supplyAccount) matches(p SupplierConfig, ch SupplierChannel) bool {
+	if p.isStandalone() {
+		// sub2api-z: 独立/自营供应商通道直接绑定已有本地 OpenAI API Key 账号，允许内网/本机/HTTP/HTTPS 地址。
+		return a.ID == ch.Account && a.Type == "apikey" && a.Platform == "openai" && a.Schedulable != nil
+	}
 	base, err := supplierBase(a.Credentials.URL)
 	return a.ID == ch.Account && a.Type == "apikey" && a.Platform == "openai" && a.Schedulable != nil &&
 		err == nil && supplierResponsesURL(base) == supplierResponsesURL(ch.apiBase(p))
@@ -106,7 +110,7 @@ func (s *Service) routeChannel(ctx context.Context, h pluginv1.HostServiceClient
 		r.Warning = "未找到本地账号，请在通道设置中核对或重建"
 		return
 	}
-	if !local.matches(p, ch) || !sameSupplierGroups(local.Groups, ch.Groups) {
+	if !local.matches(p, ch) || (!p.isStandalone() && !sameSupplierGroups(local.Groups, ch.Groups)) {
 		r.Warning = "本地账号地址或分组变化，请核对设置"
 		return
 	}
@@ -132,6 +136,10 @@ func (s *Service) routeChannel(ctx context.Context, h pluginv1.HostServiceClient
 	}
 	mark, balance, balanceAt := s.supplierFundsState(ch.Account, p.ID)
 	fundsTrip, fundsBack := b.fundsVerdict(mark, errs, balance, balanceAt, rounds)
+	if p.isOwnPool() {
+		// sub2api-z: 自营号池（如 CPR）无外部余额钱包，不触发“余额不足停调”。
+		fundsTrip = ""
+	}
 	trip, recovered := b.observe(p, ch, rounds, row, now)
 	if fundsTrip != "" {
 		trip = fundsTrip

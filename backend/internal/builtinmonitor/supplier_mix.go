@@ -78,7 +78,7 @@ func mixCost(v float64) string   { return fmt.Sprintf("%g", math.Round(v*1e4)/1e
 // judge places one channel from its latest synced figures. A quality figure or
 // the price over its line means behind; all four known and passing means
 // ahead; with anything still unknown it stays level with the own accounts.
-func (m SupplierMixConfig) judge(ch SupplierChannel, row *supplierChannelReport, now time.Time) (string, []supplierMixCheck) {
+func (m SupplierMixConfig) judge(p SupplierConfig, ch SupplierChannel, row *supplierChannelReport, now time.Time) (string, []supplierMixCheck) {
 	check := func(name string, known, pass bool, text string) supplierMixCheck {
 		state := "unknown"
 		if known && pass {
@@ -117,7 +117,9 @@ func (m SupplierMixConfig) judge(ch SupplierChannel, row *supplierChannelReport,
 		checks = append(checks, check("报错率", false, false, fmt.Sprintf("近 1 小时 %d 次请求，满 %d 次才判断", n, mixMinRequests)))
 	}
 	price := check("成本", false, false, "成本倍率未知，不排到自有账号前面")
-	if row.CostRate != nil {
+	if p.isOwnPool() {
+		price = check("成本", true, true, "自有号池（免价格线限制）")
+	} else if row.CostRate != nil {
 		text := "成本倍率 " + mixCost(*row.CostRate)
 		if m.CostMax > 0 {
 			text += "，价格线 " + mixCost(m.CostMax)
@@ -168,6 +170,8 @@ func (st *supplierMixState) log(now time.Time, ch SupplierChannel, what, why str
 }
 
 type supplierMixView struct {
+	Mode     string             `json:"mode,omitempty"`
+	Fixed    bool               `json:"fixed,omitempty"`
 	Tier     string             `json:"tier,omitempty"`
 	Target   int                `json:"target,omitempty"`
 	Priority int                `json:"priority"`
@@ -183,11 +187,13 @@ type supplierMixView struct {
 // Own accounts that share a group with a managed channel. The tiers are laid
 // out around one priority; accounts elsewhere are not ordered as described.
 type supplierMixSummary struct {
-	Enabled bool  `json:"enabled"`
-	Own     int   `json:"own"`
-	Total   int   `json:"own_total"`
-	Off     int   `json:"own_off"`
-	Other   []int `json:"own_other,omitempty"`
+	Enabled      bool  `json:"enabled"`
+	Own          int   `json:"own"`
+	Total        int   `json:"own_total"`
+	Off          int   `json:"own_off"`
+	Other        []int `json:"own_other,omitempty"`
+	OwnPoolTotal int   `json:"own_pool_total,omitempty"`
+	OwnPoolAtOwn int   `json:"own_pool_at_own,omitempty"`
 }
 
 func (s *Service) mixCurrent(p SupplierConfig, key string, mix SupplierMixConfig) bool {
@@ -230,11 +236,20 @@ func (s *Service) mixChannels(ctx context.Context, h pluginv1.HostServiceClient,
 			for _, g := range ch.Groups {
 				groups[g] = true
 			}
+			local, found := pool[ch.Account]
+			if found {
+				for _, g := range local.Groups {
+					groups[g] = true
+				}
+			}
+			mode := ch.effectiveMixMode(p)
+			fixedTier, fixedTarget, isFixed := mixModeTarget(mix, mode)
 			it := &item{p: p, ch: ch, stamp: stamps[p.ID]}
+			it.view.Mode = mode
+			it.view.Fixed = isFixed
 			it.view.Need = mixConfirm
 			items = append(items, it)
 			r, row := out[ch.Account], rows[ch.Account]
-			local, found := pool[ch.Account]
 			it.view.Priority = local.Priority
 			switch {
 			case !found || r.Warning != "":
@@ -245,13 +260,25 @@ func (s *Service) mixChannels(ctx context.Context, h pluginv1.HostServiceClient,
 				it.view.Note = "熔断中，恢复调度后再评估"
 			case r.State != "调度中":
 				it.view.Note = "未参与调度，暂不评估"
+			case mode == supplierMixManual:
+				it.view.Held = true
+				it.view.Note = "手动固定优先级，插件不自动调整"
+			case isFixed:
+				// sub2api-z: 显式选择固定档位（先用 / 自有基准 / 兜底）直接锁定目标优先级，同时保留质量检查明细。
+				it.ok = true
+				it.view.Tier = fixedTier
+				it.view.Target = fixedTarget
+				it.reason = "指定档位：" + mixModeLabel(mode)
+				if row != nil {
+					_, it.view.Checks = mix.judge(p, ch, row, now)
+				}
 			case row == nil || it.stamp.IsZero():
 				it.view.Note = "等待首次同步"
 			case now.Sub(it.stamp) > time.Duration(max(3*p.Interval, 60))*time.Minute:
 				it.view.Note = "同步数据已过期，保持现有优先级"
 			default:
 				it.ok = true
-				it.view.Tier, it.view.Checks = mix.judge(ch, row, now)
+				it.view.Tier, it.view.Checks = mix.judge(p, ch, row, now)
 				if row.CostRate != nil {
 					it.cost = math.Round(*row.CostRate*1e6) / 1e6
 				}
@@ -268,12 +295,15 @@ func (s *Service) mixChannels(ctx context.Context, h pluginv1.HostServiceClient,
 	// Cheapest first among the channels ahead; equal prices share a priority.
 	var costs []float64
 	for _, it := range items {
-		if it.view.Tier == mixAhead && !slices.Contains(costs, it.cost) {
+		if !it.view.Fixed && it.view.Tier == mixAhead && !slices.Contains(costs, it.cost) {
 			costs = append(costs, it.cost)
 		}
 	}
 	slices.Sort(costs)
 	for _, it := range items {
+		if it.view.Fixed {
+			continue
+		}
 		switch it.view.Tier {
 		case mixAhead:
 			it.view.Target = min(mix.Ahead+slices.Index(costs, it.cost), mix.Own-1)
@@ -301,12 +331,17 @@ func (s *Service) mixChannels(ctx context.Context, h pluginv1.HostServiceClient,
 			if st.Settings != sig {
 				st.Settings, st.Target, st.Seen, st.Stamp = sig, 0, 0, time.Time{}
 			}
-			if st.Target != v.Target {
+			if it.view.Fixed {
+				st.Target, st.Tier, st.Seen = v.Target, v.Tier, mixConfirm
+			} else if st.Target != v.Target {
 				st.Target, st.Tier, st.Seen, st.Stamp = v.Target, v.Tier, 1, it.stamp
 			} else if it.stamp.After(st.Stamp) {
 				st.Stamp = it.stamp
 				st.Seen = min(st.Seen+1, mixConfirm)
 			}
+		}
+		if v.Mode == supplierMixManual {
+			st.Held = true
 		}
 		switch {
 		case local.ID != it.ch.Account || st.Held:
@@ -350,6 +385,22 @@ func (s *Service) mixChannels(ctx context.Context, h pluginv1.HostServiceClient,
 		out[it.ch.Account] = r
 	}
 	sum := &supplierMixSummary{Enabled: mix.Enabled, Own: mix.Own}
+	for _, p := range providers {
+		if !p.isOwnPool() {
+			continue
+		}
+		for _, ch := range p.Channels {
+			if ch.Legacy || ch.Account <= 0 {
+				continue
+			}
+			if a, ok := pool[ch.Account]; ok && a.usable(now) {
+				sum.OwnPoolTotal++
+				if a.Priority == mix.Own {
+					sum.OwnPoolAtOwn++
+				}
+			}
+		}
+	}
 	for _, a := range pool {
 		if a.Type != "oauth" || a.Platform != "openai" || !a.usable(now) || !slices.ContainsFunc(a.Groups, func(g int64) bool { return groups[g] }) {
 			continue

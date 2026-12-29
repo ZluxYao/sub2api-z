@@ -22,7 +22,7 @@ func (s *Service) probe(parent context.Context, host pluginv1.HostServiceClient,
 }
 
 func (s *Service) probeWithLimit(parent context.Context, host pluginv1.HostServiceClient, a Account, c Config, test TestCase, answerLimit int) Result {
-	if a.ID > 0 && a.Supplier == nil && a.isAPIKey() && !(s.builtinMode && s.builtinOpts.DoNativeAPIKeyProbe != nil) {
+	if a.ID > 0 && (a.Supplier == nil || a.Supplier.Standalone) && a.isAPIKey() && !(s.builtinMode && s.builtinOpts.DoNativeAPIKeyProbe != nil) {
 		return s.probeAdminAccountTest(parent, host, a, c, test, answerLimit)
 	}
 	c = c.forTest(test)
@@ -59,7 +59,7 @@ func (s *Service) probeWithLimit(parent context.Context, host pluginv1.HostServi
 	// always send the actual test prompt, instructions, and reasoning effort (instead of /admin/accounts/:id/test's default "hi").
 	const probeInstructions = "Answer the user's test question. Follow the requested answer format exactly."
 	var resp *http.Response
-	if a.ID > 0 && a.Supplier == nil && a.isAPIKey() && s.builtinMode && s.builtinOpts.DoNativeAPIKeyProbe != nil {
+	if a.ID > 0 && (a.Supplier == nil || a.Supplier.Standalone) && a.isAPIKey() && s.builtinMode && s.builtinOpts.DoNativeAPIKeyProbe != nil {
 		if ctx.Err() != nil {
 			return finish("检测已取消或超时，未发起请求")
 		}

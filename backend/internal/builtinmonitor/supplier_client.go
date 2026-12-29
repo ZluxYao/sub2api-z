@@ -28,13 +28,16 @@ import (
 // Only the random wrapping key belongs in the encrypted plugin configuration.
 type SupplierConfig struct {
 	ID         string            `json:"id"`
-	Origin     string            `json:"origin"`
-	Session    string            `json:"session"`
+	Kind       string            `json:"kind,omitempty"`      // sub2api-z: ""|"sub2api" | "standalone"
+	OwnPool    bool              `json:"own_pool,omitempty"`  // sub2api-z: 自有号池/自营（如 CPR）
+	Origin     string            `json:"origin,omitempty"`
+	Session    string            `json:"session,omitempty"`
 	Name       string            `json:"name"`
 	Interval   int               `json:"interval"`
 	Paused     bool              `json:"paused"`
 	UpRate     float64           `json:"up_rate,omitempty"`
 	LocalRate  float64           `json:"local_rate,omitempty"`
+	CostRate   float64           `json:"cost_rate,omitempty"` // sub2api-z: 独立外部渠道默认固定成本倍率
 	ErrorLimit float64           `json:"error_limit"`
 	CacheFloor float64           `json:"cache_floor,omitempty"`
 	Recover    int               `json:"recover"`
@@ -57,9 +60,11 @@ type SupplierChannel struct {
 	// Mapping replaces the whitelist when set, as in the original dialog.
 	Mapping map[string]string `json:"mapping,omitempty"`
 	Options *SupplierOptions  `json:"options,omitempty"`
-	Limit   int               `json:"limit,omitempty"`
-	Policy  string            `json:"policy_id,omitempty"`
-	Legacy  bool              `json:"legacy,omitempty"`
+	Limit    int               `json:"limit,omitempty"`
+	Policy   string            `json:"policy_id,omitempty"`
+	MixMode  string            `json:"mix_mode,omitempty"`  // sub2api-z: "" | "auto" | "ahead" | "own" | "behind" | "manual"
+	CostRate float64           `json:"cost_rate,omitempty"` // sub2api-z: 独立外部渠道单通道固定成本倍率
+	Legacy   bool              `json:"legacy,omitempty"`
 
 	// Read-only fields of v0.5.82–v0.5.84, cleared during migration.
 	OldRole         string `json:"role,omitempty"`
@@ -89,6 +94,14 @@ func migrateSuppliers(list []SupplierConfig) {
 			p.Recover = supplierRecover
 		}
 		p.OldLine, p.OldRules = 0, nil
+		if p.isStandalone() {
+			// sub2api-z: 独立/自营供应商通道直接绑定已有本地账号，不强制要求 Limit，也不标为 Legacy。
+			for j := range p.Channels {
+				ch := &p.Channels[j]
+				ch.OldRole, ch.OldBase, ch.OldBurst, ch.OldManage, ch.OldProtect, ch.OldModel, ch.OldProbeMinutes = "", 0, 0, false, false, "", 0
+			}
+			continue
+		}
 		for j := range p.Channels {
 			ch := &p.Channels[j]
 			if ch.Limit == 0 {
@@ -106,6 +119,15 @@ func validateSuppliers(list []SupplierConfig) error {
 	seen, local := map[string]bool{}, map[int64]string{}
 	count := 0
 	for _, p := range list {
+		if p.Kind != "" && p.Kind != supplierKindSub2API && p.Kind != supplierKindStandalone {
+			return errors.New("供应商类型无效")
+		}
+		if p.isStandalone() {
+			if err := validateStandaloneSupplier(p, seen, local, &count); err != nil {
+				return err
+			}
+			continue
+		}
 		origin, err := supplierOrigin(p.Origin)
 		secret, e := base64.RawURLEncoding.DecodeString(p.Session)
 		if err != nil || origin != p.Origin || e != nil || len(secret) != 32 || len(p.ID) != 32 || strings.Trim(p.ID, "0123456789abcdef") != "" {
@@ -137,6 +159,9 @@ func validateSuppliers(list []SupplierConfig) error {
 			}
 			if ch.KeyID <= 0 || keys[ch.KeyID] || ch.GroupID <= 0 || strings.TrimSpace(ch.Name) == "" || utf8.RuneCountInString(ch.Name) > 100 {
 				return errors.New("供应商通道重复或未绑定有效分组")
+			}
+			if !validSupplierMixMode(ch.MixMode) {
+				return errors.New("通道融合调度档位无效")
 			}
 			keys[ch.KeyID] = true
 			if ch.BaseURL != "" {

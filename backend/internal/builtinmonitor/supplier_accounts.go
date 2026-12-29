@@ -173,6 +173,12 @@ func (s *Service) editSupplier(ctx context.Context, h pluginv1.HostServiceClient
 		}
 	}
 	if detach {
+		if saved.isStandalone() {
+			if !exists || old.Account <= 0 || ch.Account != old.Account || (in.Action != "keep" && in.Action != "delete" && in.Action != "stop" && in.Action != "unlink") {
+				return out, errors.New("原绑定已变更，请重新打开设置")
+			}
+			return s.detachStandaloneChannel(ctx, h, key, saved, old, in.Action)
+		}
 		if !exists || old.Account <= 0 || ch.Account != old.Account || p.Origin != saved.Origin || (in.Action != "delete" && in.Action != "stop" && in.Action != "unlink") {
 			return out, errors.New("原绑定已变更，请重新打开设置")
 		}

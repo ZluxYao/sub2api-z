@@ -37,11 +37,13 @@ type Account struct {
 	Supplier *SupplierRef `json:"supplier,omitempty"`
 }
 type SupplierRef struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	KeyID   int64  `json:"key_id"`
-	Channel string `json:"channel"`
-	Paused  bool   `json:"paused,omitempty"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	KeyID      int64  `json:"key_id"`
+	Channel    string `json:"channel"`
+	Paused     bool   `json:"paused,omitempty"`
+	Standalone bool   `json:"standalone,omitempty"` // sub2api-z: 独立 API / 自营号池供应商
+	OwnPool    bool   `json:"own_pool,omitempty"`   // sub2api-z: 标记为自有号池（如 CPR）
 }
 
 func (a Account) isAPIKey() bool { return a.AccountType == "apikey" }

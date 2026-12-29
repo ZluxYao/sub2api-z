@@ -145,6 +145,9 @@ func (s *Service) supplierCompare(ctx context.Context, h pluginv1.HostServiceCli
 	if !found || ch.KeyID == 0 {
 		return supplierCompare{}, errors.New("通道不存在或尚未接管")
 	}
+	if p.isStandalone() {
+		return supplierCompare{}, errors.New("独立 API / 自营号池供应商无上游账单接口，不支持模型价格对比")
+	}
 	now := time.Now()
 	out := supplierCompare{Range: span, Start: supplierDay(now.AddDate(0, 0, -back)), End: supplierDay(now), At: now, Rows: []supplierCompareRow{}}
 	c, _, err := s.openSupplier(ctx, h, p)

@@ -19,12 +19,35 @@
   function verdict(mix,on){
     if(!mix)return null;
     if(mix.warning)return {text:"待核对",tone:"amber",title:mix.warning};
-    if(mix.held)return {text:"不参与",tone:"",title:"自动排位已关闭：优先级 "+mix.priority+" 保持你设定的值，插件不调整。"+(mix.tier?"按规则应为"+tiers[mix.tier][0]+"档（"+score(mix)+"）。":"")};
+    if(mix.mode==="manual")return {text:"手动固定",tone:"",title:"已设为手动固定：优先级 "+mix.priority+" 保持你设定的值，插件不自动调整。"};
+    if(mix.held&&!mix.fixed)return {text:"不参与",tone:"",title:"自动排位已关闭：优先级 "+mix.priority+" 保持你设定的值，插件不调整。"+(mix.tier?"按规则应为"+tiers[mix.tier][0]+"档（"+score(mix)+"）。":"")};
+    if(mix.fixed&&mix.tier){
+      const fixedNames={ahead:["先用档","teal"],own:["基准档","blue"],behind:["兜底档","amber"]};
+      const [label,tone]=fixedNames[mix.mode]||tiers[mix.tier];
+      const sc=score(mix);
+      if(mix.held)return {text:label+" · 手动",tone:"",title:"已指定"+label+"（目标优先级 "+mix.target+"），当前因手动改动暂停自动回写，实际优先级 "+mix.priority+"。"};
+      return {text:label+(sc?" · "+sc:""),tone,title:"已指定"+label+"（目标优先级 "+mix.target+"，当前 "+mix.priority+"）。"+(sc?"当前质量参考："+sc+"。":"")};
+    }
     if(!mix.tier)return {text:"未评估",tone:"",title:mix.note||"等待同步"};
     const [name,tone]=tiers[mix.tier], moving=mix.priority!==mix.target, sc=score(mix);
     if(!on)return {text:"建议"+name+" · "+sc,tone,title:"融合调度未开启，只给建议：优先级 "+(moving?mix.priority+" → "+mix.target:mix.priority+"，已在"+name+"档")+"。"};
     if(!moving)return {text:name+" · "+sc,tone,title:"优先级 "+mix.priority+"，已在"+name+"档。"};
     return {text:"→ "+name+" · "+sc,tone,title:"目标优先级 "+mix.target+"（"+name+"档）。连续 "+mix.need+" 次同步结论一致后写入，已确认 "+mix.seen+" 次。"};
+  }
+  function modeOptions(m){
+    const ahead=m?.ahead??5, own=m?.own??10, behind=m?.behind??20;
+    return [
+      ["ahead","先用档 · P"+ahead],
+      ["own","基准档 · P"+own],
+      ["behind","兜底档 · P"+behind],
+      ["auto","自动排位"],
+      ["manual","手动固定"]
+    ];
+  }
+  function effectiveMode(p,ch,mix){
+    if(mix?.mode)return mix.mode;
+    if(ch?.mix_mode)return ch.mix_mode;
+    return p?.kind==="standalone"&&p?.own_pool?"own":"auto";
   }
   function rules(m){
     const list=e("ul",null,"sp-rules");
@@ -40,7 +63,7 @@
     return list;
   }
   function mount(ctx){
-    const {bridge,getConfig,apply,notify,settings,native,refresh}=ctx;
+    const {bridge,getConfig,apply,notify,settings,native,refresh,onPriority}=ctx;
     const card=wrap("sp-card sp-mix");card.hidden=true;
     const brief=names=>names.slice(0,3).join("、")+(names.length>3?" 等 "+names.length+" 个":"");
     // The card shows where channels stand right now, by their actual priority.
@@ -49,15 +72,18 @@
       card.hidden=!m||!tally.total;
       if(card.hidden)return;
       const head=wrap("sp-card-head",wrap("sp-grow",wrap("sp-line",e("h2","融合调度"),badge(m.enabled?"已开启":"未开启",m.enabled?"teal":"")),
-        hint((m.enabled?"按四项规则（缓存率、首字、报错率、成本）判定档位并自动改通道优先级。原版先用数值小的，同级按负载分配，满载才用下一级。":"未开启，只在通道行显示建议，不改优先级。下面是各通道现在的实际排位。")+
-          " 约 15 秒核对一次，指标随供应商同步更新（默认 10 分钟），连续 2 次同步结论一致才改。")),
+        hint((m.enabled?"按四项规则（缓存率、首字、报错率、成本）判定档位并自动改通道优先级，也可给单通道直接指定先用 / 基准 / 兜底档。原版先用数值小的，同级按负载分配，满载才用下一级。":"未开启自动排位，只在通道行显示建议（手动切换通道档位仍会立即写入优先级）。下面是各通道现在的实际排位。")+
+          " 约 15 秒核对一次，指标随供应商同步更新（默认 10 分钟），自动调档需连续 2 次结论一致。")),
         button("调度设置",edit));
       // Only own accounts actually at the configured priority stand in this tier.
       const level=sum?sum.own_total-sum.own_off:0;
-      const own=!sum?"自有账号":level?level+" 个自有账号":sum.own_total?"0 个自有账号":"暂无可用自有账号";
+      const levelParts=[];
+      if(level>0)levelParts.push(level+" 个自有账号");
+      if(tally.level.length)levelParts.push(tally.level.length+" 个通道");
+      const own=levelParts.length?levelParts.join(" + "):!sum?"自有账号":sum.own_total?"0 个自有账号":"暂无可用自有账号";
       const values=wrap("sp-mix-tiers",
         metric("先用 · 优先级小于 "+m.own,tally.ahead.length+" 个通道",tally.ahead.length?brief(tally.ahead):"暂无通道"),
-        metric("并列 · 优先级 "+m.own,own+(tally.level.length?" + "+tally.level.length+" 个通道":""),tally.level.length?brief(tally.level):"按负载分配"),
+        metric("并列 · 优先级 "+m.own,own,tally.level.length?brief(tally.level):"按负载分配"),
         metric("兜底 · 优先级大于 "+m.own,tally.behind.length+" 个通道",tally.behind.length?brief(tally.behind):"前两档满载或不可用时才用"),
         metric("未参与",tally.idle.length+" 个通道",tally.idle.length?brief(tally.idle):"熔断、停调和待核对的通道"));
       const notes=[], nat=native();
@@ -133,9 +159,45 @@
       notify(ch.name+(held?" 已关闭自动排位，保持当前优先级。":" 已交回自动排位，下次核对生效。"),true);
       refresh();
     }
+    async function setMode(p,ch,route,mode){
+      const res=await bridge.request("suppliers.mix-mode",{id:p.id,key_id:ch.key_id,mode});
+      ch.mix_mode=res.mode;
+      if(route?.mix){
+        route.mix.mode=res.mode;
+        route.mix.held=!!res.held;
+        route.mix.fixed=["ahead","own","behind"].includes(res.mode);
+        if(Number.isSafeInteger(res.priority))route.mix.priority=res.priority;
+        if(res.tier)route.mix.tier=res.tier;
+      }
+      if(Number.isSafeInteger(res.priority))onPriority?.(ch.account_id,res.priority);
+      const label=modeOptions(settings()).find(([k])=>k===res.mode)?.[1]||res.mode;
+      notify(ch.name+" 已切换为「"+label+"」"+(Number.isSafeInteger(res.priority)?"（当前优先级 "+res.priority+"）":"")+"。",true);
+      refresh();
+      return res;
+    }
+    function modeControl(p,ch,route){
+      const m=settings();
+      if(!m)return null;
+      const sel=e("select",null,"sp-mix-mode");
+      sel.setAttribute("aria-label","通道 "+ch.name+" 融合调度档位");
+      sel.title="一键切换融合调度档位：选先用 / 基准 / 兜底会立即调整优先级";
+      for(const [val,label] of modeOptions(m))sel.append(new Option(label,val));
+      let current=effectiveMode(p,ch,route?.mix);
+      sel.value=current;
+      sel.disabled=!!p.paused;
+      sel.addEventListener("change",async()=>{
+        const next=sel.value;
+        sel.disabled=true;
+        try{await setMode(p,ch,route,next);current=next;}
+        catch(error){sel.value=current;notify(error.message,false);}
+        finally{sel.disabled=!!p.paused;}
+      });
+      return sel;
+    }
     function toggle(p,ch,route){
       const mix=route?.mix;
       if(!settings()||!mix)return null;
+      if(p.kind==="standalone")return modeControl(p,ch,route);
       const box=wrap("sp-mix-switch"), sw=e("button",null,"account-switch");
       sw.type="button";sw.setAttribute("role","switch");sw.setAttribute("aria-checked",String(!mix.held));sw.setAttribute("aria-label","通道 "+ch.name+" 参与自动排位");
       sw.title=mix.held?"打开：交回插件按规则调整优先级":"关闭：保持当前优先级，插件不再调整";sw.disabled=p.paused;
@@ -152,10 +214,21 @@
         box.replaceChildren(e("h3","融合调度"));
         if(!v){box.append(hint("调度核对后显示档位，约 15 秒一次。"));return;}
         box.append(pair("档位",badge(v.text,v.tone)),hint(v.title),
-          pair("当前优先级",mix.priority+(mix.tier&&mix.target!==mix.priority?" · 目标 "+mix.target:"")));
+          pair("当前优先级",mix.priority+(mix.tier&&mix.target&&mix.target!==mix.priority?" · 目标 "+mix.target:"")));
+        const sel=e("select",null,"sp-mix-mode sp-mix-mode-detail");
+        sel.setAttribute("aria-label","切换融合调度档位");
+        for(const [val,label] of modeOptions(m))sel.append(new Option(label,val));
+        let current=effectiveMode(p,ch,mix);
+        sel.value=current;sel.disabled=!!p.paused;
+        sel.addEventListener("change",async()=>{
+          fail("");const next=sel.value;sel.disabled=true;
+          try{await setMode(p,ch,route,next);current=next;fill();}
+          catch(error){sel.value=current;fail(error.message);sel.disabled=!!p.paused;}
+        });
+        box.append(pair("档位模式",sel));
         for(const c of mix.checks||[]){const [label,cls]=marks[c.state]||marks.unknown;box.append(pair(c.name,label+" · "+c.text,cls));}
         if(mix.checks?.length)box.append(pair("规则判定",score(mix)+" · 任一不达标进兜底，全部达标进优先，其余并列"));
-        {
+        if(p.kind!=="standalone"&&!mix.fixed&&mix.mode!=="manual"){
           const flip=button(mix.held?"打开自动排位":"关闭自动排位",async()=>{
             fail("");flip.disabled=true;
             try{await hold(p,ch,mix,!mix.held);fill();}
@@ -174,7 +247,7 @@
       fill();
       return box;
     }
-    return {card,paint,chip,toggle,section,settings};
+    return {card,paint,chip,toggle,modeControl,section,settings};
   }
-  window.monitorSupplierMix={mount,verdict,rules};
+  window.monitorSupplierMix={mount,verdict,rules,modeOptions};
 })();

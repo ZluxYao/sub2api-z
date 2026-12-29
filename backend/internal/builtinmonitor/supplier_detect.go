@@ -20,7 +20,11 @@ func (s *Service) supplierAccountsLocked() []Account {
 				continue
 			}
 			a := Account{ID: ch.Account, Name: clip(ch.Name, 120), GroupIDs: slices.Clone(ch.Groups), Schedulable: !p.Paused,
-				Supplier: &SupplierRef{ID: p.ID, Name: p.Name, KeyID: ch.KeyID, Channel: ch.Name, Paused: p.Paused}}
+				Supplier: &SupplierRef{ID: p.ID, Name: p.Name, KeyID: ch.KeyID, Channel: ch.Name, Paused: p.Paused, Standalone: p.isStandalone(), OwnPool: p.isOwnPool()}}
+			if p.isStandalone() {
+				// sub2api-z: 独立/自营供应商通道直接走进程内原生 API Key 探针，无需上游 sub2api 登录。
+				a.AccountType = "apikey"
+			}
 			if l, ok := s.suppliers.pool[ch.Account]; ok && l.Schedulable != nil {
 				on := *l.Schedulable
 				a.Name, a.GroupIDs, a.ScheduleEnabled = clip(l.Name, 120), slices.Clone(l.Groups), &on
