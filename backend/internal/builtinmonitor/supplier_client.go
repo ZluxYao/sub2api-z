@@ -35,6 +35,7 @@ type SupplierConfig struct {
 	Name       string            `json:"name"`
 	Interval   int               `json:"interval"`
 	Paused     bool              `json:"paused"`
+	Archived   bool              `json:"archived,omitempty"` // sub2api-z: 移入收藏夹，收起不占主列表
 	UpRate     float64           `json:"up_rate,omitempty"`
 	LocalRate  float64           `json:"local_rate,omitempty"`
 	CostRate   float64           `json:"cost_rate,omitempty"` // sub2api-z: 独立外部渠道默认固定成本倍率

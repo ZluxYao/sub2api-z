@@ -1176,8 +1176,12 @@
         weighted:cfg.openai_advanced_scheduler_sticky_weighted_enabled, rate:cfg.payment_balance_recharge_multiplier};
     }
     if (type === "suppliers.groups") {
-      const list = await api("/admin/groups/all?platform=openai");
-      return list.filter(g=>g.platform==="openai" && g.status==="active" && !g.require_oauth_only).map(g=>({id:g.id,name:g.name}));
+      // sub2api-z: 拉取含已停用分组的完整目录，返回名称与不可用原因，避免设置页出现无名 #ID 且能自动清理不可用分组。
+      const list = await api("/admin/groups/all?include_inactive=true");
+      return (Array.isArray(list) ? list : []).map(g => {
+        const reason = g.platform !== "openai" ? "非 OpenAI 分组" : g.status !== "active" ? "已停用" : g.require_oauth_only ? "仅限 OAuth" : "";
+        return {id:g.id, name:(g.name||"").trim(), platform:g.platform||"", status:g.status||"", require_oauth_only:!!g.require_oauth_only, usable:!reason, reason};
+      });
     }
     if (type === "suppliers.accounts") {
       const list = [], token = currentToken();

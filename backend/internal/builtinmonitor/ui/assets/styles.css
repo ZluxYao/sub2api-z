@@ -2343,6 +2343,11 @@ dialog.sp-dialog.sp-compare {width:min(1120px,calc(100vw - 32px));max-width:none
 .sp-segment {display:flex;width:max-content;max-width:100%;gap:2px;padding:2px;border:1px solid var(--border);border-radius:8px;background:var(--soft);margin-bottom:14px}
 .sp-segment button {min-height:28px;padding:3px 12px;border:0;background:none;font-size:12px;color:#64748b}
 .sp-segment button[aria-pressed=true] {background:#fff;color:#0f766e;font-weight:500;box-shadow:0 1px 2px #0f172a14}
+.sp-view-bar {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:2px 0 -2px}
+.sp-view-bar .sp-segment {margin-bottom:0}
+.sp-archived-card {border-style:dashed;background:linear-gradient(180deg,#fafbfc,#fff)}
+.sp-pruned-note {margin-top:2px;font-size:12px}
+.sp-group-drift {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .sp-compare-sum {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border:1px solid var(--border);border-radius:10px;margin-bottom:14px;overflow:hidden}
 .sp-compare-sum>.sp-hint {padding:14px}
 .sp-compare-sum .sp-metric {border-left:1px solid var(--border)}

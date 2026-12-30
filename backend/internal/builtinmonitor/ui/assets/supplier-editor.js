@@ -41,7 +41,7 @@
     const mixOpts=(window.monitorSupplierMix?.modeOptions||((m)=>[["ahead","先用档 · P"+(m?.ahead??5)],["own","基准档 · P"+(m?.own??10)],["behind","兜底档 · P"+(m?.behind??20)],["auto","自动排位"],["manual","手动固定"]]))(ctx.mixSettings?.());
     const localAccounts=(ctx.accounts||[]).filter(a=>a.platform==="openai");
     const accountOf=id=>localAccounts.find(a=>a.id===id);
-    const groupName=id=>groups.find(g=>g.id===id)?.name||"#"+id;
+    const groupName=id=>groups.find(g=>g.id===id)?.name||("已删除分组 #"+id);
     const occupied=new Map();
     for(const s of cfg.suppliers||[]){
       if(previous&&s.id===previous.id)continue;
@@ -58,6 +58,7 @@
 
     let ownPool=previous?!!previous.own_pool:true;
     let paused=!!previous?.paused;
+    let archived=!!previous?.archived;
     const id=previous?.id||randomHex32();
     const name=input(previous?.name,"例如 CPR 自有号池");
     const origin=input(previous?.origin||"","可选，如 http://127.0.0.1:8317 或 CPR 机房号池");
@@ -106,7 +107,9 @@
       wrap("sp-subhead",e("h3","熔断")),
       wrap("sp-form",field("上游报错率熔断线 %",errorLimit),field("缓存率下限 %",cacheFloor),field("恢复需连续正常轮数",recoverRounds)),
       rules,
-      wrap("sp-spread",check("暂停同步、测题和熔断管理",paused,v=>paused=v)));
+      wrap("sp-spread",
+        check("暂停同步、测题和熔断管理",paused,v=>paused=v),
+        check("移入收藏（收起到「已收藏」，不占主列表）",archived,v=>archived=v)));
 
     const search=input("","按本地账号名、ID、地址搜索","search");
     search.setAttribute("aria-label","搜索本地 OpenAI API Key 账号");
@@ -203,7 +206,7 @@
     async function submit(removing){
       const draft={
         id,kind:"standalone",own_pool:ownPool,origin:origin.value.trim(),name:name.value.trim(),
-        interval:Number(interval.value),paused,local_rate:Number(localRate.value)||0,
+        interval:Number(interval.value),paused,...(archived?{archived:true}:{}),local_rate:Number(localRate.value)||0,
         error_limit:errorLimit.valueAsNumber,recover:recoverRounds.valueAsNumber,channels:[]
       };
       if(cacheFloor.value)draft.cache_floor=cacheFloor.valueAsNumber;
@@ -396,6 +399,7 @@
     };
     const errorLimit=input(previous?.error_limit??20,"1–100","number"),cacheFloor=input(previous?.cache_floor||"","不检查","number");
     const recoverRounds=input(previous?.recover??3,"1–20","number");
+    let archived=!!previous?.archived;
     errorLimit.min=1;errorLimit.max=100;cacheFloor.min=0;cacheFloor.max=100;recoverRounds.min=1;recoverRounds.max=20;recoverRounds.step=1;
     const rules=wrap("");
     const showRules=()=>rules.replaceChildren(breakerRules({error_limit:errorLimit.valueAsNumber||20,cache_floor:cacheFloor.valueAsNumber||0,recover:recoverRounds.valueAsNumber||3}));
@@ -408,7 +412,9 @@
       hint("充值倍率指每 1 元到账的美元额度，留空自动读取，用于折算成本和毛利。"),
       wrap("sp-subhead",e("h3","熔断")),
       wrap("sp-form",field("上游报错率熔断线 %",errorLimit),field("缓存率下限 %",cacheFloor),field("恢复需连续正常轮数",recoverRounds)),
-      rules,wrap("sp-spread",check("暂停同步、测题和熔断管理",paused,v=>paused=v)));
+      rules,wrap("sp-spread",
+        check("暂停同步、测题和熔断管理",paused,v=>paused=v),
+        check("移入收藏（收起到「已收藏」，不占主列表）",archived,v=>archived=v)));
     channels.append(catalogTitle,hint("每个通道可单独设置 API 请求地址。登录和账单仍使用供应商网站，测题使用上游额度。"),search,editor);
     const secrets=new Map(),done=new Map(),summaries=new Map(),fetched=new Map();
     const settingsKey=d=>JSON.stringify([[...(d.models||[])].sort(),Object.entries(d.mapping||{}).sort(),
@@ -416,7 +422,24 @@
     // Defaults of a new account in the original create dialog.
     const freshOptions=()=>({ws_mode:"off",rate:1});
     const accountOf=id=>accounts.find(a=>a.id===id);
-    const groupName=id=>groups.find(g=>g.id===id)?.name||"#"+id;
+    const groupsReady=ctx.groupsReady!==false&&groups.length>0;
+    const usableGroups=groups.filter(g=>g.usable!==false);
+    const usableGroupIDs=new Set(usableGroups.map(g=>g.id));
+    const groupByID=new Map(groups.map(g=>[g.id,g]));
+    const groupName=id=>groupByID.get(id)?.name||("已删除分组 #"+id);
+    const invalidGroupLabel=id=>{
+      const g=groupByID.get(id);
+      if(!g)return "已删除分组 #"+id;
+      return (g.name?"「"+g.name+"」":"#"+id)+(g.reason?"（"+g.reason+"）":"（不可用）");
+    };
+    const pruneInvalidGroups=ids=>{
+      const unique=[...new Set((ids||[]).filter(id=>Number.isInteger(id)&&id>0))];
+      if(!groupsReady)return {kept:unique,removed:[]};
+      return {
+        kept:unique.filter(id=>usableGroupIDs.has(id)),
+        removed:unique.filter(id=>!usableGroupIDs.has(id))
+      };
+    };
     const known=id=>previous?.channels.find(x=>x.key_id===id);
     async function confirmEndpoints(rows){
       const changed=rows.filter(ch=>{
@@ -531,8 +554,10 @@
       const d=drafts.get(k.key_id)||{name:k.name||k.group||"通道 "+k.key_id,key_id:k.key_id,group_id:k.group_id,account_id:0};
       d.limit||=3;
       const liveAccount=accountOf(d.account_id);
-      if(liveAccount?.group_ids)d.groups=[...liveAccount.group_ids];
-      else d.groups??=[];
+      const initialGroups=liveAccount?.group_ids?[...liveAccount.group_ids]:(d.groups??[]);
+      const cleaned=pruneInvalidGroups(initialGroups);
+      d.groups=cleaned.kept;
+      d.prunedGroups=cleaned.removed;
       d.models??=[...(accountOf(d.account_id)?.models||[])];
       d.mapping??={};
       d.mode??=Object.keys(d.mapping).length?"mapping":"whitelist";
@@ -552,8 +577,11 @@
       box.dataset.key=k.key_id;
       fields.hidden=!d.selected||!!ctx.focusKey&&ctx.focusKey!==k.key_id;setOpen();
       if(d.group_id!==k.group_id&&k.group_id){
-        const accept=button("确认新分组",()=>{d.group_id=k.group_id;accept.parentElement.remove();});
-        fields.append(wrap("sp-warning",e("span","上游分组 #"+d.group_id+" 已改为 #"+k.group_id+"，请核对费率。"),accept));
+        const nextGroupLabel=k.group?"#"+k.group_id+"（"+k.group+"）":"#"+k.group_id;
+        const warn=wrap("sp-warning sp-group-drift");
+        const accept=button("确认新分组",()=>{d.group_id=k.group_id;warn.remove();fail("");},"primary");
+        warn.append(e("span","上游分组 #"+d.group_id+" 已改为 "+nextGroupLabel+"，请核对费率并确认。"),accept);
+        fields.append(warn);
       }
       const account=e("select"),binding=wrap("sp-spread sp-warning sp-binding");
       const address=input(d.address,auth.origin,"url"),addressNote=hint("");
@@ -608,7 +636,8 @@
       channel.addEventListener("input",()=>{d.name=channel.value.trim();previewName()});
       limit.addEventListener("input",()=>d.limit=limit.valueAsNumber);
       const policy=select([["","跟随分组策略"],["off","不检测"],...(cfg.policies||[]).map(v=>[v.id,v.name])],d.policy_id);
-      const cost=hint(""),modelBox=wrap("sp-tokens"),groupBox=wrap("sp-tokens"),plan=hint(""),accountHint=hint("");
+      const cost=hint(""),modelBox=wrap("sp-tokens"),groupBox=wrap("sp-tokens"),prunedNote=wrap("sp-inline sp-pruned-note"),plan=hint(""),accountHint=hint("");
+      prunedNote.hidden=true;
       const addModel=input("","自定义模型名称，多个用逗号分隔");
       const models=modelEditor(k,d,addModel,modelBox),options=wrap("sp-options");
       function previewName(){
@@ -636,9 +665,16 @@
           const b=button(title,()=>{const i=values.indexOf(id);if(i>=0)values.splice(i,1);else values.push(id);choices();},"sp-token");
           b.setAttribute("aria-pressed",String(values.includes(id)));node.append(b);
         };
-        const ids=new Set([...groups.map(g=>g.id),...d.groups]);
-        for(const id of ids)token(groupBox,groupName(id),id,d.groups);
-        if(!ids.size)groupBox.append(hint("未读取到可用的 OpenAI 分组，请检查本地分组权限。"));
+        const visibleGroups=groupsReady?usableGroups.map(g=>g.id):[...new Set([...groups.map(g=>g.id),...d.groups])];
+        for(const id of visibleGroups)token(groupBox,groupName(id),id,d.groups);
+        if(!visibleGroups.length)groupBox.append(hint("未读取到可用的 OpenAI 分组，请检查本地分组权限。"));
+        if(d.prunedGroups?.length){
+          prunedNote.hidden=false;
+          prunedNote.textContent="已自动忽略不可用分组："+d.prunedGroups.map(invalidGroupLabel).join("、")+"（保存后同步清理）。";
+        }else{
+          prunedNote.hidden=true;
+          prunedNote.textContent="";
+        }
         models.render(token);
         update();
       }
@@ -646,7 +682,13 @@
         d.account_id=Number(account.value);
         d.view=null;d.addressEdited=false;d.loading=false;d.loadError="";
         const a=accountOf(d.account_id);
-        if(a){d.groups=[...(a.group_ids||[])];d.models=[...(a.models||[])];d.limit=Number(a.max)||d.limit;limit.value=d.limit;}
+        if(a){
+          const nextGroups=pruneInvalidGroups(a.group_ids||[]);
+          d.groups=nextGroups.kept;d.prunedGroups=nextGroups.removed;
+          d.models=[...(a.models||[])];d.limit=Number(a.max)||d.limit;limit.value=d.limit;
+        }else{
+          d.prunedGroups=[];
+        }
         d.options=d.account_id?undefined:freshOptions();d.loaded=false;
         choices();loadSettings();
       });
@@ -700,7 +742,7 @@
       policy.addEventListener("change",()=>{d.policy_id=policy.value;update();});
       fields.append(wrap("sp-form sp-duo",field("通道名称",channel),field(saved?.account_id?"已绑定本地账号":"接管已有账号",account)),binding,accountHint,addressRow,paste,
         wrap("sp-form sp-duo",field("并发上限",limit),field("检测策略",policy)),cost,plan,
-        e("b","本地分组 · 多选"),groupBox,models.box,e("b","账号选项 · 与原版编辑账号一致"),options);
+        e("b","本地分组 · 多选"),groupBox,prunedNote,models.box,e("b","账号选项 · 与原版编辑账号一致"),options);
       choices();loadSettings();
       return box;
     }
@@ -727,7 +769,7 @@
     async function submit(removing){
       if(!hasAdmin&&!admin.value.trim())throw Error("请先填写本地管理员 Key。");
       await Promise.all([...drafts.values()].filter(d=>d.loading).map(d=>d.loadPromise));
-      const draft={id:auth.id,session:auth.session,origin:auth.origin,name:name.value.trim(),interval:Number(interval.value),paused,
+      const draft={id:auth.id,session:auth.session,origin:auth.origin,name:name.value.trim(),interval:Number(interval.value),paused,...(archived?{archived:true}:{}),
         up_rate:Number(upRate.value),local_rate:Number(localRate.value),error_limit:errorLimit.valueAsNumber,recover:recoverRounds.valueAsNumber,channels:[]};
       if(cacheFloor.value)draft.cache_floor=cacheFloor.valueAsNumber;
       const used=new Set();
@@ -743,8 +785,14 @@
             throw Error(d.name+" 的本地账号 #"+d.account_id+" 已不存在，请点「解绑并重建」或取消勾选通道。");
           }
           const k=options.find(v=>v.key_id===d.key_id);
-          if(!d.name||!d.group_id||k?.group_id!==d.group_id||k?.status==="missing")throw Error(d.name+" 请确认上游分组或解除失效通道。");
-          if(!d.groups.length)throw Error(d.name+" 未选本地分组。");
+          if(!d.name||!d.group_id||k?.group_id!==d.group_id||k?.status==="missing"){
+            const cardEl=editor.querySelector('[data-key="'+d.key_id+'"]');
+            const bodyEl=cardEl?.querySelector(".sp-channel-body");
+            if(bodyEl)bodyEl.hidden=false;
+            cardEl?.querySelector(".sp-group-drift")?.scrollIntoView?.({block:"center"});
+            throw Error(d.name+" 请先点击通道顶部「确认新分组」或解除失效通道。");
+          }
+          if(!d.groups.length)throw Error(d.name+" 未选本地分组，请至少勾选一个可用分组。");
           if(d.account_id&&used.has(d.account_id))throw Error("本地账号 #"+d.account_id+" 被重复绑定。");
           used.add(d.account_id);
           if(!Number.isInteger(d.limit)||d.limit<1||d.limit>10000)throw Error(d.name+" 并发上限须为 1–10000。");
@@ -798,7 +846,7 @@
           const original=before?.base_url||draft.origin;
           const addressMatches=(!d.view?.base_url||d.view.base_url===target)&&
             (same("base_url")||!d.addressEdited&&target===original+"/v1");
-          if(!detach && before && !before.legacy && before.account_id && previous.name===draft.name && previous.session===draft.session && addressMatches && ["name","group_id","account_id","groups","limit","policy_id"].every(same) && settled)return;
+          if(!detach && before && !before.legacy && before.account_id && !(d.prunedGroups?.length) && previous.name===draft.name && previous.session===draft.session && addressMatches && ["name","group_id","account_id","groups","limit","policy_id"].every(same) && settled)return;
           if(done.get(ch.key_id)===fingerprint()){messages.push(ch.name+" · 已处理 #"+ch.account_id);return;}
           save.textContent="正在保存…";
           try{

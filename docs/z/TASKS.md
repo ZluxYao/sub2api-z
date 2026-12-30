@@ -9,10 +9,10 @@
 
 ## 1. 当前快照
 
-- **所在分支**：`main-z`（当前版本 `v0.2.32-z.30`，准备推送发版）
+- **所在分支**：`main-z`（当前版本 `v0.2.32-z.31`，已推送发版）
 - **官方基线**：`v0.2.32`（commit `998890b2d`）
 - **远端配置**：`origin` 已绑定 `https://github.com/ZluxYao/sub2api-z.git`；`upstream` 已绑定 `https://github.com/Wei-Shaw/sub2api.git`（已禁用 push 防误推）
-- **当前阶段**：已完成 `v0.2.32-z.30`（修复 `sub2api` 供应商本地分组变更误报 `待核对` + Z-13「凭据与候补池」及无浏览器本地 2FA 登录 Worker、Team 死号/降智自动踢出与最少在线水位补位）
+- **当前阶段**：已完成 `v0.2.32-z.31`（供应商新增「使用中 / 已收藏」分栏收纳 + 自动清理失效/停用/仅 OAuth 本地分组且不再显示无名 `#ID` + 上游分组变更显示新分组名并自动滚屏定位）
 
 ---
 
@@ -57,11 +57,13 @@
 - [x] **2026-12-29 · `v0.2.32-z.28`（账号生命周期分栏清晰化 + 无凭据迁移导出）**：① 账号删除时生命周期档案与每日统计/降智历史/事件流保持永久沉淀不删除，前端「账号生命周期」页将顶部视图标签用视觉分隔清晰拆分为现役池（「在役付费」/「当前在用」`stage=active`/「已到期 / 免费」）与已结束归档（「历史已删 · 已结束」`stage=archived` + 永久保留提示横幅 /「全部沉淀」）；② 新增 `GET /api/v1/admin/account-lifecycle/export-migration` 与「导出迁移数据」弹窗，支持按范围（全部沉淀 / 仅当前在用 / 仅历史已删）与平台导出不含任何 Token/凭据的 `sentinel-migration-v1` JSON（可直接导入 CPR Sentinel）。
 - [x] **2026-12-30 · `v0.2.32-z.29`（Z-12 供应商支持「独立 API / 自营号池（免登录）」与融合调度一键切档位）**：① 接入供应商新增「独立 API / 自营号池（免登录）」模式，直接勾选绑定已有本地 OpenAI API Key 账号（放行本机/内网地址如 CPR，不改写原账号密钥、代理与模型，解绑默认保留原账号）；② 标记「自有号池（自营）」后自动汇总进顶部「自有号池」卡片与「真实利润」自有产出，不计外部采购余额成本、不触发余额不足停调；外部纯 Key 上游可选手填固定成本倍率按官方价折算估算成本/毛利并参与融合调度价格线；③ 独立通道探针直连进程内 `DoNativeAPIKeyProbe`；④ 新增 `POST /account-monitor/api/suppliers/mix-mode` 与通道行/明细 5 档一键切换器（`先用档` / `基准档` / `兜底档` / `自动排位` / `手动固定`），选固定档位立即改写原版优先级并持久化；完成 `-race` 单测、`go vet`、`-tags embed` 构建与浏览器桌面/窄屏实测验收。
 - [x] **2026-12-30 · `v0.2.32-z.30`（修复 `sub2api` 供应商改动分组误报 `待核对` + Z-13「凭据与候补池」及无浏览器本地 2FA 登录 Worker、Team 自动踢出换号与最少在线水位补位）**：① 修复 [supplier_routing.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_routing.go) 与 [supplier-editor.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/supplier-editor.js)，改动本地账号分组不再触发 `待核对` 或冻结熔断/融合调度评分（仅 `base_url` 变更提醒）；② 新增独立迁移 `260_credential_pool_z.sql` 与 AES-256-GCM 加密凭据库，支持 `邮箱----密码----2FA` 批量导入及绑定已有本地 OpenAI OAuth 备胎账号；③ 实现定时巡检自动踢出死号/降智/（可选）7d 满额账号，并按配置的最少在线正常号数 (`min_online_count`) 自动从候补队列顶班补位（含每小时补位上限、连续失败自动暂停+恢复、强制代理防裸奔与上线前校验）；④ 落地托管式无浏览器本地 2FA 登录 Worker（`backend/internal/reauthruntime_z/` + `tools/reauth-runtime-z/` + `.github/workflows/reauth-runtime-z.yml`），在 Linux 服务器首次使用时自动从 GitHub Release 下载校验 `sub2api-reauth_<ver>_linux_amd64.tar.gz` 并监督运行（亦兼容远程 `Session Studio`）；⑤ 落地 Vue 3「凭据与候补池」页（`/admin/credential-pool`），完成前后端 `-race` 单测、`check:i18n`、`vue-tsc`、`go vet`、`-tags embed` 一体编译与浏览器桌面/窄屏实测验收。
+- [x] **2026-12-30 · `v0.2.32-z.31`（供应商「已收藏」分栏收纳 + 自动清理不可用本地分组 `#ID` + 上游分组变更提示优化）**：① `SupplierConfig` 新增 `archived` 字段，供应商页面新增「使用中 / 已收藏」分栏与一键「移入收藏 / 移回使用中 / 暂停管理」（已收藏不计入上方看板汇总与融合调度，历史账单保留于「真实利润」）；② 前后端同步改为拉取含停用分组的完整目录（`/admin/groups/all?include_inactive=true`），设置页不再展示无名 `#56` 按钮，自动忽略已删除/已停用/仅 OAuth 分组并明确告知中文名称与原因、保存时强制写回原版账号清理，后端 `validateSupplierGroups` 返回精准中文报错；③ 上游分组变更提示条显示新分组名称、主按钮高亮，未确认直接保存时自动展开并滚动定位；完成 Go `-race` 单测、`go vet`、`node --check`、`-tags embed` 编译与本地浏览器 `1440×900` / `390×844` 全流程验收。
 
 ---
 
 ## 3. 进行中 / 下一步待办
 
+- [ ] **部署后实机验收 `v0.2.32-z.31`（供应商收藏收纳 + 不可用本地分组自动清理）**：推送发版并升级线上后，验证原带 `#56` 等失效/停用/仅 OAuth 分组的通道打开「设置」即可自动清理并正常保存、将弃用/欠费供应商一键「移入收藏」并「暂停管理」后主列表清爽无干扰。
 - [ ] **部署后实机验收 `v0.2.32-z.30`（Z-13 凭据与候补池 + 供应商分组修复）**：① 升级线上后确认「供应商」中改动过本地分组的 `sub2api` 通道不再出现 `待核对` / `未评估`；② 确认 PostgreSQL 自动执行 `260_credential_pool_z.sql` 迁移，并在「凭据与候补池」配置目标分组、`min_online_count`、代理策略与踢出规则；③ 验证 GitHub Actions `Build Reauth Runtime (sub2api-z)` 成功上传 `sub2api-reauth_0.2.32-z.30_linux_amd64.tar.gz` 与 `.sha256` 至 Release，并在 Linux 服务器点击「启动本地 Worker」完成首次自动下载校验、导入 1–2 个测试 Team 账密+2FA 走完真实无浏览器登录建号与死号/降智自动踢出补位闭环。
 - [ ] **部署后实机验收 `v0.2.32-z.29`**：升级线上后在「账号管理 → 供应商」点「接入供应商 → 独立 API / 自营号池（免登录）」绑定本地 CPR OpenAI API Key 账号，核验顶部「自有号池」流量聚合、智商探针、一键切换先用/基准/兜底档与「真实利润」口径。
 - [ ] **P0 候选 · 防对话串与防降智专项加固 + 同步官方 `v0.2.33`**：① 修复 `StripOpenAIEncryptedReasoningForCrossAccount`（补齐 `compaction`/`compaction_summary`/`context_compaction` 整项删除、耦合服务端 `id`/`encrypted_function_args`/嵌套密文清理）；② 移植 `vm2api` 风格 `encrypted_content` 铸造账号所有权 LRU 表（事前零破绽剥离）；③ 合并官方 `v0.2.33`（PR #9618/#9708/#9672/#9658），并堵住 `ctx_pool` 空闲连接跨用户复用、`GenerateSessionHash` 补 `APIKeyID` 与 WS 入口 `previous_response_id` 跨用户归属校验；④ 评估接入 `vm2api` 零探针被动降智观测与 CPR 风格 `follow_only` 子线程锁原号。

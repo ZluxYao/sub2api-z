@@ -4,6 +4,34 @@
 
 ---
 
+## 2026-12-30 · `v0.2.32-z.31`（供应商新增「已收藏」分栏收纳 + 自动清理不可用本地分组且不再显示无名 `#ID` + 上游分组变更提示优化）
+
+- **需求 / 问题**：
+  1. 用户在「供应商设置」中保存外部 `sub2api` 通道时反复报错 `本地分组不可用或不允许 API Key，请检查分组和管理员权限`，原因是本地账号残留已删除/已停用/仅限 OAuth 的分组（前端仅显示无名 `#56` 按钮，既看不懂来源又阻塞保存）；
+  2. 暂时不想使用或已欠费停用的供应商占据主列表，用户希望将其一键挪入「收藏」收纳，不影响日常查看与主看板汇总；
+  3. 上游更换 Key 所属分组时提示条仅显示两个数字编号且容易漏点「确认新分组」。
+- **具体改动与涉及文件**：
+  1. **后端不可用分组精准中文诊断与收藏字段**：
+     - [supplier_client.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_client.go)：`SupplierConfig` 新增 `Archived bool`（`json:"archived,omitempty"`，零 SQL 迁移，向后兼容）；
+     - [supplier_accounts.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_accounts.go)：将 `supplierGroupsValid` 升级为 `validateSupplierGroups`，优先拉取 `/admin/groups/all?include_inactive=true`（旧桩失败时回退 `?platform=openai`），精确点名每个不可用分组及原因（`已删除分组 #ID` / `「名称」（已停用）` / `「名称」（仅限 OAuth，不允许 API Key）` / `「名称」（非 OpenAI 分组）`）；
+     - [supplier_standalone_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_standalone_z_test.go)：新增 `TestValidateSupplierGroupsReportsExactReasonsAndArchivedConfig` 竞态单测。
+  2. **前端自动清理不可用分组、消除无名 `#ID` 与上游分组变更交互优化**：
+     - [standalone.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/standalone.js)：`suppliers.groups` 改为请求 `/admin/groups/all?include_inactive=true` 并保留 `name`、`usable` 与 `reason` 元信息；
+     - [supplier-editor.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/supplier-editor.js)：① 「本地分组 · 多选」仅展示可用的 OpenAI API Key 分组，不再出现无名 `#56` 按钮；② 打开通道或切换绑定账号时，若存在已删除/已停用/仅 OAuth/非 OpenAI 分组则自动从选中列表剔除，并在下方明确展示中文名称与原因（`已自动忽略不可用分组：...（保存后同步清理）`），保存时即使本地旧配置无变更也强制写回原版账号完成清理；③ 上游分组变更提示条补充新分组中文名、高亮「确认新分组」主按钮，漏点提交时自动展开通道并滚屏定位；④ `sub2api` 与独立供应商设置弹窗均支持并保留 `archived` 勾选状态。
+  3. **前端供应商「使用中 / 已收藏」分栏收纳**：
+     - [suppliers.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/suppliers.js) & [styles.css](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/styles.css)：① 列表顶部新增复用 `.sp-segment` 风格的「使用中 (M) / 已收藏 (N)」切换条；② 供应商卡片右上角支持一键「移入收藏」「移回使用中」，已收藏卡片额外提供一键「暂停管理 / 恢复管理」；③ 顶部 4 项 KPI 汇总、自有号池汇总与融合调度仅统计「使用中」供应商，历史账单仍完整保留于「真实利润」。
+  4. **版本与文档**：[VERSION](file:///Users/zlux/subPlugin/sub2api-z/backend/cmd/server/VERSION) 递增为 `0.2.32-z.31`，同步更新 [PROJECT.md](file:///Users/zlux/subPlugin/sub2api-z/docs/z/PROJECT.md) 与 [TASKS.md](file:///Users/zlux/subPlugin/sub2api-z/docs/z/TASKS.md)。
+- **验证方法与结果**：
+  - 语法与后端检查：`node --check`（`standalone.js`、`suppliers.js`、`supplier-editor.js`）、`go vet ./internal/builtinmonitor/...`、`go test -v -race -tags=unit -count=1 ./internal/builtinmonitor/...`（11/11 通过）、`go build -tags embed -o /dev/null ./cmd/server`：**全部通过**；
+  - 浏览器本地模拟实测（本地模拟后端 `127.0.0.1:18931` 加载真实 `backend/internal/builtinmonitor/ui` 资源，`1440×900` 与 `390×844`）：
+    - 验证「移入收藏」→「已收藏 (1)」→ 一键「暂停管理」→「移回使用中」完整闭环与 0 控制台报错；
+    - 验证 `zakoapi.ai` 打开设置更新通道列表后显示「上游分组 #235 已改为 #105（CodexPro-默认）」、「本地分组 · 多选」仅显示可用分组（无 `#56/#57/#58`）并明确提示 `已自动忽略不可用分组：已删除分组 #56、「旧停用分组」（已停用）、「纯OAuth专享组」（仅限 OAuth）`，点击「确认新分组」并「保存并完成」后经 `/_debug/last_apply` 核实写回 `groups: [1, 2]`、`group_id: 105`；
+    - 过程中发现并修复 `.sp-view-bar` 在「使用中」标签下调用 `replaceChildren(seg, null)` 渲染出多余 `"null"` 文本节点的问题，复测确认彻底消除；`390×844` 窄屏实测无横向溢出、无按钮裁切；
+  - **未验证项**：尚未提交推送发版及在真实生产 Linux 服务器上实机升级验证。
+- **交付状态**：已提交至 `main-z` 并打 annotated tag `v0.2.32-z.31` 推送至 `origin`，触发 GitHub Actions 构建发版。
+
+---
+
 ## 2026-12-30 · `v0.2.32-z.30`（修复 `sub2api` 供应商改动分组误报 `待核对` + Z-13「凭据与候补池」及无浏览器本地 2FA 登录 Worker、Team 自动踢出换号与最少在线水位补位）
 
 - **需求 / 问题**：

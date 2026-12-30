@@ -412,3 +412,79 @@ func TestSub2APISupplierAllowsLocalGroupChangesWithoutWarning(t *testing.T) {
 		t.Fatalf("expected base_url mismatch to still trigger warning, got %+v", warnRoute)
 	}
 }
+
+func TestValidateSupplierGroupsReportsExactReasonsAndArchivedConfig(t *testing.T) {
+	svc := New()
+	svc.builtinMode = true
+	svc.adminVerifyURL = "http://127.0.0.1:8080/api/v1/admin/plugins"
+	svc.adminClient = &http.Client{
+		Transport: probeRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/admin/groups/all" {
+				return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+			}
+			b, _ := json.Marshal(map[string]any{
+				"code": 0,
+				"data": []map[string]any{
+					{"id": 1, "name": "体验版 纯Pro", "platform": "openai", "status": "active", "require_oauth_only": false},
+					{"id": 2, "name": "停用旧组", "platform": "openai", "status": "inactive", "require_oauth_only": false},
+					{"id": 3, "name": "纯OAuth专享", "platform": "openai", "status": "active", "require_oauth_only": true},
+					{"id": 4, "name": "Claude专用", "platform": "anthropic", "status": "active", "require_oauth_only": false},
+				},
+			})
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(string(b))),
+			}, nil
+		}),
+	}
+
+	if err := svc.validateSupplierGroups(context.Background(), "admin-key", []int64{1}); err != nil {
+		t.Fatalf("expected valid active openai non-oauth group to pass, got %v", err)
+	}
+	err := svc.validateSupplierGroups(context.Background(), "admin-key", []int64{1, 2, 3, 4, 56})
+	if err == nil {
+		t.Fatalf("expected invalid groups to return detailed error")
+	}
+	for _, want := range []string{"「停用旧组」（已停用）", "「纯OAuth专享」（仅限 OAuth，不允许 API Key）", "「Claude专用」（非 OpenAI 分组）", "已删除分组 #56"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("expected error %q to contain %q", err.Error(), want)
+		}
+	}
+
+	// Archived flag round-trip & validation on both sub2api and standalone suppliers.
+	archivedSub := SupplierConfig{
+		ID:         "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+		Origin:     "https://upstream.example.com",
+		Session:    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		Name:       "备用供应商",
+		Interval:   10,
+		Paused:     true,
+		Archived:   true,
+		ErrorLimit: 20,
+		Recover:    3,
+		Channels:   []SupplierChannel{{KeyID: 1, GroupID: 2, Account: 901, Name: "gpt", Groups: []int64{1}, Limit: 5}},
+	}
+	archivedSolo := SupplierConfig{
+		ID:         "ffffffffffffffffffffffffffffffff",
+		Kind:       supplierKindStandalone,
+		OwnPool:    false,
+		Name:       "备用纯Key",
+		Interval:   10,
+		Archived:   true,
+		ErrorLimit: 20,
+		Recover:    3,
+		Channels:   []SupplierChannel{{KeyID: 902, Account: 902, Name: "key"}},
+	}
+	if err := validateSuppliers([]SupplierConfig{archivedSub, archivedSolo}); err != nil {
+		t.Fatalf("expected archived suppliers to pass validation, got %v", err)
+	}
+	raw, err := json.Marshal(archivedSub)
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+	var decoded SupplierConfig
+	if err := json.Unmarshal(raw, &decoded); err != nil || !decoded.Archived {
+		t.Fatalf("expected archived=true to survive JSON round-trip, err=%v decoded=%+v", err, decoded)
+	}
+}

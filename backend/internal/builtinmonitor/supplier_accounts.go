@@ -129,23 +129,49 @@ func (s *Service) supplierSwitch(ctx context.Context, key string, id int64, on b
 	}
 	return nil
 }
-func (s *Service) supplierGroupsValid(ctx context.Context, key string, ids []int64) bool {
+func (s *Service) validateSupplierGroups(ctx context.Context, key string, ids []int64) error {
 	type group struct {
 		ID       int64  `json:"id"`
+		Name     string `json:"name"`
 		Platform string `json:"platform"`
 		Status   string `json:"status"`
 		OAuth    bool   `json:"require_oauth_only"`
 	}
 	var groups []group
-	if s.adminCall(ctx, key, "GET", "/admin/groups/all?platform=openai", nil, &groups) != nil {
-		return false
-	}
-	for _, id := range ids {
-		if !slices.ContainsFunc(groups, func(g group) bool { return g.ID == id && g.Platform == "openai" && g.Status == "active" && !g.OAuth }) {
-			return false
+	// sub2api-z: 优先拉取含已停用分组的完整目录，以便准确给出分组名和不可用原因；旧桩不支持时回退。
+	if err := s.adminCall(ctx, key, "GET", "/admin/groups/all?include_inactive=true", nil, &groups); err != nil {
+		if err2 := s.adminCall(ctx, key, "GET", "/admin/groups/all?platform=openai", nil, &groups); err2 != nil {
+			return errors.New("无法读取本地分组列表，请检查管理员权限")
 		}
 	}
-	return true
+	byID := make(map[int64]group, len(groups))
+	for _, g := range groups {
+		byID[g.ID] = g
+	}
+	var problems []string
+	for _, id := range ids {
+		g, ok := byID[id]
+		if !ok {
+			problems = append(problems, fmt.Sprintf("已删除分组 #%d", id))
+			continue
+		}
+		label := strings.TrimSpace(g.Name)
+		if label == "" {
+			label = fmt.Sprintf("#%d", id)
+		}
+		switch {
+		case g.Platform != "openai":
+			problems = append(problems, fmt.Sprintf("「%s」（非 OpenAI 分组）", label))
+		case g.Status != "active":
+			problems = append(problems, fmt.Sprintf("「%s」（已停用）", label))
+		case g.OAuth:
+			problems = append(problems, fmt.Sprintf("「%s」（仅限 OAuth，不允许 API Key）", label))
+		}
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("本地分组不可用：%s，请刷新设置后重新保存", strings.Join(problems, "、"))
+	}
+	return nil
 }
 
 // One mutation per request. Keep successful IDs in the draft even if a later
@@ -203,8 +229,8 @@ func (s *Service) editSupplier(ctx context.Context, h pluginv1.HostServiceClient
 	} else if old.Account != 0 && old.Account != ch.Account {
 		return out, errors.New("请先解除原绑定再更换托管账号")
 	}
-	if !s.supplierGroupsValid(ctx, key, ch.Groups) {
-		return out, errors.New("本地分组不可用或不允许 API Key，请检查分组和管理员权限")
+	if err = s.validateSupplierGroups(ctx, key, ch.Groups); err != nil {
+		return out, err
 	}
 	c, _, err := s.readSupplier(ctx, h, p, exists && saved.Session == p.Session)
 	if err != nil {

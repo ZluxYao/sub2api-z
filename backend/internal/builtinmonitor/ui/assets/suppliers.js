@@ -522,20 +522,20 @@
   function mount(ctx) {
     const {bridge,getConfig,ready,apply,cells}=ctx;
     const open=document.getElementById("open-suppliers"), main=document.querySelector("main");
-    const page=wrap("sp-page"), list=wrap("sp-list"), metrics=wrap("sp-metrics"), notice=wrap("sp-warning");
-    let data={}, timer, loading=false, accounts=[], groups=[], native=null, lastPool=0, lastNotice=0;
+    const page=wrap("sp-page"), list=wrap("sp-list"), metrics=wrap("sp-metrics"), notice=wrap("sp-warning"), viewBar=wrap("sp-view-bar");
+    let data={}, timer, loading=false, accounts=[], groups=[], groupsReady=false, native=null, lastPool=0, lastNotice=0, viewTab="active";
     const edited=new Map(); // account id -> time of a priority typed in the shared cell
     const vendors=()=>getConfig().suppliers||[];
     const showNotice=(msg,success=false)=>{
       notice.className=success?"sp-ok":"sp-warning";notice.textContent=msg;notice.hidden=!msg;lastNotice=Date.now();
     };
     const back=button("‹ 账号管理",()=>{clearTimeout(timer);traffic.cancel();page.hidden=true;main.classList.remove("sp-active");open.focus();});
-    const editor=(p,extra={})=>window.monitorSupplierEditor.open({...ctx,save,accounts,groups,native,mixSettings:()=>mix?.settings(),...extra},p);
+    const editor=(p,extra={})=>window.monitorSupplierEditor.open({...ctx,save,accounts,groups,groupsReady,native,mixSettings:()=>mix?.settings(),...extra},p);
     const reload=button("刷新",()=>load(true));
     const ownPoolChannels=()=>{
       const out=[];
       for(const p of vendors()){
-        if(!isOwnPool(p)||p.paused)continue;
+        if(!isOwnPool(p)||p.paused||p.archived)continue;
         for(const ch of p.channels||[]){
           if(ch.legacy||!ch.account_id)continue;
           const a=accounts.find(v=>v.id===ch.account_id);
@@ -554,14 +554,14 @@
       onPriority:(id,value)=>{const a=accounts.find(v=>v.id===id);if(a){a.priority=value;edited.set(id,Date.now());}}});
     const profit=window.monitorProfit?button("真实利润",()=>window.monitorProfit.open({bridge,getConfig,apply})):null;
     if(profit)profit.title="实收订单 − 自有账号月费 − 外部通道成本";
-    page.append(wrap("sp-heading",wrap("sp-line",back,e("h1","供应商")),wrap("sp-line",reload,profit,button("接入供应商",()=>editor(null),"primary"))),notice,traffic.controls,traffic.notice,site.card,pool.card,metrics,...(mix?[mix.card]:[]),list);
-    notice.hidden=page.hidden=true;
+    page.append(wrap("sp-heading",wrap("sp-line",back,e("h1","供应商")),wrap("sp-line",reload,profit,button("接入供应商",()=>editor(null),"primary"))),notice,traffic.controls,traffic.notice,site.card,pool.card,metrics,...(mix?[mix.card]:[]),viewBar,list);
+    notice.hidden=page.hidden=viewBar.hidden=true;
     main.append(page);open.hidden=false;
     open.addEventListener("click",()=>{
       if(!ready()) return;
       page.hidden=false;main.classList.add("sp-active");pool.paint();list.replaceChildren(wrap("sp-card sp-empty",hint("正在读取供应商数据…")));load(true);back.focus();
     });
-    async function save(previous,next,adminKey,commit) {
+    async function save(previous,next,adminKey,commit,customNotice) {
       const {config}=await bridge.request("config.load");
       const updated=structuredClone(config.suppliers||[]);
       const existing=previous && updated.find(v=>v.id===previous.id);
@@ -601,8 +601,21 @@
         }
         bridge.request("suppliers.refresh",{id:next.id}).catch(()=>{});
       }
-      showNotice(next?"已保存，后台将自动同步。":"已移除供应商，账号已按选择处理。",true);
+      showNotice(customNotice||(next?"已保存，后台将自动同步。":"已移除供应商，账号已按选择处理。"),true);
       pool.paint();render();load(true);
+    }
+    async function quickUpdate(p,patch,noticeText,btn){
+      if(btn)btn.disabled=true;
+      try{
+        const next=structuredClone(p);
+        Object.assign(next,patch);
+        if(!next.archived)delete next.archived;
+        await save(p,next,"",async()=>{},noticeText);
+        if(patch.archived===false&&viewTab==="archived"&&!vendors().some(v=>v.archived)){
+          viewTab="active";render();
+        }
+      }catch(err){showNotice(err.message);}
+      finally{if(btn)btn.disabled=false;}
     }
     async function sync(p){
       try{
@@ -626,35 +639,35 @@
       lastPool=0;await load(false);
     }
     function render(){
+      const allVendors=vendors();
+      const activeVendors=allVendors.filter(p=>!p.archived);
+      const archivedVendors=allVendors.filter(p=>!!p.archived);
+      viewBar.hidden=!allVendors.length;
+      if(!viewBar.hidden){
+        const seg=wrap("sp-segment");
+        seg.setAttribute("role","group");seg.setAttribute("aria-label","供应商视图筛选");
+        const activeBtn=button("使用中 ("+activeVendors.length+")",()=>{if(viewTab!=="active"){viewTab="active";render();}});
+        activeBtn.setAttribute("aria-pressed",String(viewTab==="active"));
+        const archivedBtn=button("已收藏 ("+archivedVendors.length+")",()=>{if(viewTab!=="archived"){viewTab="archived";render();}});
+        archivedBtn.setAttribute("aria-pressed",String(viewTab==="archived"));
+        seg.append(activeBtn,archivedBtn);
+        if(viewTab==="archived")viewBar.replaceChildren(seg,hint("已收藏的供应商不计入上方看板汇总与融合调度，历史账单仍保留在「真实利润」。"));
+        else viewBar.replaceChildren(seg);
+      }
       const extBills=[], ownBills=[], cards=[], loads={};
       const tally={ahead:[],level:[],behind:[],idle:[],held:[],total:0}, own=mix?.settings()?.own;
       let extTotal=0, extRunning=0, extBroken=0, extUnpaid=0;
       let ownTotal=0, ownRunning=0, ownBroken=0;
-      for(const p of vendors()){
-        const standalone=isStandalone(p), ownPoolFlag=isOwnPool(p);
-        const item=data.items?.[p.id]||{},r=item.report||{},busy=!!item.running;
-        const editAt=key=>editor(p,{report:r,focusKey:key});
-        const syncButton=button(busy?"同步中…":"同步",()=>sync(p));syncButton.disabled=busy;
-        const kindBadge=standalone?badge(ownPoolFlag?"自营号池":"独立 API",ownPoolFlag?"teal":"blue"):null;
-        const title=wrap("sp-line",e("h2",p.name),kindBadge,p.paused?badge("暂停管理"):null);
-        const originLabel=standalone?(p.origin||(ownPoolFlag?"自营号池 · 绑定本地 OpenAI API Key":"独立 API · 绑定本地 OpenAI API Key")):p.origin;
-        const status=r.error?e("p",r.error,"sp-hint sp-loss"):hint(originLabel+" · "+(valid(r.at)?"更新于 "+stamp(r.at):"等待首次同步"));
-        const wallet=standalone
-          ?wrap("sp-wallet",wrap("",e("span","通道"),e("strong",p.channels.length+" 个")),
-              ownPoolFlag?wrap("",e("span","成本口径"),e("strong","自营台账")):wrap("",e("span","默认成本倍率"),e("strong",p.cost_rate?factor(p.cost_rate):"未设")))
-          :wrap("sp-wallet",wrap("",e("span","余额"),e("strong",money(r.balance,"$"))),wrap("",e("span","充值倍率"),e("strong",String(p.up_rate||r.recharge||"—"))));
-        const card=wrap("sp-card",wrap("sp-card-head",wrap("sp-grow",title,status),wallet,wrap("sp-line",syncButton,button("设置",()=>editAt()))));
-        const table=e("table",null,"sp-table"),head=e("tr"),tbody=e("tbody");
-        const columns=["通道","账号状态","状态 / 分组","检测策略","智商检测","倍率","缓存 / 报错 / 速度",ownPoolFlag?"今日收入 / 口径":"今日成本 / 毛利","操作"];
-        for(const label of columns)head.append(e("th",label));
-        const thead=e("thead");thead.append(head);table.append(thead,tbody);
+      const visibleVendors=viewTab==="archived"?archivedVendors:activeVendors;
+      for(const p of activeVendors){
+        const ownPoolFlag=isOwnPool(p);
+        const item=data.items?.[p.id]||{},r=item.report||{};
         for(const ch of p.channels){
           const row=r.channels?.[ch.key_id]||{};
           const route=ch.legacy||p.paused?null:data.routes?.[ch.account_id];
           const a=accounts.find(v=>v.id===ch.account_id);
           const bill=row.bills?.find(v=>v.day===data.day&&v.account_id===ch.account_id);
-          const policy=channelPolicy(getConfig(),ch), st=channelState(p,ch,route,a);
-          if(route?.open&&!policy.scheduled)st.reason+=" · 策略未定时，需手动恢复";
+          const st=channelState(p,ch,route,a);
           if(ownPoolFlag){
             ownTotal++;
             ownBills.push(bill);
@@ -668,18 +681,59 @@
             if(st.state==="余额不足")extUnpaid++;
           }
           const missing=ch.legacy||!ch.account_id;
-          // The account row the detection pipeline keeps for this channel.
-          const account=missing?null:{id:ch.account_id,name:ch.name,group_ids:a?.group_ids||ch.groups||[],tests:[],...(cells?.accounts().find(v=>v.id===ch.account_id)||{})};
-          if(account&&typeof a?.schedulable==="boolean")account.schedule_enabled=a.schedulable;
-          // The routing pass reads priorities more often than the page; a value just typed here wins.
           if(a&&Number.isSafeInteger(route?.mix?.priority)&&!(Date.now()-edited.get(a.id)<20000))a.priority=route.mix.priority;
-          if(!missing)loads[ch.account_id]={current:route?.current??a?.current??0,max:route?.max??a?.max??ch.limit??0,...(Number.isSafeInteger(a?.priority)?{priority:a.priority}:{})};
           if(!missing&&route?.mix?.held&&!route?.mix?.fixed)tally.held.push(ch.name);
           if(!missing&&Number.isSafeInteger(own)){
             const at=a?.priority;
             const displayName=ownPoolFlag?ch.name+"(自营)":ch.name;
             tally[st.state!=="调度中"||!Number.isSafeInteger(at)?"idle":at<own?"ahead":at===own?"level":"behind"].push(displayName);tally.total++;
           }
+        }
+      }
+      for(const p of visibleVendors){
+        const standalone=isStandalone(p), ownPoolFlag=isOwnPool(p);
+        const item=data.items?.[p.id]||{},r=item.report||{},busy=!!item.running;
+        const editAt=key=>editor(p,{report:r,focusKey:key});
+        const syncButton=button(busy?"同步中…":"同步",()=>sync(p));syncButton.disabled=busy;
+        const archiveBtn=button(p.archived?"移回使用中":"移入收藏",()=>{
+          const nextArchived=!p.archived;
+          const tip=nextArchived
+            ?("已将「"+p.name+"」移入收藏，可在「已收藏」随时移回。"+(p.paused?"":"（若无需继续同步或测题，可在已收藏中点「暂停管理」）"))
+            :("已将「"+p.name+"」移回使用中。");
+          quickUpdate(p,{archived:nextArchived},tip,archiveBtn);
+        });
+        archiveBtn.title=p.archived?"移回「使用中」主列表":"收起到「已收藏」标签，不占主列表";
+        const pauseBtn=p.archived?button(p.paused?"恢复管理":"暂停管理",()=>{
+          const nextPaused=!p.paused;
+          quickUpdate(p,{paused:nextPaused},nextPaused?"已暂停「"+p.name+"」的同步、测题和熔断管理。":"已恢复「"+p.name+"」的同步、测题和熔断管理。",pauseBtn);
+        }):null;
+        const kindBadge=standalone?badge(ownPoolFlag?"自营号池":"独立 API",ownPoolFlag?"teal":"blue"):null;
+        const title=wrap("sp-line",e("h2",p.name),kindBadge,p.archived?badge("已收藏"):null,p.paused?badge("暂停管理"):null);
+        const originLabel=standalone?(p.origin||(ownPoolFlag?"自营号池 · 绑定本地 OpenAI API Key":"独立 API · 绑定本地 OpenAI API Key")):p.origin;
+        const status=r.error?e("p",r.error,"sp-hint sp-loss"):hint(originLabel+" · "+(valid(r.at)?"更新于 "+stamp(r.at):"等待首次同步"));
+        const wallet=standalone
+          ?wrap("sp-wallet",wrap("",e("span","通道"),e("strong",p.channels.length+" 个")),
+              ownPoolFlag?wrap("",e("span","成本口径"),e("strong","自营台账")):wrap("",e("span","默认成本倍率"),e("strong",p.cost_rate?factor(p.cost_rate):"未设")))
+          :wrap("sp-wallet",wrap("",e("span","余额"),e("strong",money(r.balance,"$"))),wrap("",e("span","充值倍率"),e("strong",String(p.up_rate||r.recharge||"—"))));
+        const card=wrap("sp-card"+(p.archived?" sp-archived-card":""),wrap("sp-card-head",wrap("sp-grow",title,status),wallet,wrap("sp-line",pauseBtn,archiveBtn,syncButton,button("设置",()=>editAt()))));
+        const table=e("table",null,"sp-table"),head=e("tr"),tbody=e("tbody");
+        const columns=["通道","账号状态","状态 / 分组","检测策略","智商检测","倍率","缓存 / 报错 / 速度",ownPoolFlag?"今日收入 / 口径":"今日成本 / 毛利","操作"];
+        for(const label of columns)head.append(e("th",label));
+        const thead=e("thead");thead.append(head);table.append(thead,tbody);
+        for(const ch of p.channels){
+          const row=r.channels?.[ch.key_id]||{};
+          const route=ch.legacy||p.paused?null:data.routes?.[ch.account_id];
+          const a=accounts.find(v=>v.id===ch.account_id);
+          const bill=row.bills?.find(v=>v.day===data.day&&v.account_id===ch.account_id);
+          const policy=channelPolicy(getConfig(),ch), st=channelState(p,ch,route,a);
+          if(route?.open&&!policy.scheduled)st.reason+=" · 策略未定时，需手动恢复";
+          const missing=ch.legacy||!ch.account_id;
+          // The account row the detection pipeline keeps for this channel.
+          const account=missing?null:{id:ch.account_id,name:ch.name,group_ids:a?.group_ids||ch.groups||[],tests:[],...(cells?.accounts().find(v=>v.id===ch.account_id)||{})};
+          if(account&&typeof a?.schedulable==="boolean")account.schedule_enabled=a.schedulable;
+          // The routing pass reads priorities more often than the page; a value just typed here wins.
+          if(a&&Number.isSafeInteger(route?.mix?.priority)&&!(Date.now()-edited.get(a.id)<20000))a.priority=route.mix.priority;
+          if(!missing)loads[ch.account_id]={current:route?.current??a?.current??0,max:route?.max??a?.max??ch.limit??0,...(Number.isSafeInteger(a?.priority)?{priority:a.priority}:{})};
           const more=()=>detail(p,ch,r,row,route,{editAt,recover,cells,bridge,mix,day:data.day},policy,account);
           const err=errorView(p,row.errors), rate=rateView(route?.settings,row);
           const cache=cacheView(p,ch,row,data.day), cacheValue=e("b",cache.value,cache.cls);
@@ -709,7 +763,7 @@
           tr.append(status);
           // 状态 / 分组: the breaker state takes the place of the account channel.
           tr.append(td(columns[2],badge(st.state,states[st.state]??""),st.reason?e("div",st.reason,"meta sp-reason"):null,
-            account&&cells?cells.groups(account):e("div",(a?.group_ids||ch.groups||[]).map(id=>groups.find(g=>g.id===id)?.name||"#"+id).join("、")||"未选分组","meta")));
+            account&&cells?cells.groups(account):e("div",(a?.group_ids||ch.groups||[]).map(id=>groups.find(g=>g.id===id)?.name||("已删除分组 #"+id)).join("、")||"未选分组","meta")));
           const choice=account&&window.monitorModel?.policyChoice(getConfig(),ch.account_id,a?.group_ids||ch.groups||[]);
           const scope=td(columns[3]);scope.classList.add("scope-cell");
           if(choice){
@@ -772,7 +826,16 @@
       }
       metrics.hidden=!total;
       mix?.paint(tally,data.mix);
-      if(!cards.length)cards.push(wrap("sp-card sp-empty",e("h2","还没有接入供应商或自营号池"),hint("本站统计可直接查看。点右上角「接入供应商」，可登录上游 sub2api，也可免登录绑定本地 CPR / 独立 API 账号。")));
+      if(!cards.length){
+        if(!allVendors.length){
+          cards.push(wrap("sp-card sp-empty",e("h2","还没有接入供应商或自营号池"),hint("本站统计可直接查看。点右上角「接入供应商」，可登录上游 sub2api，也可免登录绑定本地 CPR / 独立 API 账号。")));
+        }else if(viewTab==="archived"){
+          cards.push(wrap("sp-card sp-empty",e("h2","收藏夹为空"),hint("在「使用中」列表点击供应商卡片右上角的「移入收藏」，即可将暂时不用的供应商收纳到这里。")));
+        }else{
+          const openFav=button("查看已收藏 ("+archivedVendors.length+")",()=>{viewTab="archived";render();});
+          cards.push(wrap("sp-card sp-empty",e("h2","当前没有「使用中」的供应商"),hint("已有 "+archivedVendors.length+" 个供应商收纳在「已收藏」中，可随时移回主列表。"),wrap("sp-line",openFav)));
+        }
+      }
       const top=page.scrollTop;
       const offsets=[...list.querySelectorAll(".sp-table-wrap")].map(el=>el.scrollLeft);
       list.replaceChildren(...cards);page.scrollTop=top;
@@ -786,11 +849,17 @@
       try{
         if(force||Date.now()-lastPool>30000){
           lastPool=Date.now();
-          const jobs=[bridge.request("suppliers.accounts").catch(()=>null),bridge.request("suppliers.policy").catch(()=>null),bridge.request("suppliers.groups").catch(()=>[])];
+          const jobs=[
+            bridge.request("suppliers.accounts").catch(()=>null),
+            bridge.request("suppliers.policy").catch(()=>null),
+            bridge.request("suppliers.groups").then(v=>({ok:true,list:v||[]})).catch(()=>({ok:false,list:[]}))
+          ];
           if(force)jobs.push(bridge.request("config.load"));
-          const [localAccounts,cfg,localGroups,fresh]=await Promise.all(jobs);
+          const [localAccounts,cfg,groupRes,fresh]=await Promise.all(jobs);
           if(fresh){apply(fresh.config);pool.paint();}
-          accounts=localAccounts||[];native=cfg;groups=localGroups||[];
+          accounts=localAccounts||[];native=cfg;
+          if(groupRes?.ok){groups=groupRes.list;groupsReady=true;}
+          else if(!groups.length){groupsReady=false;}
           if(!localAccounts)showNotice("本地账号列表暂时不可用，已保存的绑定会保留。");
         }
         data=await bridge.request("suppliers.load");
