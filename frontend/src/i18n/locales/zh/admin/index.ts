@@ -10,6 +10,7 @@ import plugins from './plugins'
 import accountLifecycle from './accountLifecycle'
 import accountMonitor from './accountMonitor'
 import costYield from './costYield'
+import credentialPool from './credentialPool'
 
 export default {
   ...overview,
@@ -24,4 +25,5 @@ export default {
   ...accountLifecycle,
   ...accountMonitor,
   ...costYield,
+  ...credentialPool,
 }

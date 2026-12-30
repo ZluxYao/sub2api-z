@@ -110,8 +110,9 @@ func (s *Service) routeChannel(ctx context.Context, h pluginv1.HostServiceClient
 		r.Warning = "未找到本地账号，请在通道设置中核对或重建"
 		return
 	}
-	if !local.matches(p, ch) || (!p.isStandalone() && !sameSupplierGroups(local.Groups, ch.Groups)) {
-		r.Warning = "本地账号地址或分组变化，请核对设置"
+	// sub2api-z: 仅校验本地账号类型与上游 API 地址匹配；在原版后台增删分组不影响供应商评分、熔断与融合调度。
+	if !local.matches(p, ch) {
+		r.Warning = "本地账号地址变化，请核对设置"
 		return
 	}
 	r.Current = local.Current

@@ -587,6 +587,19 @@ const routes: RouteRecordRaw[] = [
       descriptionKey: 'admin.costYield.description'
     }
   },
+  // sub2api-z: 凭据管理与 Team 候补自动换号池
+  {
+    path: '/admin/credential-pool',
+    name: 'AdminCredentialPool',
+    component: () => import('@/views/admin/CredentialPoolView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Credential Pool',
+      titleKey: 'admin.credentialPool.title',
+      descriptionKey: 'admin.credentialPool.description'
+    }
+  },
   {
     path: '/admin/plugins',
     name: 'AdminPlugins',

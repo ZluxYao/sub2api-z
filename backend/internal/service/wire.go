@@ -1127,6 +1127,8 @@ var ProviderSet = wire.NewSet(
 	ProvideAccountMonitorService,
 	// sub2api-z: 成本与产出服务
 	NewCostYieldService,
+	// sub2api-z: 凭据管理与候补号池服务
+	NewCredentialPoolService,
 	ProvideSubscriptionExpiryService,
 	ProvideTimingWheelService,
 	ProvideDashboardAggregationService,

@@ -530,7 +530,9 @@
       const saved=known(k.key_id);
       const d=drafts.get(k.key_id)||{name:k.name||k.group||"通道 "+k.key_id,key_id:k.key_id,group_id:k.group_id,account_id:0};
       d.limit||=3;
-      d.groups??=[...(accountOf(d.account_id)?.group_ids||[])];
+      const liveAccount=accountOf(d.account_id);
+      if(liveAccount?.group_ids)d.groups=[...liveAccount.group_ids];
+      else d.groups??=[];
       d.models??=[...(accountOf(d.account_id)?.models||[])];
       d.mapping??={};
       d.mode??=Object.keys(d.mapping).length?"mapping":"whitelist";

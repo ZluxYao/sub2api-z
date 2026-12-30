@@ -367,3 +367,48 @@ func TestStandaloneSupplierProbeRoutesToNativeAPIKeyProbe(t *testing.T) {
 		t.Fatalf("expected native API Key probe to pass for standalone supplier, called=%v res=%+v", called, res)
 	}
 }
+
+func TestSub2APISupplierAllowsLocalGroupChangesWithoutWarning(t *testing.T) {
+	svc := New()
+	kv := newMemHostKV()
+	svc.host = kv
+	on := true
+	now := time.Now()
+	p := SupplierConfig{
+		ID:         "dddddddddddddddddddddddddddddddd",
+		Origin:     "https://upstream.example.com",
+		Session:    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		Name:       "上游站点",
+		Interval:   10,
+		ErrorLimit: 20,
+		Recover:    3,
+		Channels: []SupplierChannel{
+			{KeyID: 16419, GroupID: 235, Account: 501, Name: "gpt", Groups: []int64{1, 2}, Limit: 25},
+		},
+	}
+	pool := map[int64]supplyAccount{
+		501: {
+			ID: 501, Platform: "openai", Type: "apikey", Status: "active",
+			Groups: []int64{1, 2, 10, 11, 12}, Schedulable: &on, Concurrency: 25, Priority: 5,
+			Credentials: struct {
+				URL    string         `json:"base_url"`
+				Plan   string         `json:"plan_type"`
+				Models map[string]any `json:"model_mapping"`
+				Pool   bool           `json:"pool_mode"`
+			}{URL: "https://upstream.example.com"},
+		},
+	}
+	route := svc.routeChannel(context.Background(), kv, "admin-key", p, p.Channels[0], pool, nil, nil, now)
+	if route.Warning != "" || route.State != "调度中" {
+		t.Fatalf("expected sub2api supplier to tolerate group changes without warning, got %+v", route)
+	}
+
+	// Changing base_url must still trigger warning.
+	accChanged := pool[501]
+	accChanged.Credentials.URL = "https://other.example.com"
+	pool[501] = accChanged
+	warnRoute := svc.routeChannel(context.Background(), kv, "admin-key", p, p.Channels[0], pool, nil, nil, now)
+	if warnRoute.Warning == "" {
+		t.Fatalf("expected base_url mismatch to still trigger warning, got %+v", warnRoute)
+	}
+}

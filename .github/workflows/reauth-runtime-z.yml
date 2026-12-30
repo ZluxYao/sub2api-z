@@ -1,0 +1,51 @@
+name: Build Reauth Runtime (sub2api-z)
+
+on:
+  push:
+    tags:
+      - 'v*-z.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to attach runtime to (e.g. v0.2.32-z.30)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build portable Linux amd64 browserless 2FA login runtime
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          chmod +x tools/reauth-runtime-z/build.sh
+          VERSION="$VERSION" ARCH="amd64" bash tools/reauth-runtime-z/build.sh
+      - name: Wait for GitHub Release and upload runtime archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          ARCHIVE="reauth-output/sub2api-reauth_${VERSION}_linux_amd64.tar.gz"
+          SHAFILE="${ARCHIVE}.sha256"
+          for i in $(seq 1 40); do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$ARCHIVE" "$SHAFILE" --clobber
+              exit 0
+            fi
+            echo "Waiting for release $TAG ($i/40)..."
+            sleep 15
+          done
+          echo "Release $TAG did not appear in time" >&2
+          exit 1

@@ -151,6 +151,7 @@ func provideCleanup(
 	auditLog *service.AuditLogService,
 	accountLifecycle *service.AccountLifecycleService,
 	accountMonitor *service.AccountMonitorService,
+	credentialPool *service.CredentialPoolService,
 	openAIAutoReset *service.OpenAIQuotaAutoResetService,
 	promptAudit *securityaudit.PromptService,
 	pluginManager *service.PluginManager,
@@ -208,6 +209,7 @@ func provideCleanup(
 		auditLog,
 		accountLifecycle,
 		accountMonitor,
+		credentialPool,
 		openAIAutoReset,
 		promptAudit,
 		pluginManager,
@@ -267,6 +269,7 @@ func provideAppLifecycle(
 	auditLog *service.AuditLogService,
 	accountLifecycle *service.AccountLifecycleService,
 	accountMonitor *service.AccountMonitorService,
+	credentialPool *service.CredentialPoolService,
 	openAIAutoReset *service.OpenAIQuotaAutoResetService,
 	promptAudit *securityaudit.PromptService,
 	pluginManager *service.PluginManager,
@@ -530,6 +533,12 @@ func provideAppLifecycle(
 				{"AccountMonitorService", func() error {
 					if accountMonitor != nil {
 						accountMonitor.Stop()
+					}
+					return nil
+				}},
+				{"CredentialPoolService", func() error {
+					if credentialPool != nil {
+						credentialPool.Stop()
 					}
 					return nil
 				}},

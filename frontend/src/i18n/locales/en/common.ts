@@ -185,6 +185,7 @@ export default {
     accountLifecycle: 'Account Lifecycle',
     accountMonitor: 'Account Manager',
     costYield: 'Cost & Yield',
+    credentialPool: 'Credential Pool',
     plugins: 'Plugins',
     proxies: 'Proxies',
     redeemCodes: 'Redeem Codes',

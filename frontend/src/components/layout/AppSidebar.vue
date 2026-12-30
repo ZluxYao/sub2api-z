@@ -814,6 +814,8 @@ const adminNavItems = computed((): NavItem[] => {
     { path: '/admin/account-monitor', label: t('nav.accountMonitor'), icon: ShieldIcon },
     // sub2api-z: 成本与产出月度台账入口
     { path: '/admin/cost-yield', label: t('nav.costYield'), icon: PriceTagIcon },
+    // sub2api-z: 凭据管理与候补号池入口
+    { path: '/admin/credential-pool', label: t('nav.credentialPool'), icon: KeyIcon },
     { path: '/admin/plugins', label: t('nav.plugins'), icon: PluginIcon, featureFlag: flagPluginManagement },
     { path: '/admin/announcements', label: t('nav.announcements'), icon: BellIcon },
     { path: '/admin/proxies', label: t('nav.proxies'), icon: ServerIcon },

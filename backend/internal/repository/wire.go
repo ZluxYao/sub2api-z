@@ -97,6 +97,8 @@ var ProviderSet = wire.NewSet(
 	NewAccountMonitorRepository,
 	// sub2api-z: 成本与产出仓储
 	NewCostYieldRepository,
+	// sub2api-z: 凭据管理与候补号池仓储
+	NewCredentialPoolRepository,
 	NewPasskeyRepository,
 	NewPasskeySessionStore,
 	NewUserSubscriptionRepository,

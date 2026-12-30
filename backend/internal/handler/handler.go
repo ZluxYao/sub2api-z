@@ -49,6 +49,8 @@ type AdminHandlers struct {
 	AccountMonitor         *admin.AccountMonitorHandler
 	// sub2api-z: 成本与产出台账
 	CostYield              *admin.CostYieldHandler
+	// sub2api-z: 凭据管理与候补号池
+	CredentialPool         *admin.CredentialPoolHandler
 }
 
 // Handlers contains all HTTP handlers

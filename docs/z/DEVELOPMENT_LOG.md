@@ -4,6 +4,54 @@
 
 ---
 
+## 2026-12-30 · `v0.2.32-z.30`（修复 `sub2api` 供应商改动分组误报 `待核对` + Z-13「凭据与候补池」及无浏览器本地 2FA 登录 Worker、Team 自动踢出换号与最少在线水位补位）
+
+- **需求 / 问题**：
+  1. 在主后台给 `sub2api` 供应商通道绑定的本地账号新增或调整分组时，供应商页错误将通道标为「待核对 / 本地账号地址或分组变化，请核对设置」，导致通道卡在「未评估」且冻结熔断与融合调度；
+  2. 新增完整的「凭据与候补池」模块，集中加密保管 Team 账号 `邮箱----密码----2FA` 或绑定已有本地 OAuth 备胎账号，支持设置目标正常分组与**最少在线正常号数 (`min_online_count`)**，在账号死亡（401/封号/停用/过期）或降智（智商检测判为降智）时自动踢出并从候补队列顶班补位，并内置零手动安装依赖的本地无浏览器 2FA 登录 Worker。
+- **具体改动与涉及文件**：
+  1. **修复 `sub2api` 供应商本地分组变更误报 `待核对`**：
+     - [supplier_routing.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_routing.go)：移除 `routeChannel` 中 `sameSupplierGroups` 比对限制，仅保留 `base_url` 一致性校验，提示文案收口为「本地账号地址变化，请核对设置」；
+     - [supplier-editor.js](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/ui/assets/supplier-editor.js)：打开供应商编辑弹窗时优先读取本地账号实时 `group_ids`，不再用旧配置覆盖；
+     - [supplier_standalone_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/builtinmonitor/supplier_standalone_z_test.go)：新增 `TestSub2APISupplierAllowsLocalGroupChangesWithoutWarning` 竞态单测。
+  2. **数据库迁移与加密凭据库**：
+     - 新增 [260_credential_pool_z.sql](file:///Users/zlux/subPlugin/sub2api-z/backend/migrations/260_credential_pool_z.sql)（4 张独立表：`credential_pool_settings`、`credential_pool_items`、`credential_pool_jobs`、`credential_pool_events`，不改动任何官方表）与迁移单测 [credential_pool_migration_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/migrations/credential_pool_migration_test.go)；
+     - 新增 [credential_pool_crypto_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/credential_pool_crypto_z.go)：AES-256-GCM 独立加密库（密钥优先级：`SUB2API_CREDENTIAL_KEY` 环境变量 → `<dataDir>/secrets/credential-pool.key` 0600 密钥文件 → `settings` 表兜底），前端 API 绝不回传明文密码与 2FA 密钥。
+  3. **候补池核心服务、自动踢出/补位引擎与 Admin/Worker API**：
+     - 新增 [credential_pool_types_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/credential_pool_types_z.go)、[credential_pool_repo_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/credential_pool_repo_z.go)、[credential_pool_service_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/credential_pool_service_z.go)、[credential_pool_handler_z.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/admin/credential_pool_handler_z.go) 及端到端竞态单测 [credential_pool_service_z_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/credential_pool_service_z_test.go)；
+     - 挂载至 [repository/wire.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/repository/wire.go)、[service/wire.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/service/wire.go)、[handler/handler.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/handler.go)、[handler/wire.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/handler/wire.go)、[server/routes/admin.go](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/server/routes/admin.go)、[cmd/server/wire.go](file:///Users/zlux/subPlugin/sub2api-z/backend/cmd/server/wire.go)、[cmd/server/wire_gen.go](file:///Users/zlux/subPlugin/sub2api-z/backend/cmd/server/wire_gen.go) 与 [cmd/server/wire_gen_test.go](file:///Users/zlux/subPlugin/sub2api-z/backend/cmd/server/wire_gen_test.go)；
+     - 完整支持：目标正常组统计、自动踢出死号 / 降智（联动 `account_monitor_account_state`）/ 可选 7d 满额号（`pause` / `move_group` / `delete`）、优先无感顶班已授权备胎再排队 2FA 自动登录、防烧号护栏（`max_replenish_per_hour`、`max_consecutive_failures` 自动暂停+一键恢复、`require_proxy` 强制代理禁止裸奔、`verify_before_online`），以及 Worker 拉取/上报和远程 `Session Studio` 引擎兼容。
+  4. **托管式无浏览器本地 2FA 登录 Worker 与独立 CI 打包**：
+     - 新增 [backend/internal/reauthruntime_z/](file:///Users/zlux/subPlugin/sub2api-z/backend/internal/reauthruntime_z/runtime.go)（含安全防路径穿越/防符号链接解压、SHA-256 校验、`--check` 自检、子进程监督重启与单测），支持 `managed`（Linux 首次使用自动下载校验 Release 便携包）、`override`（`SUB2API_REAUTH_RUNTIME_DIR`）与 `external`（`SUB2API_CREDENTIAL_WORKER_TOKEN`）三种运行模式；
+     - 新增 [tools/reauth-runtime-z/](file:///Users/zlux/subPlugin/sub2api-z/tools/reauth-runtime-z/worker.py)（基于 `poxiao33/toSub2` 便携 Python/Node 协议栈）及独立 GitHub Actions 工作流 [.github/workflows/reauth-runtime-z.yml](file:///Users/zlux/subPlugin/sub2api-z/.github/workflows/reauth-runtime-z.yml)（零修改官方 `release.yml`，随 `v*-z.*` 自动构建并上传 `sub2api-reauth_<ver>_linux_amd64.tar.gz` 与 `.sha256`）。
+  5. **原生前端「凭据与候补池」页面（双语 `zh`/`en`）**：
+     - 新增 [credentialPool.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/api/admin/credentialPool.ts)、[zh/admin/credentialPool.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/zh/admin/credentialPool.ts)、[en/admin/credentialPool.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/i18n/locales/en/admin/credentialPool.ts)、[CredentialPoolView.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/views/admin/CredentialPoolView.vue) 与 [CredentialPoolView.spec.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/views/admin/__tests__/CredentialPoolView.spec.ts)；
+     - 挂载至侧边栏 [AppSidebar.vue](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/components/layout/AppSidebar.vue)、路由 [router/index.ts](file:///Users/zlux/subPlugin/sub2api-z/frontend/src/router/index.ts)、API 索引与中英文公共词条。
+  6. **版本与文档**：[VERSION](file:///Users/zlux/subPlugin/sub2api-z/backend/cmd/server/VERSION) 递增为 `0.2.32-z.30`，同步更新 [PROJECT.md](file:///Users/zlux/subPlugin/sub2api-z/docs/z/PROJECT.md) 与 [TASKS.md](file:///Users/zlux/subPlugin/sub2api-z/docs/z/TASKS.md)。
+- **验证方法与结果**：
+  - 后端竞态单测与静态检查：`go test -v -race -tags=unit -count=1 ./internal/reauthruntime_z/... ./internal/builtinmonitor/... ./migrations`、`go test -v -race -tags=unit -count=1 ./internal/service -run "TestCredentialPool"`、`go test -v -tags=unit -count=1 ./cmd/server -run "TestProvide"`（含 `CredentialPoolService` cleanup）、`go vet`：**全部通过**；
+  - 脚本语法检查：`python3 -m py_compile`（`tools/reauth-runtime-z/*.py`）、`node --check`（`*.mjs` 与 `supplier-editor.js`）、`bash -n tools/reauth-runtime-z/build.sh`：**全部通过**；
+  - 前端测试、i18n 一致性与构建：`vitest run src/views/admin/__tests__/CredentialPoolView.spec.ts`（6/6 通过）、`pnpm run check:i18n`（3/3 通过）、`vue-tsc -b` + `vite build`：**全部通过**（过程中发现并修复 vue-i18n v11 占位符中的 `@` 转义问题）；
+  - 嵌入式单二进制编译：`go build -tags embed -o /dev/null ./cmd/server`：**通过**；
+  - 浏览器本地模拟实测（本地模拟后端 `127.0.0.1:18099` 加载真实 `backend/internal/web/dist` 构建产物）：
+    - 走查 `1440×900` 桌面与 `768×900` 窄屏、三标签切换（候补与凭据列表 / 自动换号流水 / 登录任务队列）、长邮箱截断、批量导入空提交错误保留草稿 + 切换 OAuth 备胎标签清错、水位规则修改保存并即时刷新 KPI；
+    - 发现并即时修复 5 项界面细节：移除与顶栏重复的卡片标题、将更新时间并入状态列使 6 列表格在 `1440×900` 实现零横向溢出（`1118px === 1118px`，所有操作按钮完整可见）、为凭据徽章加 `whitespace-nowrap` 杜绝竖排断字、将易误解的 `2 / -1` 改为语义清晰的 `已踢出淘汰 1` 徽章、取消 KPI 第 4 卡标题截断并在导入弹窗切页时清理校验提示；复检确认全部修复且 0 控制台报错；
+  - **未验证项（实话说明）**：① 尚未在真实 PostgreSQL 数据库上实跑 `260_credential_pool_z.sql` 迁移；② 尚未在真实 Linux `amd64` 生产服务器上实测首次自动下载 GitHub Actions 构建的 `sub2api-reauth_0.2.32-z.30_linux_amd64.tar.gz` 并对真实 OpenAI Team 账号跑通无浏览器 2FA 登录（该便携运行包由推送标签后 GitHub Actions `ubuntu-latest` Docker 构建并附加到 Release）。
+- **交付状态**：即将提交至 `main-z` 并打 annotated tag `v0.2.32-z.30` 推送至 `origin`，触发官方 `Release` 与独立 `Build Reauth Runtime (sub2api-z)` 双工作流构建发版。
+
+---
+
+## 2026-12-30 · 参考仓库同步与调研：`sub2api-zuchengchen` / `sub2api-ranxi2001` 一键授权登录与「凭证运营（Token Guard V2）」
+
+- **需求**：拉取参考仓库 `sub2api-zuchengchen`（`main-czc`）与 `sub2api-ranxi2001`（`production`）最新版本，核查其中一键授权登录与「凭证守护 / 凭证运营」机制的实现与名称。
+- **同步与源码核查结果（只读拉取与调研，未改动 `sub2api-z` 业务代码）**：
+  - `sub2api-zuchengchen` 已快进至 `a7cd77137`（`czc-v2026.12.29.1` / `0.2.29.18`，新增独立 Rust `codex-transport` 传输层与会话路由修复）；
+  - `sub2api-ranxi2001` 已快进至 `34001d28e`（`v2.33.4`，含 `CustomUpstream`、供应商看板、QQBot 审核与账号性能指标）；
+  - 两仓共用同一套一键授权登录与凭证守护系统：代码名 **`Token Guard V2`**（`account_token_guard_v2` / `TokenGuardV2View.vue`），UI 中文正式名为 **「凭证运营」**（搭配 **「2FA 登录导入」**），支持 `账号----密码----2FA` 批量首次登录（默认调远程 `Session Studio` 协议或本地 Worker）、本地独立加密密钥落库密码与 2FA、定时巡检失败后由纯 HTTP 协议无浏览器本地 Worker（基于 `poxiao33/toSub2` + Python/Node 便携运行包）自动重登，并支持 **SIWC / Codex / Excel OAuth 授权**、**2FA 自动换绑** 与 **导出 ChatGPT Session**（`ranxi2001` 仅在巡检循环多了一处 `QueueMissingExcelAuthorizations`）。
+- **验证方法与结果**：仅 `git pull --ff-only` 拉取参考仓与静态源码核查；无 `sub2api-z` 业务改动、无版本变更。
+
+---
+
 ## 2026-12-30 · `v0.2.32-z.29`（Z-12 供应商支持「独立 API / 自营号池（免登录）」与融合调度一键切档位）
 
 - **需求**：

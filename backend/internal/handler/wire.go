@@ -50,6 +50,7 @@ func ProvideAdminHandlers(
 	accountLifecycleHandler *admin.AccountLifecycleHandler,
 	accountMonitorHandler *admin.AccountMonitorHandler,
 	costYieldHandler *admin.CostYieldHandler,
+	credentialPoolHandler *admin.CredentialPoolHandler,
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
 	ollamaCloudUsage *service.OllamaCloudUsageService,
 	opencodeGoUsage *service.OpenCodeGoUsageService,
@@ -99,6 +100,7 @@ func ProvideAdminHandlers(
 		AccountLifecycle:       accountLifecycleHandler,
 		AccountMonitor:         accountMonitorHandler,
 		CostYield:              costYieldHandler,
+		CredentialPool:         credentialPoolHandler,
 	}
 }
 
@@ -308,6 +310,8 @@ var ProviderSet = wire.NewSet(
 	admin.NewAccountMonitorHandler,
 	// sub2api-z: 成本与产出处理器
 	admin.NewCostYieldHandler,
+	// sub2api-z: 凭据管理与候补号池处理器
+	admin.NewCredentialPoolHandler,
 
 	// AdminHandlers and Handlers constructors
 	ProvideAdminHandlers,

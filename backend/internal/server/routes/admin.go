@@ -23,6 +23,9 @@ func RegisterAdminRoutes(
 	// 插件 UI 使用短时能力 URL，仅提供经过安装校验的静态资源。
 	v1.GET("/plugin-ui/:token/*path", h.Admin.Plugin.ServeUIAsset)
 
+	// sub2api-z: 本地无浏览器 2FA 登录 Worker 内部协议端点（使用进程内高熵随机 Worker Token 鉴权）。
+	registerCredentialPoolWorkerRoutes(v1, h)
+
 	admin := v1.Group("/admin")
 	admin.Use(gin.HandlerFunc(adminAuth))
 	// 面板全局按用户限流（默认管理员豁免，可在系统设置中关闭豁免）
@@ -141,6 +144,9 @@ func RegisterAdminRoutes(
 
 		// sub2api-z: 成本与产出月度台账
 		registerCostYieldRoutes(admin, h)
+
+		// sub2api-z: 凭据管理与候补号池
+		registerCredentialPoolRoutes(admin, h)
 	}
 }
 
@@ -235,6 +241,45 @@ func registerCostYieldRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		cy.POST("/entries", h.Admin.CostYield.CreateEntry)
 		cy.PUT("/entries/:id", h.Admin.CostYield.UpdateEntry)
 		cy.DELETE("/entries/:id", h.Admin.CostYield.DeleteEntry)
+	}
+}
+
+// sub2api-z: 注册凭据管理与候补号池管理端路由。
+func registerCredentialPoolRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	if h == nil || h.Admin == nil || h.Admin.CredentialPool == nil {
+		return
+	}
+	cp := admin.Group("/credential-pool")
+	{
+		cp.GET("/overview", h.Admin.CredentialPool.GetOverview)
+		cp.GET("/settings", h.Admin.CredentialPool.GetSettings)
+		cp.PUT("/settings", h.Admin.CredentialPool.UpdateSettings)
+		cp.POST("/resume", h.Admin.CredentialPool.ResumeAutoReplenish)
+		cp.POST("/run-cycle", h.Admin.CredentialPool.RunCycle)
+		cp.POST("/worker/ensure", h.Admin.CredentialPool.EnsureWorker)
+		cp.GET("/items", h.Admin.CredentialPool.ListItems)
+		cp.POST("/items/batch-import", h.Admin.CredentialPool.BatchImport)
+		cp.POST("/items/bind-accounts", h.Admin.CredentialPool.BindStandbyAccounts)
+		cp.PUT("/items/:id", h.Admin.CredentialPool.UpdateItem)
+		cp.DELETE("/items/:id", h.Admin.CredentialPool.DeleteItem)
+		cp.POST("/items/:id/promote", h.Admin.CredentialPool.PromoteItem)
+		cp.POST("/items/:id/kick", h.Admin.CredentialPool.KickItem)
+		cp.GET("/jobs", h.Admin.CredentialPool.ListJobs)
+		cp.GET("/events", h.Admin.CredentialPool.ListEvents)
+	}
+}
+
+// sub2api-z: 注册本地无浏览器 2FA 登录 Worker 内部路由（仅认专用 Worker Token）。
+func registerCredentialPoolWorkerRoutes(v1 *gin.RouterGroup, h *handler.Handlers) {
+	if h == nil || h.Admin == nil || h.Admin.CredentialPool == nil {
+		return
+	}
+	wk := v1.Group("/internal/credential-pool-worker")
+	{
+		wk.POST("/claim", h.Admin.CredentialPool.WorkerClaim)
+		wk.POST("/jobs/:id/progress", h.Admin.CredentialPool.WorkerProgress)
+		wk.POST("/jobs/:id/complete", h.Admin.CredentialPool.WorkerComplete)
+		wk.POST("/jobs/:id/fail", h.Admin.CredentialPool.WorkerFail)
 	}
 }
 

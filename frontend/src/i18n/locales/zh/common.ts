@@ -185,6 +185,7 @@ export default {
     accountLifecycle: '账号生命周期',
     accountMonitor: '账号管理',
     costYield: '成本与产出',
+    credentialPool: '凭据与候补池',
     plugins: '插件管理',
     proxies: 'IP管理',
     redeemCodes: '兑换码',

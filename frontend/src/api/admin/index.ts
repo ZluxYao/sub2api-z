@@ -39,6 +39,7 @@ import pluginsAPI from './plugins'
 import accountLifecycleAPI from './accountLifecycle'
 import accountMonitorAPI from './accountMonitor'
 import costYieldAPI from './costYield'
+import credentialPoolAPI from './credentialPool'
 
 /**
  * Unified admin API object for convenient access
@@ -79,7 +80,8 @@ export const adminAPI = {
   plugins: pluginsAPI,
   accountLifecycle: accountLifecycleAPI,
   accountMonitor: accountMonitorAPI,
-  costYield: costYieldAPI
+  costYield: costYieldAPI,
+  credentialPool: credentialPoolAPI
 }
 
 export {
